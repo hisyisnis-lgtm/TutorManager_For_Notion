@@ -27,7 +27,13 @@ worker/.dev.vars
 # 일반 시크릿 패턴
 *.pem
 *.key
+*.p12
+*.pfx
 secrets.json
+credentials.json
+credentials.*.json
+*service-account*.json
+*service_account*.json
 
 # 외부 프로젝트/스킬 (별도 관리, 본 repo 추적 대상 아님)
 99_external/
