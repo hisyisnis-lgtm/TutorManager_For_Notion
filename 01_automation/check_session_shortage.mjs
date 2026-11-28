@@ -4,11 +4,11 @@
 //
 // 동작 규칙:
 // - 완료 수업: 항상 false (경고 표시 안 함)
-// - 취소(🚫)·보강(🟠) 수업: 항상 false
-// - 무료 수업(1인 단가 = 0): 항상 false
+// - 시간 회차 수식이 0인 특강·무료·보강·취소 수업: 항상 false
 // - 예정 수업: 날짜 순으로 누적하여 잔여 초과 시 true
 
 import { createNotionClient, runWithAlert, sleep, loadPaidSessions } from './notion_utils.mjs';
+import { calculateSessionWarnings } from './session_shortage.mjs';
 
 const TOKEN = process.env.NOTION_TOKEN;
 const CLASSES_DB = '314838fa-f2a6-81bc-8b67-d9e1c8fb7ecb';
@@ -43,89 +43,14 @@ async function main() {
   );
   console.log(`수업 ${allSessions.length}개 조회 완료`);
 
-  // 3. 학생별 세션 목록 구성 (학생 → 수업 목록)
-  const studentSessions = new Map(); // studentId → Session[]
-  for (const session of allSessions) {
-    const studentIds = session.properties['학생']?.relation?.map(r => r.id) ?? [];
-    for (const sid of studentIds) {
-      if (!studentSessions.has(sid)) studentSessions.set(sid, []);
-      studentSessions.get(sid).push(session);
-    }
-  }
+  // 3. 실제 차감 수식으로 계산을 마친 후에만 체크박스를 변경한다.
+  const sessionWarnings = calculateSessionWarnings(allSessions, studentPaid, now);
 
-  // 4. 학생별 overflow 계산 → sessionId: shouldWarn 집계
-  const sessionWarnings = new Map(); // sessionId → boolean
-
-  for (const [studentId, paid] of studentPaid) {
-    const sessions = studentSessions.get(studentId) ?? [];
-
-    // 유효 세션 필터: 수업 일시·수업 시간(분) 있고, 취소·보강·무료 아닌 것
-    const validSessions = sessions.filter(s => {
-      const p = s.properties;
-      const notes = p['특이사항']?.select?.name;
-      const dt = p['수업 일시']?.date?.start;
-      const duration = p['수업 시간(분)']?.select?.name;
-      const isFree = (p['무료 수업']?.rollup?.number ?? 0) === 0;
-      return (
-        notes !== '🚫 취소' &&
-        notes !== '🟠 보강' &&
-        dt &&
-        duration &&
-        !isFree
-      );
-    });
-
-    // 완료 vs 예정 분리
-    const completedSessions = validSessions.filter(
-      s => new Date(s.properties['수업 일시'].date.start) <= now
-    );
-    const upcomingSessions = validSessions
-      .filter(s => new Date(s.properties['수업 일시'].date.start) > now)
-      .sort((a, b) =>
-        new Date(a.properties['수업 일시'].date.start) -
-        new Date(b.properties['수업 일시'].date.start)
-      );
-
-    // 완료 시간 합산
-    const completedHours = completedSessions.reduce((sum, s) => {
-      const dur = parseInt(s.properties['수업 시간(분)'].select.name);
-      return sum + dur / 60;
-    }, 0);
-
-    // 잔여 시간 = 결제 - 완료
-    let remaining = paid - completedHours;
-
-    // 예정 수업을 날짜 순으로 누적 처리
-    for (const session of upcomingSessions) {
-      const dur = parseInt(session.properties['수업 시간(분)'].select.name);
-      const sessionHours = dur / 60;
-      const shouldWarn = remaining < sessionHours;
-      remaining -= sessionHours;
-
-      // 여러 학생이 연결된 수업(2:1)은 OR 집계: 한 명이라도 부족하면 경고
-      if (!sessionWarnings.has(session.id)) {
-        sessionWarnings.set(session.id, shouldWarn);
-      } else if (shouldWarn) {
-        sessionWarnings.set(session.id, true);
-      }
-    }
-  }
-
-  // 5. 체크박스 업데이트 (변경 필요한 항목만)
+  // 4. 체크박스 업데이트 (변경 필요한 항목만)
   let updated = 0;
   for (const session of allSessions) {
     const p = session.properties;
-    const dt = p['수업 일시']?.date?.start;
-    const notes = p['특이사항']?.select?.name;
-    const isFree = (p['무료 수업']?.rollup?.number ?? 0) === 0;
-    const isCompleted = dt && new Date(dt) <= now;
-    const isCancelledOrMakeup = notes === '🚫 취소' || notes === '🟠 보강';
-
-    // 예정 + 유료 + 수업 일시 있는 경우만 경고 가능
-    const shouldWarn =
-      !isCompleted && !isCancelledOrMakeup && !isFree && dt
-        ? (sessionWarnings.get(session.id) ?? false)
-        : false;
+    const shouldWarn = sessionWarnings.get(session.id) ?? false;
 
     const current = p['회차부족_감지']?.checkbox ?? false;
     if (shouldWarn !== current) {
