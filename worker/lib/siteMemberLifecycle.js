@@ -22,8 +22,8 @@ const phoneScope = `(member_id=?1 OR session_id IN (${ownSessions}) OR (phone_e1
 const enrollmentStudent = `SELECT lower(replace(student_id,'-','')) FROM site_student_links WHERE member_id=?1`;
 // This stable database snapshot is compared again INSIDE the D1 transaction. It
 // includes every row that affects the plan, rather than a read-then-write check.
-const aggregate = (table, fields, where, order) => `(SELECT json_group_array(json_array(${fields})) FROM
-  (SELECT * FROM ${table} WHERE ${where} ORDER BY ${order}))`;
+const aggregate = (table, fields, where, order) => `json((SELECT json_group_array(json_array(${fields})) FROM
+  (SELECT * FROM ${table} WHERE ${where} ORDER BY ${order})))`;
 const SNAPSHOT = `SELECT json_patch(json_object(
   'member',json_array(m.id,m.status,m.email,m.name,m.nickname,m.phone,m.provider,m.provider_subject,m.password_hash,m.password_salt,m.password_iterations,
     m.registration_token_hash,m.terms_accepted_at,m.privacy_accepted_at,m.marketing_accepted,m.updated_at,m.created_at),
