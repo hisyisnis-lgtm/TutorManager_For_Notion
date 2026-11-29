@@ -1,0 +1,117 @@
+{
+  "verifiedAt": "2026-11-29T13:21:20.346Z",
+  "versionId": "c707e87c-6045-44cd-bbec-5da0321b5cfa",
+  "deploymentId": "cd88d0d8-677a-4e5e-b7ff-46cf6d5c62c0",
+  "sourceCommit": "ef2896ec009895e06a598f18883414f3705c076a",
+  "bindingCount": 55,
+  "bindingMetadataPreserved": true,
+  "secretValuesRead": false,
+  "runtimeChanged": [
+    "annotations"
+  ],
+  "crons": [
+    "*/5 * * * *",
+    "0 * * * *",
+    "0 0 * * *",
+    "17 * * * *"
+  ],
+  "smoke": [
+    {
+      "route": "/",
+      "method": "GET",
+      "status": 401
+    },
+    {
+      "route": "/auth/logout",
+      "method": "POST",
+      "status": 401
+    },
+    {
+      "route": "/api/site/student-app/context",
+      "method": "GET",
+      "status": 200,
+      "detail": {
+        "allowed": false,
+        "reason": "login_required"
+      }
+    },
+    {
+      "route": "/api/site/student-app/avatar",
+      "method": "GET",
+      "status": 401
+    },
+    {
+      "route": "/api/site/error-log",
+      "method": "GET",
+      "status": 405
+    },
+    {
+      "route": "/api/site/error-log",
+      "method": "POST",
+      "status": 403
+    },
+    {
+      "route": "/api/site/calendar/holidays?year=2026",
+      "method": "GET",
+      "status": 200,
+      "detail": {
+        "year": 2026,
+        "dates": 22,
+        "source": "holidays-kr"
+      }
+    },
+    {
+      "route": "/calendar/holidays?year=2027",
+      "method": "GET",
+      "status": 200,
+      "detail": {
+        "year": 2027,
+        "dates": 24,
+        "source": "holidays-kr"
+      }
+    },
+    {
+      "route": "/calendar/holidays?year=9999",
+      "method": "GET",
+      "status": 400
+    }
+  ],
+  "rollbackVersion": "33b3ac25-0367-4303-a1c2-69d2ab986b74",
+  "rollbackPerformed": false,
+  "realSmsOrKakaoSent": false,
+  "bundleSha256": "a704b0869ae8eb663fd30cd1ba7efdffdef93e7e6e7ce6385f6d7671570ca17c",
+  "sizeKiB": 1933.76,
+  "gzipKiB": 379.61,
+  "workerTests": {
+    "files": 119,
+    "tests": 2626,
+    "exitCode": 0
+  },
+  "guardVerifiedAt": "2026-11-29T13:20:53.557Z",
+  "migrations": {
+    "verifiedAt": "2026-11-29T13:05:52.549Z",
+    "tables": [
+      "teacher_sessions",
+      "student_app_guest_sessions",
+      "student_app_guest_challenges",
+      "calendar_holiday_cache",
+      "student_legacy_proofs",
+      "student_session_transfers"
+    ],
+    "foreignKeyViolations": 0,
+    "pandaCounts": {
+      "profiles": 8,
+      "actions": 255,
+      "allowed_grants": 9
+    },
+    "migrationOrder": [
+      "0042_teacher_sessions.sql",
+      "0037_student_app_guest_auth.sql",
+      "0038_site_member_gender.sql",
+      "0039_calendar_holiday_cache.sql",
+      "0040_calendar_holiday_source.sql",
+      "0041_student_session_transfer.sql"
+    ],
+    "productionCustomerDataChanged": false
+  }
+}

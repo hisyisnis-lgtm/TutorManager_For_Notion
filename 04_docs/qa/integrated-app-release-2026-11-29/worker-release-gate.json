@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "target": "worker",
+  "checkedAt": "2026-11-29T13:20:24.586Z",
+  "source": "6fbaa6b2aae849cd938cd3960ed423bf859c2ccbc11ca0b6aaf0c28185e5358d",
+  "workerOrigin": "https://tutor-manager-proxy.hisyisnis.workers.dev",
+  "commit": "ef2896ec009895e06a598f18883414f3705c076a",
+  "dirty": false,
+  "version": null,
+  "files": {
+    "/index.js": "a704b0869ae8eb663fd30cd1ba7efdffdef93e7e6e7ce6385f6d7671570ca17c",
+    "/index.js.map": "2e29e18092b2bb9c5927ce263937b022554bcd0c3af56d8047a8fdcac3a0939d",
+    "/README.md": "2d7803bae921f9ad1ecd216fe277e25dd40a837bba68150a238c01747c0d448c"
+  },
+  "checks": [
+    {
+      "command": [
+        "npm",
+        "test"
+      ],
+      "directory": "worker",
+      "passed": true
+    },
+    {
+      "command": [
+        "wrangler",
+        "deploy",
+        "--dry-run",
+        "--outdir=dist-check"
+      ],
+      "directory": "worker",
+      "passed": true
+    }
+  ],
+  "previous": {
+    "id": "12ab4f45-410d-41f5-bf11-e1d4b9aa5cf3",
+    "versions": [
+      {
+        "version_id": "33b3ac25-0367-4303-a1c2-69d2ab986b74",
+        "percentage": 100
+      }
+    ]
+  },
+  "previousSourceHistory": [
+    {
+      "versionId": "33b3ac25-0367-4303-a1c2-69d2ab986b74",
+      "percentage": 100,
+      "commit": "ace965fd72f7d65690c74814ae0087316e268697",
+      "basis": "reviewed-baseline"
+    }
+  ],
+  "versionTag": "ef2896ec0098-6fbaa6b2aae8",
+  "sourceMessage": "Source commit: ef2896ec009895e06a598f18883414f3705c076a",
+  "deploymentStartedAt": "2026-11-29T13:20:34.534Z",
+  "uploadReturned": true,
+  "deployed": {
+    "id": "cd88d0d8-677a-4e5e-b7ff-46cf6d5c62c0",
+    "versions": [
+      {
+        "version_id": "c707e87c-6045-44cd-bbec-5da0321b5cfa",
+        "percentage": 100
+      }
+    ]
+  },
+  "smoke": [
+    {
+      "route": "/notifications",
+      "origin": "https://tiantian-chinese.pages.dev",
+      "status": 401
+    },
+    {
+      "route": "/booking/student/ZZZZ00000000",
+      "origin": "https://tiantian-chinese.pages.dev",
+      "status": 401
+    },
+    {
+      "route": "/booking/consent",
+      "origin": "https://tiantian-chinese.pages.dev",
+      "status": 401
+    },
+    {
+      "route": "/booking/consent/ZZZZ00000000",
+      "origin": "https://tiantian-chinese.pages.dev",
+      "status": 401
+    },
+    {
+      "route": "/game/me",
+      "origin": "https://tiantianchinese.com",
+      "status": 401
+    },
+    {
+      "route": "/game/me",
+      "origin": "https://invalid.example",
+      "status": 403
+    }
+  ],
+  "verifiedAt": "2026-11-29T13:20:53.557Z"
+}
