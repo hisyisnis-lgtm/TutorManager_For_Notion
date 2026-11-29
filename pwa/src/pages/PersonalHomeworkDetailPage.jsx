@@ -474,7 +474,7 @@ export default function PersonalHomeworkDetailPage() {
   );
 
   if (loading || (hw && hw.id !== hwId)) return (
-    <div style={{ minHeight: '100dvh', background: BG_APP }}>
+    <div style={{ minHeight: 'var(--student-viewport-height, 100dvh)', background: BG_APP }}>
       <div style={headerStyle}>
         <div style={innerStyle}><BackButton /></div>
       </div>
@@ -483,7 +483,7 @@ export default function PersonalHomeworkDetailPage() {
   );
 
   if (error && !hw) return (
-    <div style={{ minHeight: '100dvh', background: BG_APP }}>
+    <div style={{ minHeight: 'var(--student-viewport-height, 100dvh)', background: BG_APP }}>
       <div style={headerStyle}>
         <div style={innerStyle}>
           <BackButton />
@@ -563,7 +563,7 @@ export default function PersonalHomeworkDetailPage() {
   return (
     <>
       {/* 헤더 */}
-      <div style={{ ...headerStyle, position: 'sticky', top: 0, zIndex: 40 }}>
+      <div style={{ ...headerStyle, position: 'sticky', top: 'var(--student-safe-top, 0px)', zIndex: 40 }}>
         <div style={innerStyle}>
           <BackButton />
           <h1 ref={editing ? pageHeadingRef : undefined} tabIndex={-1} className="outline-none" style={{ fontSize: 16, lineHeight: '26px', textAlign: 'center', fontWeight: 600, color: TEXT_PRIMARY, margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -573,7 +573,7 @@ export default function PersonalHomeworkDetailPage() {
         </div>
       </div>
 
-      <div style={{ background: BG_CARD, minHeight: 'calc(100dvh - 56px)' }}>
+      <div style={{ background: BG_CARD, minHeight: 'calc(var(--student-viewport-height, 100dvh) - 56px)' }}>
         <div style={{ maxWidth: 480, margin: '0 auto', padding: '20px 20px', paddingBottom: canEdit ? 'calc(96px + env(safe-area-inset-bottom))' : 80 }}>
 
         {error && <ErrorMessage message={error} onRetry={load} />}

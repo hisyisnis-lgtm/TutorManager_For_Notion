@@ -53,7 +53,7 @@ export default function PersonalNoticeDetailPage() {
     <>
       <PageHeader title="공지 상세" back onBack={goList} />
       {/* 100vh는 iOS 주소창 높이가 빠지지 않아 화면보다 커진다 — dvh로 잡는다(게임에서 겪은 것과 같은 건). */}
-      <div style={{ background: '#fff', minHeight: 'calc(100dvh - 56px)', padding: '24px 20px 40px' }}>
+      <div style={{ background: '#fff', minHeight: 'calc(var(--student-viewport-height, 100dvh) - 56px)', padding: '24px 20px 40px' }}>
         {notice.important && (
           <span style={{ ...BADGE_SMALL, color: PRIMARY, display: 'inline-block', padding: 0, marginBottom: 8 }}>
             중요

@@ -7,6 +7,8 @@ import LoadingSpinner from './components/ui/LoadingSpinner.jsx';
 import InAppBrowserWarning from './components/ui/InAppBrowserWarning.jsx';
 import DynamicStudentManifest from './components/DynamicStudentManifest.jsx';
 import StudentAuthGate from './components/StudentAuthGate.jsx';
+import StudentViewport from './components/StudentViewport.jsx';
+import { BG_APP, BG_CARD } from './constants/theme.js';
 const loadPersonalPage = () => import('./pages/PersonalPage.jsx');
 const PersonalPage = lazy(loadPersonalPage);
 const PersonalHomeworkDetailPage = lazy(() => import('./pages/PersonalHomeworkDetailPage.jsx'));
@@ -28,7 +30,8 @@ function StudentRoutes() {
     if (pathname === '/personal/') void loadPersonalPage().catch(() => {});
   }, [pathname]);
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
-  return <StudentAuthGate>
+  const detailSurface = /^\/personal\/?$/.test(pathname) ? BG_CARD : BG_APP;
+  return <StudentViewport surface={detailSurface} disabled={/^\/personal\/panda\/?$/.test(pathname)}><StudentAuthGate>
     <Suspense fallback={<LoadingSpinner />}>
     <Routes>
       <Route path="/personal/" element={<PersonalPage />} />
@@ -40,7 +43,7 @@ function StudentRoutes() {
     </Routes>
     </Suspense>
     <FreshnessIndicator />
-  </StudentAuthGate>;
+  </StudentAuthGate></StudentViewport>;
 }
 
 export default function StudentApp() {

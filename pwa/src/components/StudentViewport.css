@@ -1,0 +1,35 @@
+/* Student-only top inset. Keep the document scroll owner and existing fixed layers. */
+.student-viewport--passthrough { display: contents; }
+.student-viewport {
+  --student-safe-top: env(safe-area-inset-top, 0px);
+  --student-viewport-height: calc(100dvh - var(--student-safe-top));
+  box-sizing: border-box;
+  min-height: 100dvh;
+  padding-top: var(--student-safe-top);
+  background: var(--student-top-color);
+}
+
+/* A real opaque edge gives WebKit a matching surface instead of blended content.
+   It has no blur and cannot intercept controls. Native rendering still needs device QA. */
+.student-viewport__top-edge {
+  display: none;
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 40;
+  height: max(var(--student-safe-top), 1px);
+  background: var(--student-top-color);
+  pointer-events: none;
+}
+@media (display-mode: standalone) {
+  .student-viewport__top-edge { display: block; }
+}
+.student-viewport[data-standalone="true"] > .student-viewport__top-edge { display: block; }
+
+/* The inset is already part of the viewport; full-height auth/consent states
+   must not add another viewport height below it. */
+.student-viewport > .min-h-dvh,
+.student-viewport > .min-h-\[100dvh\],
+.student-viewport > .homework-complete {
+  min-height: var(--student-viewport-height);
+}
+.student-viewport .app-page-header { top: var(--student-safe-top); }

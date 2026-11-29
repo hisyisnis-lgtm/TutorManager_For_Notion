@@ -16,6 +16,7 @@ import { getViewedMap, isFeedbackArchived } from '../utils/homeworkViewed.js';
 import InstallBanner from '../components/ui/InstallBanner.jsx';
 import { useInstallPrompt } from '../hooks/useInstallPrompt.js';
 import PageHeader from '../components/layout/PageHeader.jsx';
+import { useStudentChromeColor } from '../components/StudentViewport.jsx';
 import AppIcon from '../components/ui/AppIcon.jsx';
 import CoachMarkOverlay from '../components/ui/CoachMarkOverlay.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
@@ -65,6 +66,7 @@ export default function PersonalPage() {
     const t = routerLocation.state?.tab;
     return ['홈', '내 수업', '보관함', '공지', '하늘하늘', 'MY'].includes(t) ? t : '홈';
   });
+  useStudentChromeColor(student ? (tab === '홈' ? PRIMARY : BG_APP) : BG_CARD);
   const [showOnboarding, setShowOnboarding] = useState(false);
   // 앱 숙제는 VIP 전용(2026-09-04) — 비VIP는 숙제 섹션·보관함 탭·숙제 코치마크를 숨긴다.
   // 서버 응답에 필드가 없는 옛 캐시(undefined)는 켜진 것으로 본다.
@@ -434,7 +436,7 @@ export default function PersonalPage() {
   );
 
   return (
-    <div className="student-app" style={{ minHeight: '100dvh', '--student-brand': PRIMARY, '--student-ink': TEXT_PRIMARY, '--student-secondary': TEXT_SECONDARY, '--student-surface': BG_CARD, '--student-neutral': BG_SECTION_ALT, '--student-divider': BORDER_DEFAULT }}>
+    <div className="student-app" style={{ minHeight: 'var(--student-viewport-height, 100dvh)', '--student-brand': PRIMARY, '--student-ink': TEXT_PRIMARY, '--student-secondary': TEXT_SECONDARY, '--student-surface': BG_CARD, '--student-neutral': BG_SECTION_ALT, '--student-divider': BORDER_DEFAULT }}>
       {showOnboarding && <Suspense fallback={null}><OnboardingCarousel onDone={() => setShowOnboarding(false)} showHomework={homeworkEnabled} /></Suspense>}
       <PullIndicator pullY={pullY} refreshing={pullRefreshing} />
       {canEditAvatar && photoEditorScope && photoEditorScope === studentToken && (
