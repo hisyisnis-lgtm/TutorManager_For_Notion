@@ -7,6 +7,10 @@
       "type": "phone_number",
       "id": "%3BaS%5D"
     },
+    "특강일": {
+      "type": "date",
+      "id": "%3D%7Deo"
+    },
     "메모": {
       "type": "rich_text",
       "id": "%3EF%3Ek"
@@ -14,7 +18,7 @@
     "미수금": {
       "type": "formula",
       "id": "%3F_Xg",
-      "expression": "round((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100))) - prop(\"실제 결제 금액\")"
+      "expression": "if(prop(\"결제 구분\") == \"특강\", prop(\"특강 금액\") - prop(\"실제 결제 금액\"), round((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100))) - prop(\"실제 결제 금액\"))"
     },
     "실제 결제 금액": {
       "type": "number",
@@ -30,6 +34,10 @@
       "type": "number",
       "id": "CmmQ",
       "format": "number"
+    },
+    "특강명": {
+      "type": "rich_text",
+      "id": "Fz%60%3E"
     },
     "수업 종류": {
       "type": "dual_property",
@@ -72,7 +80,21 @@
     "1인 결제 금액": {
       "type": "formula",
       "id": "K%7BQp",
-      "expression": "round((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100)))"
+      "expression": "if(prop(\"결제 구분\") == \"특강\", prop(\"특강 금액\"), round((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100))))"
+    },
+    "결제 구분": {
+      "type": "select",
+      "id": "L%3E%5Ce",
+      "options": [
+        {
+          "name": "일반",
+          "color": "default"
+        },
+        {
+          "name": "특강",
+          "color": "default"
+        }
+      ]
     },
     "환불 사유": {
       "type": "rich_text",
@@ -90,17 +112,17 @@
     "시간 회차 금액": {
       "type": "formula",
       "id": "_%3DHD",
-      "expression": "round(((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100))))"
+      "expression": "if(prop(\"결제 구분\") == \"특강\", prop(\"특강 금액\"), round(((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100)))))"
     },
     "미입력 항목": {
       "type": "formula",
       "id": "%60%5BuE",
-      "expression": "((if({{notion:block_property:fTqK:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == 0, \"🔴수업종류 \", \"\") + if({{notion:block_property:w%40%3F%40:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == 0, \"🔴수업종류 \", \"\")) + if(empty({{notion:block_property:CmmQ:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}) or ({{notion:block_property:CmmQ:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == 0), \"🔴시간회차 \", \"\")) + if(empty({{notion:block_property:ZBCi:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}), \"🔴결제일 \", \"\")"
+      "expression": "if({{notion:block_property:L%3E%5Ce:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == \"특강\", if(empty({{notion:block_property:Fz%60%3E:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}), \"🔴특강명 \", \"\") + if(empty({{notion:block_property:title:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}), \"🔴참가자명 \", \"\") + if(empty({{notion:block_property:ZBCi:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}), \"🔴결제일 \", \"\"), ((if({{notion:block_property:fTqK:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == 0, \"🔴수업종류 \", \"\") + if({{notion:block_property:w%40%3F%40:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == 0, \"🔴수업종류 \", \"\")) + if(empty({{notion:block_property:CmmQ:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}) or ({{notion:block_property:CmmQ:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == 0), \"🔴시간회차 \", \"\")) + if(empty({{notion:block_property:ZBCi:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}), \"🔴결제일 \", \"\"))"
     },
     "1인 미수금": {
       "type": "formula",
       "id": "%60yxR",
-      "expression": "round((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100))) - prop(\"실제 결제 금액\")"
+      "expression": "if(prop(\"결제 구분\") == \"특강\", prop(\"특강 금액\") - prop(\"실제 결제 금액\"), round((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100))) - prop(\"실제 결제 금액\"))"
     },
     "할인 적용": {
       "type": "dual_property",
@@ -110,12 +132,17 @@
     "결제 금액": {
       "type": "formula",
       "id": "fXuU",
-      "expression": "round((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100)))"
+      "expression": "if(prop(\"결제 구분\") == \"특강\", prop(\"특강 금액\"), round((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100))))"
     },
     "학생": {
       "type": "dual_property",
       "id": "k%3EA%3E",
       "database_id": "314838fa-f2a6-8143-a6c7-e59c50f3bbdb"
+    },
+    "특강 금액": {
+      "type": "number",
+      "id": "kXQ%40",
+      "format": "number"
     },
     "환불일": {
       "type": "date",
@@ -131,12 +158,12 @@
     "결제 상태": {
       "type": "formula",
       "id": "yMqM",
-      "expression": "if(and(prop(\"시간 회차\") == 0, prop(\"실제 결제 금액\") > 0), \"🟢완료\", if(prop(\"실제 결제 금액\") > round((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100))), (\"⚠️초과금 → \" + format(prop(\"실제 결제 금액\") - round((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100))))) + \"원\", if(round((prop(\"시간 회차\") * prop(\"시간당 단가\")) * (1 - (prop(\"적용 할인율(%)\") / 100))) == prop(\"실제 결제 금액\"), \"🟢완료\", if(prop(\"실제 결제 금액\") == 0, \"🔴미결제\", \"🔴미완료\"))))"
+      "expression": "if({{notion:block_property:L%3E%5Ce:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == \"특강\", if({{notion:block_property:A%5C~%5D:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} > {{notion:block_property:kXQ%40:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}, (\"⚠️초과금 → \" + format({{notion:block_property:A%5C~%5D:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} - {{notion:block_property:kXQ%40:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}})) + \"원\", if({{notion:block_property:A%5C~%5D:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == {{notion:block_property:kXQ%40:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}, \"🟢완료\", if({{notion:block_property:A%5C~%5D:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == 0, \"🔴미결제\", \"🔴미완료\"))), if(and({{notion:block_property:CmmQ:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == 0, {{notion:block_property:A%5C~%5D:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} > 0), \"🟢완료\", if({{notion:block_property:A%5C~%5D:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} > round(({{notion:block_property:CmmQ:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} * {{notion:block_property:w%40%3F%40:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}) * (1 - ({{notion:block_property:KJvP:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} / 100))), (\"⚠️초과금 → \" + format({{notion:block_property:A%5C~%5D:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} - round(({{notion:block_property:CmmQ:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} * {{notion:block_property:w%40%3F%40:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}) * (1 - ({{notion:block_property:KJvP:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} / 100))))) + \"원\", if(round(({{notion:block_property:CmmQ:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} * {{notion:block_property:w%40%3F%40:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}) * (1 - ({{notion:block_property:KJvP:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} / 100))) == {{notion:block_property:A%5C~%5D:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}, \"🟢완료\", if({{notion:block_property:A%5C~%5D:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}} == 0, \"🔴미결제\", \"🔴미완료\")))))"
     },
     "유효 시간 회차": {
       "type": "formula",
       "id": "%7C~~v",
-      "expression": "if(prop(\"실제 결제 금액\") >= round(prop(\"시간 회차\") * prop(\"시간당 단가\") * (1 - prop(\"적용 할인율(%)\") / 100)), if(empty(prop(\"환불 금액\")) or prop(\"환불 금액\") == 0 or prop(\"시간당 단가\") == 0, prop(\"시간 회차\"), max(0, min(prop(\"시간 회차\"), (prop(\"실제 결제 금액\") - prop(\"환불 금액\")) / prop(\"시간당 단가\")))), 0)"
+      "expression": "if(prop(\"결제 구분\") == \"특강\", 0, if(prop(\"실제 결제 금액\") >= round(prop(\"시간 회차\") * prop(\"시간당 단가\") * (1 - prop(\"적용 할인율(%)\") / 100)), if(empty(prop(\"환불 금액\")) or prop(\"환불 금액\") == 0 or prop(\"시간당 단가\") == 0, prop(\"시간 회차\"), max(0, min(prop(\"시간 회차\"), (prop(\"실제 결제 금액\") - prop(\"환불 금액\")) / prop(\"시간당 단가\")))), 0))"
     },
     "타이틀": {
       "type": "title",
