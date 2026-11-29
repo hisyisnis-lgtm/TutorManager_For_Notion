@@ -13,11 +13,8 @@ import { getStudentAppStorage } from '../api/studentAppMemory.js';
 import { useStudentAppContext } from '../context/StudentAppContext.jsx';
 import { captureAuthScope, isAuthScopeCurrent } from '../api/authState.js';
 import { getViewedMap, isFeedbackArchived } from '../utils/homeworkViewed.js';
-import PandaUpdateNotice from '../components/ui/PandaUpdateNotice.jsx';
-import usePandaUpdateNotice from '../hooks/usePandaUpdateNotice.js';
 import InstallBanner from '../components/ui/InstallBanner.jsx';
 import { useInstallPrompt } from '../hooks/useInstallPrompt.js';
-import { ONBOARDING_KEY } from '../constants/studentOnboarding.js';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import AppIcon from '../components/ui/AppIcon.jsx';
 import CoachMarkOverlay from '../components/ui/CoachMarkOverlay.jsx';
@@ -68,10 +65,7 @@ export default function PersonalPage() {
     const t = routerLocation.state?.tab;
     return ['홈', '내 수업', '보관함', '공지', '하늘하늘', 'MY'].includes(t) ? t : '홈';
   });
-  const [showOnboarding, setShowOnboarding] = useState(() => {
-    try { return !localStorage.getItem(ONBOARDING_KEY); }
-    catch { return true; }
-  });
+  const [showOnboarding, setShowOnboarding] = useState(false);
   // 앱 숙제는 VIP 전용(2026-09-04) — 비VIP는 숙제 섹션·보관함 탭·숙제 코치마크를 숨긴다.
   // 서버 응답에 필드가 없는 옛 캐시(undefined)는 켜진 것으로 본다.
   const homeworkEnabled = student?.homeworkEnabled !== false;
@@ -223,14 +217,17 @@ export default function PersonalPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
-  // 기본 온보딩 → 업데이트 소개 → 탭 코치마크 순서로 한 번에 하나만 표시한다.
-  const pandaUpdate = usePandaUpdateNotice(studentToken);
-  const showPandaUpdate = !showOnboarding && pandaUpdate.pending && !settingsOpen && !showIOSGuide;
+  // 앱 이용 가이드는 학생이 직접 열 때만 시작한다.
   const [tipResetKey, setTipResetKey] = useState(0);
-  const onboardingDone = !showOnboarding && !pandaUpdate.pending;
+  const onboardingDone = tipResetKey > 0 && !showOnboarding;
   const tipHome     = useTabTip('홈',     onboardingDone, tipResetKey);
   const tipClasses  = useTabTip('내 수업', onboardingDone, tipResetKey);
   const tipArchive  = useTabTip('보관함', onboardingDone, tipResetKey);
+  const openGuide = () => {
+    resetAllTabTips();
+    setTipResetKey(key => key + 1);
+    setShowOnboarding(true);
+  };
 
   // 코치마크 표시 여부 — 오버레이가 떠 있는 동안에는 설치 배너를 내보내지 않는다.
   // (배너가 코치마크의 '건너뛰기/다음' 버튼과 같은 높이에 겹쳐 글자가 뭉개졌다.)
@@ -253,7 +250,7 @@ export default function PersonalPage() {
   }, [settingsOpen]);
 
   useEffect(() => { setSettingsOpen(false); }, [tab, studentToken]);
-  // 학생 전환 시 이전 설치 안내가 새 학생의 업데이트 소개를 막지 않게 한다.
+  // 학생이 바뀌면 이전 학생의 설치 안내를 닫는다.
   useEffect(() => { setShowIOSGuide(false); }, [studentToken]);
 
   const handleLogout = async () => {
@@ -400,7 +397,7 @@ export default function PersonalPage() {
         transition: 'transform 0.18s cubic-bezier(0.34,1.56,0.64,1), opacity 0.15s ease' }}>
         {[
           ...(install.isInstalled ? [] : [{ label: '홈 화면에 추가', onClick: handleInstallAction }]),
-          { label: '가이드 보기', onClick: () => { resetAllTabTips(); setTipResetKey(k => k + 1); } },
+          { label: '가이드 보기', onClick: openGuide },
           // 폼이 버그 제보 → 서비스 개선의견으로 넓어져 라벨도 통일(2026-08-31, MY 탭과 같은 폼)
           { label: '피드백 남기기', onClick: () => window.open('https://forms.gle/dCwXvZAdfG12AxoJ9', '_blank', 'noopener,noreferrer') },
           // 공용 기기 대비 — 회원 쿠키와 현재 학생 범위를 함께 정리한다.
@@ -437,12 +434,6 @@ export default function PersonalPage() {
   return (
     <div className="student-app" style={{ minHeight: '100dvh', '--student-brand': PRIMARY, '--student-ink': TEXT_PRIMARY, '--student-secondary': TEXT_SECONDARY, '--student-surface': BG_CARD, '--student-neutral': BG_SECTION_ALT, '--student-divider': BORDER_DEFAULT }}>
       {showOnboarding && <Suspense fallback={null}><OnboardingCarousel onDone={() => setShowOnboarding(false)} showHomework={homeworkEnabled} /></Suspense>}
-      {showPandaUpdate && <PandaUpdateNotice
-        key={studentToken}
-        open
-        onDismiss={pandaUpdate.dismiss}
-        onVisit={() => { pandaUpdate.dismiss(); navigate('/personal/panda'); }}
-      />}
       <PullIndicator pullY={pullY} refreshing={pullRefreshing} />
       {canEditAvatar && photoEditorScope && photoEditorScope === studentToken && (
         <StudentProfilePhoto
@@ -501,7 +492,7 @@ export default function PersonalPage() {
             onRetryHomework={checkDots}
             homeworkEnabled={homeworkEnabled}
             onSwitchToClasses={() => setTab('내 수업')}
-            onOpenGuide={() => { resetAllTabTips(); setTipResetKey(k => k + 1); }}
+            onOpenGuide={openGuide}
             onSwitchToHanul={() => setTab('하늘하늘')}
           />
         )}
@@ -550,7 +541,7 @@ export default function PersonalPage() {
         </Suspense>
       </div>
 
-      {/* 코치마크 — 탭별 최초 방문 시 1회 표시 */}
+      {/* 직접 연 가이드를 완료하면 탭별 코치마크를 표시한다. */}
       <CoachMarkOverlay
         visible={coachHome}
         onDone={tipHome.dismiss}
@@ -578,7 +569,7 @@ export default function PersonalPage() {
           정보가 0이었다(2026-08-24 검수). 실기능이 생긴 지금은 더더욱 안내가 필요 없다. */}
 
       {/* 설치 방법은 설정에서 열며 홈 설치 배너는 표시하지 않는다. */}
-      {!showOnboarding && !pandaUpdate.pending && !coachVisible && (
+      {!showOnboarding && !coachVisible && (
         <InstallBanner {...install} showBanner={false} showIOSGuide={showIOSGuide} setShowIOSGuide={setShowIOSGuide} />
       )}
 

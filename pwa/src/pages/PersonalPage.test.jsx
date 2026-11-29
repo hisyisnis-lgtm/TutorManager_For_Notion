@@ -2,16 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import PersonalPage from './PersonalPage.jsx';
+import SitePersonalPage from './SitePersonalPage.jsx';
 import { fetchStudentByToken } from '../api/bookingApi.js';
 import { fetchMyHomework } from '../api/homework.js';
 import { fetchStudentNotices } from '../api/notices.js';
 import { normalizeStudentAppContext, setStudentAppContext, getStudentAppContext } from '../api/studentAppState.js';
-import { studentAppMemoryStorage, clearStudentAppMemory } from '../api/studentAppMemory.js';
+import { clearStudentAppMemory } from '../api/studentAppMemory.js';
 import { peekCache, writeCacheValue } from '../hooks/useCachedResource.js';
 import { logoutStudentApp } from '../api/studentApp.js';
 import { toast } from 'sonner';
 import { captureAuthScope, notifyAuthChange } from '../api/authState.js';
-import { pandaUpdateNoticeKey } from '../utils/pandaUpdateNotice.js';
 import { useInstallPrompt } from '../hooks/useInstallPrompt.js';
 import { useTabTip } from '../hooks/useTabTip.js';
 import { ONBOARDING_KEY } from '../constants/studentOnboarding.js';
@@ -21,8 +21,9 @@ vi.mock('../api/studentApp.js', () => ({ logoutStudentApp: vi.fn() }));
 vi.mock('../api/bookingApi.js', () => ({ fetchStudentByToken: vi.fn() }));
 vi.mock('../api/homework.js', () => ({ fetchMyHomework: vi.fn(async () => []), parseHomework: h => h }));
 vi.mock('../api/notices.js', () => ({ fetchStudentNotices: vi.fn(async () => []) }));
-vi.mock('./personal/HomeTab.jsx', () => ({ default: ({ hwLoading, hwError, hwAlerts, onRetryHomework }) => <>
+vi.mock('./personal/HomeTab.jsx', () => ({ default: ({ hwLoading, hwError, hwAlerts, onRetryHomework, onOpenGuide }) => <>
   <p>학생 홈 콘텐츠</p>
+  {onOpenGuide && <button onClick={onOpenGuide}>앱 이용 가이드</button>}
   {hwLoading && <p>숙제 로딩</p>}
   {hwError && <><p>{hwError}</p><button onClick={onRetryHomework}>숙제 재시도</button></>}
   {hwAlerts?.pending?.map(hw => <p key={hw.id}>{hw.title}</p>)}
@@ -36,21 +37,24 @@ vi.mock('./personal/MyClassesTab.jsx', () => ({ default: () => null }));
 vi.mock('./personal/ArchiveTab.jsx', () => ({ default: () => null }));
 vi.mock('./personal/NoticeTab.jsx', () => ({ default: () => null }));
 vi.mock('./personal/HanulTab.jsx', () => ({ default: () => null }));
-vi.mock('./personal/MyTab.jsx', () => ({ default: () => null }));
+vi.mock('./personal/MyTab.jsx', () => ({ default: ({ onOpenPanda }) => <button onClick={onOpenPanda}>랴오랴오 키우기</button> }));
 vi.mock('../components/ui/PandaWidget.jsx', () => ({ PANDA_FEED_KEY: 'panda_fed_total' }));
 vi.mock('../components/ui/OnboardingCarousel.jsx', () => ({ default: ({ onDone }) => <button onClick={onDone}>기본 온보딩 완료</button> }));
 vi.mock('../components/ui/PandaFigure.jsx', () => ({ default: () => <span aria-hidden="true" /> }));
 vi.mock('../components/ui/InstallBanner.jsx', () => ({ default: ({ showIOSGuide }) => showIOSGuide ? <p>iOS 설치 안내</p> : null }));
-vi.mock('../components/ui/CoachMarkOverlay.jsx', () => ({ default: ({ visible }) => visible ? <p>탭 코치마크</p> : null }));
+vi.mock('../components/ui/CoachMarkOverlay.jsx', () => ({ default: ({ visible, onDone }) => visible ? <><p>탭 코치마크</p><button onClick={onDone}>탭 가이드 닫기</button></> : null }));
 vi.mock('../hooks/useInstallPrompt.js', () => ({ useInstallPrompt: vi.fn() }));
-vi.mock('../hooks/useTabTip.js', () => ({ useTabTip: vi.fn(), resetAllTabTips: vi.fn() }));
+vi.mock('../hooks/useTabTip.js', async importOriginal => {
+  const actual = await importOriginal();
+  return { useTabTip: vi.fn(actual.useTabTip), resetAllTabTips: vi.fn(actual.resetAllTabTips) };
+});
 
 const studentContext = normalizeStudentAppContext({ allowed: true, memberId: 'qa-member', studentId: 'qa-student', revision: 1, studentScope: 'qa-scope' });
 const token = studentContext.scope;
 const recovered = { name: '테스트 학생', homeworkEnabled: false };
-const renderPage = () => render(<MemoryRouter initialEntries={['/personal/']}>
+const renderPage = (Page = PersonalPage) => render(<MemoryRouter initialEntries={['/personal/']}>
   <Routes>
-    <Route path="/personal/" element={<PersonalPage />} />
+    <Route path="/personal/" element={<Page />} />
     <Route path="/personal/panda" element={<p>랴오랴오 화면</p>} />
   </Routes>
 </MemoryRouter>);
@@ -66,63 +70,52 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); notifyAuthChange(); vi.restoreAllMocks(); clearStudentAppMemory(); setStudentAppContext(null); });
 
-describe('랴오랴오 업데이트 소개', () => {
+describe.each([
+  ['학생앱', PersonalPage],
+  ['사이트 학생앱', SitePersonalPage],
+])('%s 자동 소개 없이 앱 이용', (_name, Page) => {
   beforeEach(() => {
-    localStorage.setItem(ONBOARDING_KEY, '1');
     vi.mocked(fetchStudentByToken).mockResolvedValue(recovered);
   });
 
-  it('접속 시 표시하고 나중에를 누르면 다음 방문에는 표시하지 않는다', async () => {
-    const page = renderPage();
-    expect(await screen.findByRole('dialog', { name: /랴오랴오 키우기가/ })).toBeTruthy();
+  it('처음 접속하거나 다시 방문해도 랴오랴오 소개 팝업을 표시하지 않는다', async () => {
+    const page = renderPage(Page);
+    await screen.findByText('학생 홈 콘텐츠');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: '랴오랴오 만나러 가기' })).toBeNull();
     expect(screen.queryByText('기본 온보딩 완료')).toBeNull();
     expect(screen.queryByText('탭 코치마크')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '나중에' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(studentAppMemoryStorage.getItem(pandaUpdateNoticeKey(token))).toBe('1');
-    expect(screen.getByText('탭 코치마크')).toBeTruthy();
     page.unmount();
-    renderPage();
+    renderPage(Page);
     await screen.findByText('학생 홈 콘텐츠');
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('기본 온보딩, 업데이트 소개, 탭 코치마크를 순서대로 표시한다', async () => {
-    localStorage.removeItem(ONBOARDING_KEY);
-    renderPage();
-    await screen.findByRole('button', { name: '기본 온보딩 완료' });
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByText('탭 코치마크')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '기본 온보딩 완료' }));
-    expect(screen.getByRole('dialog', { name: /랴오랴오 키우기가/ })).toBeTruthy();
-    expect(screen.queryByText('탭 코치마크')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '나중에' }));
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByText('탭 코치마크')).toBeTruthy();
-  });
-
-  it('초기 안내와 숙제 마이그레이션 기록을 읽지 못해도 온보딩을 마치고 소개를 연다', async () => {
+  it('초기 안내 기록을 읽지 못해도 홈을 이용하고 직접 가이드를 열 수 있다', async () => {
     const getItem = Storage.prototype.getItem;
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
-      if (key === ONBOARDING_KEY || key.startsWith('hw_viewed_migrated_v2_')) throw new Error('읽기 제한');
+      if (key === ONBOARDING_KEY || key.startsWith('panda_update_notice:') || key.startsWith('hw_viewed_migrated_v2_')) throw new Error('읽기 제한');
       return getItem.call(this, key);
     });
-    renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: '기본 온보딩 완료' }));
-    expect(screen.getByRole('dialog', { name: /랴오랴오 키우기가/ })).toBeTruthy();
+    renderPage(Page);
+    await screen.findByText('학생 홈 콘텐츠');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByText('기본 온보딩 완료')).toBeNull();
     expect(screen.queryByText('탭 코치마크')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '설정' }));
+    fireEvent.click(screen.getByRole('button', { name: '가이드 보기' }));
+    fireEvent.click(await screen.findByRole('button', { name: '기본 온보딩 완료' }));
+    expect(screen.getByText('탭 코치마크')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('설치 안내가 열린 채 학생이 바뀌면 이를 닫고 새 학생의 업데이트 소개를 연다', async () => {
+  it('설치 안내가 열린 채 학생이 바뀌면 이를 닫고 새 팝업 없이 홈을 유지한다', async () => {
     const nextContext = normalizeStudentAppContext({ allowed: true, memberId: 'qa-member', studentId: 'qa-next-student', revision: 2, studentScope: 'qa-next-scope' });
-    const nextToken = nextContext.scope;
-    studentAppMemoryStorage.setItem(pandaUpdateNoticeKey(token), '1');
     vi.mocked(useInstallPrompt).mockReturnValue({ isInstalled: false, canPrompt: false });
-    vi.mocked(useTabTip).mockReturnValue({ visible: false, dismiss: vi.fn() });
     let switchPage;
     function RoutedPage() {
       switchPage = useNavigate();
-      return <Routes><Route path="/personal/" element={<PersonalPage />} /></Routes>;
+      return <Routes><Route path="/personal/" element={<Page />} /></Routes>;
     }
     render(<MemoryRouter initialEntries={['/personal/']}><RoutedPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: '설정' }));
@@ -133,44 +126,16 @@ describe('랴오랴오 업데이트 소개', () => {
       switchPage('/personal/', { state: { memberChanged: true } });
     });
     expect(screen.queryByText('iOS 설치 안내')).toBeNull();
-    expect(screen.getByRole('dialog', { name: /랴오랴오 키우기가/ })).toBeTruthy();
-    expect(studentAppMemoryStorage.getItem(pandaUpdateNoticeKey(nextToken))).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '나중에' }));
-    expect(studentAppMemoryStorage.getItem(pandaUpdateNoticeKey(nextToken))).toBe('1');
-    expect(studentAppMemoryStorage.getItem(pandaUpdateNoticeKey(token))).toBe('1');
-  });
-
-  it('만나러 가기는 안내를 확인하고 현재 학생의 랴오랴오 화면으로 이동한다', async () => {
-    renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: '랴오랴오 만나러 가기' }));
-    expect(await screen.findByText('랴오랴오 화면')).toBeTruthy();
-    expect(studentAppMemoryStorage.getItem(pandaUpdateNoticeKey(token))).toBe('1');
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText('학생 홈 콘텐츠')).toBeTruthy();
   });
 
-  it.each(['닫기', 'Escape'])('%s로 닫아도 안내 확인을 기록한다', async action => {
-    renderPage();
-    const dialog = await screen.findByRole('dialog', { name: /랴오랴오 키우기가/ });
-    if (action === '닫기') fireEvent.click(screen.getByRole('button', { name: '업데이트 안내 닫기' }));
-    else fireEvent.keyDown(dialog, { key: 'Escape' });
-    expect(screen.queryByRole('dialog')).toBeNull();
-    expect(studentAppMemoryStorage.getItem(pandaUpdateNoticeKey(token))).toBe('1');
-  });
-
-  it('안내 기록의 읽기·쓰기가 실패해도 학생 홈 이용과 이동을 막지 않는다', async () => {
-    const getItem = Storage.prototype.getItem;
-    const setItem = Storage.prototype.setItem;
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
-      if (key.startsWith('panda_update_notice:')) throw new Error('읽기 제한');
-      return getItem.call(this, key);
-    });
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key, value) {
-      if (key.startsWith('panda_update_notice:')) throw new Error('저장 제한');
-      return setItem.call(this, key, value);
-    });
-    renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: '랴오랴오 만나러 가기' }));
+  it('MY에서 랴오랴오 키우기로 직접 이동할 수 있다', async () => {
+    renderPage(Page);
+    fireEvent.click(await screen.findByRole('button', { name: 'MY', exact: true }));
+    fireEvent.click(await screen.findByRole('button', { name: '랴오랴오 키우기', exact: true }));
     expect(await screen.findByText('랴오랴오 화면')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
 
@@ -252,7 +217,7 @@ describe('회원 기반 학생 앱 개인 상태', () => {
     const guest = normalizeStudentAppContext({ allowed: true, authKind: 'student-otp', studentId: 'qa-student', revision: 2, studentScope: 'guest-scope', capabilities: { avatar: false } });
     setStudentAppContext(guest); notifyAuthChange();
     localStorage.setItem(ONBOARDING_KEY, '1');
-    studentAppMemoryStorage.setItem(pandaUpdateNoticeKey(guest.scope), '1');
+
     fetchStudentByToken.mockResolvedValue(recovered);
     renderPage();
     await screen.findByText('학생 홈 콘텐츠');
@@ -280,5 +245,62 @@ describe('회원 기반 학생 앱 개인 상태', () => {
     await act(async () => {});
     expect(logoutStudentApp).toHaveBeenCalledWith(token);
     expect(error).toHaveBeenCalledWith('회원 로그아웃 실패');
+  });
+});
+
+
+describe.each([
+  ['학생앱', PersonalPage],
+  ['사이트 학생앱', SitePersonalPage],
+])('%s 수동 앱 이용 가이드', (_name, Page) => {
+  beforeEach(async () => {
+    const actual = await vi.importActual('../hooks/useTabTip.js');
+    vi.mocked(useTabTip).mockImplementation(actual.useTabTip);
+    vi.mocked(fetchStudentByToken).mockResolvedValue({ ...recovered, homeworkEnabled: true });
+  });
+
+  it.each(['member', 'student-otp'])('%s는 새 저장소에서도 탭을 이동하거나 재방문할 때 앱 가이드를 자동으로 열지 않는다', async authKind => {
+    const context = authKind === 'member' ? studentContext : normalizeStudentAppContext({
+      allowed: true, authKind, studentId: 'qa-student', revision: 2, studentScope: 'guest-scope',
+    });
+    setStudentAppContext(context); notifyAuthChange();
+
+    const page = renderPage(Page);
+    await screen.findByText('학생 홈 콘텐츠');
+    expect(screen.queryByText('기본 온보딩 완료')).toBeNull();
+    expect(screen.queryByText('탭 코치마크')).toBeNull();
+    for (const label of ['수업 일정', '보관함', '홈']) {
+      fireEvent.click(screen.getByRole('button', { name: label, exact: true }));
+      expect(screen.queryByText('탭 코치마크')).toBeNull();
+    }
+    page.unmount();
+    renderPage(Page);
+    await screen.findByText('학생 홈 콘텐츠');
+    expect(screen.queryByText('기본 온보딩 완료')).toBeNull();
+    expect(screen.queryByText('탭 코치마크')).toBeNull();
+    expect(localStorage.getItem(ONBOARDING_KEY)).toBeNull();
+  });
+
+  it.each(['가이드 보기', '앱 이용 가이드'])('%s에서만 소개와 탭별 안내를 시작하고 다시 열 수 있다', async label => {
+
+    renderPage(Page);
+    await screen.findByText('학생 홈 콘텐츠');
+    if (label === '가이드 보기') fireEvent.click(screen.getByRole('button', { name: '설정' }));
+    fireEvent.click(screen.getByRole('button', { name: label, exact: true }));
+    expect(await screen.findByRole('button', { name: '기본 온보딩 완료' })).toBeTruthy();
+    expect(screen.queryByText('탭 코치마크')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '기본 온보딩 완료' }));
+    expect(screen.getByText('탭 코치마크')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '탭 가이드 닫기' }));
+    expect(screen.queryByText('탭 코치마크')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '수업 일정', exact: true }));
+    expect(screen.getByText('탭 코치마크')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '탭 가이드 닫기' }));
+    fireEvent.click(screen.getByRole('button', { name: '홈', exact: true }));
+    expect(screen.queryByText('탭 코치마크')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '설정' }));
+    fireEvent.click(screen.getByRole('button', { name: '가이드 보기' }));
+    fireEvent.click(await screen.findByRole('button', { name: '기본 온보딩 완료' }));
+    expect(screen.getByText('탭 코치마크')).toBeTruthy();
   });
 });
