@@ -18,6 +18,8 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
+      // App 컴포넌트를 읽되 실제 서비스워커 플러그인은 실행하지 않는다.
+      'virtual:pwa-register/react': fileURLToPath(new URL('./src/test/virtualPwaRegister.js', import.meta.url)),
     },
   },
   test: {
