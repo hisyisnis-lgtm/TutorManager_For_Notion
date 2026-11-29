@@ -2,7 +2,11 @@ import { z } from 'zod';
 import { authorizeSiteMember, siteJson } from './siteAuth.js';
 import { base64url } from './auth.js';
 import { rateLimitCheck } from './securityStore.js';
-import { reviewContentShape, reviewVersionSchema, privateReviewDto, loadReviewPurchaseFacts, normalizeReviewTitle } from './reviews.js';
+import { reviewContentShape, reviewVersionSchema, privateReviewDto, loadReviewAuthorFacts, loadReviewPurchaseFacts, normalizeReviewTitle } from './reviews.js';
+import {
+  prepareReviewPhotos, readReviewSubmission, REVIEW_PHOTO_ID,
+  ReviewPhotoError, serveReviewPhoto, storeReviewPhotos,
+} from './reviewPhotos.js';
 
 const UUID = z.string().uuid();
 const REVIEW_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -46,6 +50,11 @@ async function bodyOf(request, schema) {
   const parsed = schema.safeParse(data);
   return parsed.success ? parsed.data : error(400, parsed.error.issues[0]?.message || '입력값을 확인해주세요.');
 }
+async function reviewSubmission(request, schema) {
+  const { data, files } = await readReviewSubmission(request);
+  const parsed = schema.safeParse(data);
+  return parsed.success ? { value: parsed.data, files } : error(400, parsed.error.issues[0]?.message || '입력값을 확인해주세요.');
+}
 async function limited(env, key, limit, window) {
   return await rateLimitCheck(env, `site-member-reviews:${key}`, limit, window) ? null
     : siteJson({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해주세요.', code: 'rate_limited' },
@@ -62,7 +71,10 @@ function cursorValue(raw) {
     return value;
   } catch { return error(400, '목록 조회 위치를 확인해주세요.'); }
 }
-const reviewDto = async (env, row) => privateReviewDto((await loadReviewPurchaseFacts(env.GAME_DB, env, [row]))[0]);
+const reviewDto = async (env, row) => {
+  const withPurchase = await loadReviewPurchaseFacts(env.GAME_DB, env, [row]);
+  return privateReviewDto((await loadReviewAuthorFacts(env.GAME_DB, withPurchase))[0]);
+};
 async function list(env, url, memberId) {
   const db = env.GAME_DB;
   if ([...url.searchParams.keys()].some(key => key !== 'cursor')) return error(400, '조회 조건을 확인해주세요.');
@@ -73,7 +85,7 @@ async function list(env, url, memberId) {
     .bind(memberId, ...(cursor ? [cursor.at, cursor.id] : [])).all()).results;
   const last = rows[PAGE_SIZE - 1];
   const verified = await loadReviewPurchaseFacts(db, env, rows.slice(0, PAGE_SIZE));
-  return siteJson({ memberId, reviews: verified.map(privateReviewDto),
+  return siteJson({ memberId, reviews: (await loadReviewAuthorFacts(db, verified)).map(privateReviewDto),
     nextCursor: rows.length > PAGE_SIZE ? base64url(encoder.encode(JSON.stringify({ at: last.updated_at, id: last.id }))) : null });
 }
 
@@ -98,14 +110,16 @@ const targetConflict = (db, memberId, targetId, excludeId = '') => targetId
   : Promise.resolve(null);
 
 async function create(request, env, member) {
-  const data = await bodyOf(request, createSchema);
-  if (data instanceof Response) return data;
-  const { idempotencyKey, ...submitted } = data, db = env.GAME_DB;
+  const submission = await reviewSubmission(request, createSchema);
+  if (submission instanceof Response) return submission;
+  const { idempotencyKey, photoIds, ...submitted } = submission.value, db = env.GAME_DB;
   const content = normalizeReviewTitle(submitted);
   // Preserve the old nickname schema's trim normalization for pre-change submission retries.
   if (typeof content.nickname === 'string') content.nickname = content.nickname.trim();
   const keyHash = await fingerprint(env.SITE_SESSION_SECRET, 'submission-key', `${member.id}:${idempotencyKey}`);
-  const requestHash = await fingerprint(env.SITE_SESSION_SECRET, 'submission-payload', `${member.id}:${JSON.stringify(content)}`);
+  const photos = await prepareReviewPhotos({ photoIds, files: submission.files });
+  const fingerprintContent = photos.fingerprint?.length ? { ...content, photoIds: photos.fingerprint } : content;
+  const requestHash = await fingerprint(env.SITE_SESSION_SECRET, 'submission-payload', `${member.id}:${JSON.stringify(fingerprintContent)}`);
   const retry = async row => {
     if (!row || row.request_hash !== requestHash) return error(409, '같은 제출 식별값에 다른 내용이 있습니다. 새 작성으로 제출해주세요.', 'retry_conflict');
     if (row.status === 'deleted') return error(410, '삭제한 후기의 제출 요청은 다시 사용할 수 없습니다.');
@@ -128,6 +142,8 @@ async function create(request, env, member) {
   const denial = await limited(env, `create:${member.id}`, 30, 3600);
   if (denial) return denial;
   const id = crypto.randomUUID(), at = now();
+  const storedPhotos = await storeReviewPhotos(env, id, photos);
+  if (storedPhotos !== undefined) content.photoIds = storedPhotos;
   let row;
   try {
     row = await db.prepare(`INSERT INTO reviews(id,member_id,latest_content,latest_target_id,latest_rating,latest_purchase_item_id,
@@ -154,9 +170,9 @@ async function create(request, env, member) {
 async function edit(request, env, member, id) {
   const db = env.GAME_DB, current = await getRow(db, id, member.id);
   if (!current) return error(404, '본인의 후기를 찾을 수 없습니다.');
-  const data = await bodyOf(request, editSchema);
-  if (data instanceof Response) return data;
-  const { version, ...submitted } = data;
+  const submission = await reviewSubmission(request, editSchema);
+  if (submission instanceof Response) return submission;
+  const { version, photoIds, ...submitted } = submission.value;
   const content = normalizeReviewTitle(submitted);
   if (version !== current.version) return conflict(db, id, member.id);
   content.nickname = member.name?.trim() || '회원';
@@ -166,6 +182,9 @@ async function edit(request, env, member, id) {
   content.targetName = target.targetName;
   const denial = await limited(env, `edit:${member.id}:${id}`, 20, 3600);
   if (denial) return denial;
+  const photos = await prepareReviewPhotos({ photoIds, files: submission.files }, JSON.parse(current.latest_content));
+  const storedPhotos = await storeReviewPhotos(env, id, photos);
+  if (storedPhotos !== undefined) content.photoIds = storedPhotos;
   let row;
   try {
     row = await db.prepare(`UPDATE reviews SET latest_content=?4,latest_target_id=?5,latest_rating=?6,latest_purchase_item_id=?7,
@@ -200,23 +219,26 @@ async function remove(request, env, member, id) {
 
 export async function handleSiteMemberReviewRoutes(request, env) {
   const url = new URL(request.url), path = url.pathname;
-  const detail = path.match(/^\/api\/site\/reviews\/([^/]+)$/);
+  const detail = path.match(/^\/api\/site\/reviews\/([^/]+)(?:\/photos\/([^/]+))?$/);
   if (path !== '/api/site/reviews' && !detail) return null;
   try {
-    const allowed = path === '/api/site/reviews' ? ['GET', 'POST'] : ['GET', 'PUT', 'DELETE'];
+    const allowed = detail?.[2] ? ['GET'] : detail ? ['GET', 'PUT', 'DELETE'] : ['GET', 'POST'];
     if (!allowed.includes(request.method)) return siteJson({ error: '지원하지 않는 요청 방식입니다.' }, { status: 405, headers: { Allow: allowed.join(', ') } });
     const access = await authorizeSiteMember(request, env, { requireCsrf: request.method !== 'GET' });
     if (access instanceof Response) return access;
     const denial = await limited(env, `request:${access.member.id}:${ip(request)}`, 120, 60);
     if (denial) return denial;
     if (path === '/api/site/reviews') return request.method === 'GET' ? await list(env, url, access.member.id) : await create(request, env, access.member);
-    if (!REVIEW_ID.test(detail[1])) return error(404, '본인의 후기를 찾을 수 없습니다.');
+    const [, id, photoId] = detail;
+    if (!REVIEW_ID.test(id) || photoId && !REVIEW_PHOTO_ID.test(photoId)) return error(404, '본인의 후기를 찾을 수 없습니다.');
     if (request.method === 'GET') {
-      const row = await getRow(env.GAME_DB, detail[1], access.member.id);
+      const row = await getRow(env.GAME_DB, id, access.member.id);
+      if (photoId) return await serveReviewPhoto(env, row, photoId, { thumbnail: url.search === '?variant=thumbnail' });
       return row ? siteJson({ memberId: access.member.id, review: await reviewDto(env, row) }) : error(404, '본인의 후기를 찾을 수 없습니다.');
     }
-    return request.method === 'PUT' ? await edit(request, env, access.member, detail[1]) : await remove(request, env, access.member, detail[1]);
-  } catch {
+    return request.method === 'PUT' ? await edit(request, env, access.member, id) : await remove(request, env, access.member, id);
+  } catch (failure) {
+    if (failure instanceof ReviewPhotoError) return error(failure.status, failure.message);
     return error(503, '후기 서비스를 잠시 사용할 수 없습니다. 다시 시도해주세요.');
   }
 }

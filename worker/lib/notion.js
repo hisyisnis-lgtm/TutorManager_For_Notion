@@ -13,6 +13,45 @@ export class NotionResponseError extends Error {
   }
 }
 
+// 긴 제한은 이 요청 안에서 기다리지 않고 호출자에게 정확한 대기시간을 전달한다.
+// Retry-After를 짧게 잘라 재전송하면 연결의 분당 예산을 다시 소모한다.
+export class NotionRateLimitError extends NotionResponseError {
+  constructor(retryAfter, reason = '') {
+    super(429);
+    this.name = 'NotionRateLimitError';
+    this.retryAfter = retryAfter;
+    this.retryable = reason !== 'public_api_request_blocked';
+    this.message = this.retryable ? '조회 요청이 잠시 많아졌어요. 잠시 후 다시 시도해주세요.' : 'Notion 연결 접근이 제한되었습니다. 연결 상태를 확인해주세요.';
+  }
+}
+
+export function notionRetryAfterSeconds(value) {
+  if (typeof value !== 'string' || !/^\d+$/.test(value.trim())) return null;
+  const seconds = Number(value);
+  return Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : null;
+}
+
+export async function readNotionRateLimitInfo(response) {
+  const headerSeconds = notionRetryAfterSeconds(response.headers.get('Retry-After'));
+  const reader = response.body?.getReader();
+  const chunks = []; let size = 0, data;
+  try {
+    if (reader) for (;;) {
+      const part = await reader.read(); if (part.done) break;
+      size += part.value.byteLength;
+      if (size > 8192) { void reader.cancel().catch(() => {}); break; }
+      chunks.push(part.value);
+    }
+    if (size <= 8192) {
+      const bytes = new Uint8Array(size); let offset = 0;
+      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+      data = JSON.parse(new TextDecoder().decode(bytes));
+    }
+  } catch { /* A valid response header remains usable without an error body. */ }
+  finally { reader?.releaseLock(); }
+  return { seconds: headerSeconds ?? notionRetryAfterSeconds(data?.additional_data?.retry_after), reason: data?.additional_data?.rate_limit_reason || '' };
+}
+
 /**
  * Notion API fetch 헬퍼 팩토리 — 토큰을 한 번만 바인딩
  * 반환된 함수: (method, path, body?) → Promise<JSON>
@@ -27,9 +66,9 @@ export class NotionResponseError extends Error {
  * 이제 일시적 실패는 흡수하고, 끝내 실패하면 실제 상태 코드를 담아 던진다.
  *
  * @param {string} notionToken
- * @param {{ backoffMs?: number[], strict?: boolean, beforeRequest?: Function }} [opts] backoffMs는 테스트에서 대기를 없애기 위한 주입점
+ * @param {{ backoffMs?: number[], strict?: boolean, beforeRequest?: Function, maxRetryWaitMs?: number }} [opts] 짧은 재시도만 인라인 대기하고 긴 429는 호출자에게 전달한다.
  */
-export function makeNotion(notionToken, { backoffMs = NOTION_BACKOFF_MS, strict = false, beforeRequest } = {}) {
+export function makeNotion(notionToken, { backoffMs = NOTION_BACKOFF_MS, strict = false, beforeRequest, maxRetryWaitMs = 5000 } = {}) {
   return async (method, path, body) => {
     for (let attempt = 0; ; attempt++) {
       const isLastAttempt = attempt >= backoffMs.length;
@@ -59,8 +98,17 @@ export function makeNotion(notionToken, { backoffMs = NOTION_BACKOFF_MS, strict 
         continue;
       }
 
-      // 429(rate limit)·5xx는 잠시 뒤 성공할 가능성이 높은 일시적 실패.
-      if (res.status === 429 || res.status >= 500) {
+      if (res.status === 429) {
+        const info = await readNotionRateLimitInfo(res);
+        const waitMs = info.seconds === null ? backoffMs[attempt] ?? 1000 : info.seconds * 1000;
+        const error = new NotionRateLimitError(info.seconds ?? Math.max(1, Math.ceil(waitMs / 1000)), info.reason);
+        if (isLastAttempt || !error.retryable || waitMs > maxRetryWaitMs) throw error;
+        await new Promise(resolve => setTimeout(resolve, waitMs));
+        continue;
+      }
+
+      // 기존 5xx·연결 오류 정책은 유지한다.
+      if (res.status >= 500) {
         if (!isLastAttempt) {
           await new Promise(r => setTimeout(r, backoffMs[attempt]));
           continue;

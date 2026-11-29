@@ -4,6 +4,8 @@
 //   if (!v.ok) return v.response;
 //   const data = v.data; // 검증된 데이터
 
+import { findInputLimitIssue } from './inputLimits.js';
+
 /**
  * Body 검증. 실패 시 corsHeaders 포함 400 Response 반환.
  * 성공 시 검증된 data 반환.
@@ -35,7 +37,8 @@ export function validatePathToken(schema, value, corsHeaders, paramName = '토�
 }
 
 function runValidation(schema, input, corsHeaders, defaultMsg) {
-  const result = schema.safeParse(input);
+  const limitIssue = findInputLimitIssue(input);
+  const result = limitIssue ? { success: false, error: { issues: [limitIssue] } } : schema.safeParse(input);
   if (!result.success) {
     const issues = result.error.issues.slice(0, 5).map((i) => ({
       path: i.path.join('.') || '(root)',

@@ -1,0 +1,12 @@
+@keyframes date-picker-calendar-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.date-picker-calendar {
+  animation: date-picker-calendar-in 120ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .date-picker-calendar { animation: none; }
+}

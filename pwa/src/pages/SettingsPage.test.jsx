@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import SettingsPage from './SettingsPage.jsx';
 
 const INVALID_TOPIC_MESSAGE = '알림 코드는 영문·숫자·밑줄(_)·하이픈(-)만 128자까지 입력해 주세요.';
 const renderPage = () => render(<MemoryRouter><SettingsPage /></MemoryRouter>);
+const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+const setClipboard = (value) => Object.defineProperty(navigator, 'clipboard', { configurable: true, value });
 
 beforeEach(() => {
   localStorage.clear();
@@ -17,6 +19,8 @@ afterEach(() => {
   vi.useRealTimers();
   localStorage.clear();
   sessionStorage.clear();
+  if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+  else delete navigator.clipboard;
 });
 
 describe('설정의 ntfy 알림 코드 연결', () => {
@@ -30,22 +34,6 @@ describe('설정의 ntfy 알림 코드 연결', () => {
     expect(screen.getAllByRole('button', { name: '복사' })).toHaveLength(4);
     for (const path of ['https://tiantianchinese.com/', 'https://tiantianchinese.com/lessons/', 'https://tiantianchinese.com/pricing/', 'https://tiantianchinese.com/consent/']) {
       expect(screen.getByText(path)).toBeTruthy();
-    }
-  });
-  it('수강료 안내는 앱 주소와 무관하게 구매 도메인의 공유 링크를 복사한다', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    try {
-      renderPage();
-      const row = screen.getByText('수강료 안내 · 개별 공유용').parentElement.parentElement;
-      expect(within(row).getByText('https://tiantianchinese.com/pricing/')).toBeTruthy();
-      await act(async () => { fireEvent.click(within(row).getByRole('button', { name: '복사' })); });
-      expect(writeText).toHaveBeenCalledWith('https://tiantianchinese.com/pricing/');
-      expect(within(row).getByRole('button', { name: '복사됨' })).toBeTruthy();
-    } finally {
-      if (previous) Object.defineProperty(navigator, 'clipboard', previous);
-      else delete navigator.clipboard;
     }
   });
 
@@ -117,5 +105,97 @@ describe('설정의 ntfy 알림 코드 연결', () => {
     expect(screen.getByRole('link', { name: '수업 동의서 원문 확인' }).getAttribute('href')).toBe('https://tiantianchinese.com/consent/');
     expect(screen.getByRole('button', { name: '업데이트 (강력 새로고침)' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '로그아웃' })).toBeTruthy();
+  });
+});
+
+describe('설정의 공유 링크 복사', () => {
+  it('실제 복사가 끝나면 성공을 표시하고 2초 후 원래 버튼으로 돌아간다', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    setClipboard({ writeText });
+    renderPage();
+
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: '복사' })[2]); });
+
+    expect(writeText).toHaveBeenCalledWith('https://tiantianchinese.com/pricing/');
+    expect(screen.getByRole('button', { name: '복사됨' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(screen.getAllByRole('button', { name: '복사' })).toHaveLength(4);
+  });
+
+  it('클립보드 미지원 환경에서는 오류와 직접 선택할 주소를 보여준다', async () => {
+    setClipboard(undefined);
+    renderPage();
+
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: '복사' })[2]); });
+
+    expect(screen.getByRole('alert').textContent).toContain('링크를 복사하지 못했어요.');
+    expect(screen.queryByRole('button', { name: '복사됨' })).toBeNull();
+    const input = screen.getByRole('textbox', { name: '수강료 링크 직접 복사' });
+    expect(input.value).toBe('https://tiantianchinese.com/pricing/');
+    expect(input.readOnly).toBe(true);
+    expect(input.getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
+    fireEvent.focus(input);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(input.value.length);
+  });
+
+  it.each(['권한 거절', '동기 예외'])('%s 시 성공을 표시하지 않고 직접 복사할 수 있다', async (failure) => {
+    const writeText = vi.fn(() => {
+      if (failure === '동기 예외') throw new Error('clipboard unavailable');
+      return Promise.reject(new DOMException('clipboard denied', 'NotAllowedError'));
+    });
+    setClipboard({ writeText });
+    renderPage();
+
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: '복사' })[1]); });
+
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: '수업 안내 링크 직접 복사' }).value).toBe('https://tiantianchinese.com/lessons/');
+    expect(screen.queryByRole('button', { name: '복사됨' })).toBeNull();
+  });
+
+  it('뒤늦은 이전 요청과 이전 타이머가 최근 복사 결과를 덮어쓰지 않는다', async () => {
+    let rejectFirst;
+    const writeText = vi.fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }))
+      .mockResolvedValue(undefined);
+    setClipboard({ writeText });
+    renderPage();
+    const buttons = screen.getAllByRole('button', { name: '복사' });
+
+    fireEvent.click(buttons[0]);
+    await act(async () => { fireEvent.click(buttons[1]); });
+    await act(async () => { rejectFirst(new Error('late failure')); });
+    expect(buttons[1].textContent).toBe('복사됨');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    act(() => { vi.advanceTimersByTime(1500); });
+    await act(async () => { fireEvent.click(buttons[2]); });
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(buttons[2].textContent).toBe('복사됨');
+    act(() => { vi.advanceTimersByTime(1500); });
+    expect(screen.getAllByRole('button', { name: '복사' })).toHaveLength(4);
+  });
+
+  it('복사 성공 후 화면을 벗어나면 표시 타이머를 정리한다', async () => {
+    setClipboard({ writeText: vi.fn().mockResolvedValue(undefined) });
+    const page = renderPage();
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: '복사' })[0]); });
+    expect(vi.getTimerCount()).toBe(1);
+
+    page.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('복사 중 화면을 벗어나도 뒤늦은 완료가 새 타이머를 만들지 않는다', async () => {
+    let resolveCopy;
+    setClipboard({ writeText: vi.fn(() => new Promise((resolve) => { resolveCopy = resolve; })) });
+    const page = renderPage();
+    fireEvent.click(screen.getAllByRole('button', { name: '복사' })[0]);
+
+    page.unmount();
+    await act(async () => { resolveCopy(); });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

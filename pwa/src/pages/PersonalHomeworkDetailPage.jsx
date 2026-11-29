@@ -26,7 +26,6 @@ import FileAttachModal from '../components/homework/FileAttachModal.jsx';
 import HomeworkProgressOverlay from '../components/homework/HomeworkProgressOverlay.jsx';
 import SectionHeading from '../components/ui/SectionHeading.jsx';
 import ConfirmDialog from '../components/ui/ConfirmDialog.jsx';
-import SectionEntryButton from '../components/ui/SectionEntryButton.jsx';
 import './PersonalHomeworkDetailPage.css';
 import {
   fetchMyHomework,
@@ -42,7 +41,6 @@ import { retryTransient } from '../api/fetchTimeout.js';
 import { reportHandledError } from '../utils/errorReporter.js';
 import { formatDateTimeCompact } from '../utils/dateUtils.js';
 import { markViewed } from '../utils/homeworkViewed.js';
-import { ABOVE_BOTTOM_NAV } from '../constants/styles.js';
 import { peekCache, peekCacheSavedAt, writeCacheValue, trackRevalidation, pruneRevalidations } from '../hooks/useCachedResource.js';
 import useFileAttach,
   { MAX_FILES } from '../hooks/useFileAttach.js';
@@ -51,7 +49,7 @@ import {
   TEXT_SECONDARY,
   TEXT_TERTIARY,
   TEXT_INACTIVE,
-  BG_APP,
+  BG_APP, BG_CARD, BG_SECTION_ALT, PRIMARY,
   INK_900,
   } from '../constants/theme.js';
 import {
@@ -72,8 +70,8 @@ function genStudentName(title, index) {
 }
 
 export default function PersonalHomeworkDetailPage() {
-  const { hwId, studentToken: legacyStudentToken } = useParams();
-  const studentToken = useStudentAppContext()?.scope || legacyStudentToken;
+  const { hwId } = useParams();
+  const studentToken = useStudentAppContext()?.scope;
   const navigate = useNavigate();
 
   const [hw, setHw] = useState(() => peekCache(`student:homework:${studentToken}`)?.find(item => item.id === hwId) ?? null);
@@ -159,8 +157,8 @@ export default function PersonalHomeworkDetailPage() {
   const pushedRef = useRef(0);
   const returningHomeRef = useRef(false);
   const navigateHome = useCallback(() => {
-    navigate(legacyStudentToken ? `/personal/${encodeURIComponent(legacyStudentToken)}` : '/personal/', { replace: true, state: { tab: '홈' } });
-  }, [navigate, legacyStudentToken]);
+    navigate('/personal/', { replace: true, state: { tab: '홈' } });
+  }, [navigate]);
   const finish = useCallback(() => {
     if (leavingRef.current) return;
     leavingRef.current = true;
@@ -460,22 +458,9 @@ export default function PersonalHomeworkDetailPage() {
     }
   };
 
-  const headerStyle = {
-    backgroundColor: 'rgba(255,255,255,0.82)',
-    backdropFilter: 'saturate(180%) blur(20px)',
-    WebkitBackdropFilter: 'saturate(180%) blur(20px)',
-    borderBottom: '1px solid rgba(0,0,0,0.06)',
-  };
-  const innerStyle = {
-    maxWidth: 480, margin: '0 auto',
-    height: 56, display: 'flex', alignItems: 'center', padding: '0 16px',
-  };
-  const backBtnStyle = {
-    display: 'flex', alignItems: 'center', justifyContent: 'center',
-    width: 44, height: 44, marginLeft: -8, padding: 0,
-    border: 'none', background: 'none', cursor: 'pointer',
-    color: TEXT_SECONDARY, WebkitTapHighlightColor: 'transparent', flexShrink: 0,
-  };
+  const headerStyle = { backgroundColor: BG_CARD };
+  const innerStyle = { maxWidth: 480, margin: '0 auto', height: 56, display: 'grid', gridTemplateColumns: '44px minmax(0, 1fr) 44px', alignItems: 'center', padding: '0 20px', gap: 4 };
+  const backBtnStyle = { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 44, height: 44, padding: 0, border: 'none', background: 'none', cursor: 'pointer', color: TEXT_SECONDARY, WebkitTapHighlightColor: 'transparent', borderRadius: 12 };
 
   const BackButton = () => (
     <button
@@ -502,10 +487,10 @@ export default function PersonalHomeworkDetailPage() {
       <div style={headerStyle}>
         <div style={innerStyle}>
           <BackButton />
-          <h1 style={{ fontSize: 17, fontWeight: 700, color: TEXT_PRIMARY, margin: 0 }}>숙제 상세</h1>
+          <h1 style={{ flex: 1, marginRight: 44, fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, textAlign: 'center' }}>숙제 상세</h1>
         </div>
       </div>
-      <ErrorMessage message={error} onRetry={load} />
+      <ErrorMessage variant="page" message={error} onRetry={load} />
     </div>
   );
 
@@ -516,7 +501,7 @@ export default function PersonalHomeworkDetailPage() {
       <div style={headerStyle}>
         <div style={innerStyle}><BackButton /></div>
       </div>
-      <div className="homework-complete-body" style={{ paddingBottom: `calc(${ABOVE_BOTTOM_NAV} + 72px)` }}>
+      <div className="homework-complete-body" style={{ paddingBottom: 'calc(96px + env(safe-area-inset-bottom))' }}>
         <div className="homework-complete-message">
           <div className="homework-complete-icon text-foreground" aria-hidden>
             <span className="homework-complete-disc bg-muted" />
@@ -528,7 +513,7 @@ export default function PersonalHomeworkDetailPage() {
           <p className="homework-complete-name" style={{ color: TEXT_SECONDARY }}>{hw.title}</p>
         </div>
       </div>
-      <div className="homework-actions" style={{ bottom: ABOVE_BOTTOM_NAV, background: BG_APP }}>
+      <div className="homework-actions" style={{ bottom: 0, background: BG_CARD }}>
         <div style={{ maxWidth: 448, margin: '0 auto' }}>
           <Button block size="lg" onClick={finish}>
             확인
@@ -581,18 +566,15 @@ export default function PersonalHomeworkDetailPage() {
       <div style={{ ...headerStyle, position: 'sticky', top: 0, zIndex: 40 }}>
         <div style={innerStyle}>
           <BackButton />
-          <h1 ref={pageHeadingRef} tabIndex={-1} className="outline-none" style={{ flex: 1, fontSize: 17, fontWeight: 700, color: TEXT_PRIMARY, margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {editing ? hw.status === '미제출' ? '숙제 제출' : '숙제 수정' : hw.title}
+          <h1 ref={editing ? pageHeadingRef : undefined} tabIndex={-1} className="outline-none" style={{ fontSize: 16, lineHeight: '26px', textAlign: 'center', fontWeight: 600, color: TEXT_PRIMARY, margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {editing ? hw.status === '미제출' ? '숙제 제출' : '숙제 수정' : '숙제 상세'}
           </h1>
-          <span className="bg-muted text-muted-foreground"
-            style={{ flexShrink: 0, fontSize: 11, fontWeight: 600, padding: '2px 8px', borderRadius: 20 }}>
-            {editing && isDirty ? hw.status === '미제출' ? '제출 전' : '수정 중' : hw.status}
-          </span>
+          <span aria-hidden="true" />
         </div>
       </div>
 
-      <div style={{ background: BG_APP, minHeight: 'calc(100dvh - 56px)' }}>
-        <div style={{ maxWidth: 480, margin: '0 auto', padding: '20px 16px', paddingBottom: canEdit ? `calc(${ABOVE_BOTTOM_NAV} + 72px)` : 80 }}>
+      <div style={{ background: BG_CARD, minHeight: 'calc(100dvh - 56px)' }}>
+        <div style={{ maxWidth: 480, margin: '0 auto', padding: '20px 20px', paddingBottom: canEdit ? 'calc(96px + env(safe-area-inset-bottom))' : 80 }}>
 
         {error && <ErrorMessage message={error} onRetry={load} />}
 
@@ -601,17 +583,9 @@ export default function PersonalHomeworkDetailPage() {
           <p className="mb-6 text-base font-semibold leading-6">{hw.title}</p>
         ) : (
           <>
-        {/* 등록일은 제출·피드백 이후에도 계속 보여준다(2026-09-01 요청). */}
-        {hw.createdTime && (
-          <p style={{ fontSize: 12, color: TEXT_INACTIVE, margin: '0 0 10px' }}>
-            등록일: <span className="tabular-nums">{formatDateTimeCompact(hw.createdTime)}</span>
-          </p>
-        )}
-        {hw.content && (
-          <ContentSection label={null}>
-            <p style={{ fontSize: 14, color: INK_900, lineHeight: 1.7, whiteSpace: 'pre-wrap', margin: 0 }}><AutoLink text={hw.content} /></p>
-          </ContentSection>
-        )}
+        <p className="mb-1 text-sm leading-[22px]" style={{ color: TEXT_SECONDARY }}><span style={{ color: hw.status === '미제출' ? PRIMARY : TEXT_SECONDARY }}>{hw.status}</span>{hw.createdTime && <> · 등록 <span className="tabular-nums">{formatDateTimeCompact(hw.createdTime)}</span></>}</p>
+        <h2 ref={pageHeadingRef} tabIndex={-1} className="mb-4 text-2xl font-semibold leading-9 break-keep outline-none">{hw.title}</h2>
+        {hw.content && <ContentSection label={null}><section className="rounded-xl px-[14px] py-3" style={{ background: BG_SECTION_ALT }} aria-label="숙제 안내"><h3 className="mb-1 text-lg font-semibold leading-8">숙제 안내</h3><p style={{ fontSize: 16, color: INK_900, lineHeight: '26px', whiteSpace: 'pre-wrap', margin: 0, wordBreak: 'keep-all' }}><AutoLink text={hw.content} /></p></section></ContentSection>}
         {hw.assignmentFiles?.length > 0 && (
           <ContentSection label="선생님이 보낸 파일">
             {hw.assignmentFiles.map((f, i) => (
@@ -652,21 +626,9 @@ export default function PersonalHomeworkDetailPage() {
             </span>
           }>
             <p className="mb-3 text-xs text-muted-foreground">최대 {MAX_FILES}개 · 파일당 {MAX_FILE_MB}MB · 총 {MAX_TOTAL_FILE_MB}MB</p>
-            <div className="space-y-3">
-              <SectionEntryButton
-                icon={<MicrophoneIcon size={24} className="text-muted-foreground" aria-hidden />}
-                label={<><span className="flex-1 text-left">녹음하기</span><PlusIcon size={20} className="text-muted-foreground" aria-hidden /></>}
-                onClick={tryOpenRecord}
-                disabled={uploading || fixedCount >= MAX_FILES}
-                className="mb-0 h-14 justify-start gap-3 border-input bg-card px-4 text-foreground hover:bg-accent"
-              />
-              <SectionEntryButton
-                icon={<PaperclipIcon size={24} className="text-muted-foreground" aria-hidden />}
-                label={<><span className="flex-1 text-left">파일 추가</span><PlusIcon size={20} className="text-muted-foreground" aria-hidden /></>}
-                onClick={tryOpenFilePicker}
-                disabled={uploading || fixedCount >= MAX_FILES}
-                className="mb-0 h-14 justify-start gap-3 border-input bg-card px-4 text-foreground hover:bg-accent"
-              />
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" variant={fixedCount === 0 ? 'default' : 'outline'} className="min-h-12 flex-1 gap-2 px-4" onClick={tryOpenFilePicker} disabled={uploading || fixedCount >= MAX_FILES}><PaperclipIcon size={20} weight="bold" aria-hidden />파일 추가</Button>
+              <Button type="button" variant="ghost" className="min-h-12 gap-2 px-4 text-muted-foreground" onClick={tryOpenRecord} disabled={uploading || fixedCount >= MAX_FILES}><MicrophoneIcon size={20} weight="bold" aria-hidden />녹음하기</Button>
             </div>
             {((hw.submitFiles?.length ?? 0) + pendingAudio.length + pendingDocs.length) > 0 && (
               <ul className="mt-6 border-t border-border" aria-label="제출할 파일 목록">
@@ -727,9 +689,9 @@ export default function PersonalHomeworkDetailPage() {
       </div>
 
       {canEdit && (
-        <div className="homework-actions" style={{ bottom: ABOVE_BOTTOM_NAV, background: BG_APP }}>
+        <div className="homework-actions" style={{ bottom: 0, background: BG_APP }}>
           <div style={{ maxWidth: 448, margin: '0 auto' }}>
-            <Button block size="lg"
+            <Button block size="lg" variant={!editing && hw.status !== '미제출' ? 'outline' : 'default'}
               className="disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" loading={uploading} disabled={editing && !isDirty}
               onClick={editing ? handleSaveSubmit : () => setView('submit')}>
               {editing ? hw.status === '미제출' ? `파일 제출하기 · ${fixedCount}개` : '수정 내용 저장하기'
@@ -794,7 +756,7 @@ function AreaHeading({ icon, label }) {
       color: TEXT_SECONDARY,
     }}>
       {icon}
-      <span style={{ fontSize: 15, fontWeight: 700 }}>{label}</span>
+      <h2 style={{ fontSize: 20, lineHeight: '32px', fontWeight: 600, margin: 0 }}>{label}</h2>
     </div>
   );
 }

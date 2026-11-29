@@ -2,15 +2,13 @@ import { useRef } from 'react';
 import { Button } from '../shadcn/button';
 import { Input } from '../shadcn/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../shadcn/dialog';
-import { CaretLeftIcon, PlusIcon } from '@phosphor-icons/react';
+import { CaretLeftIcon, PlusIcon, XIcon } from '@phosphor-icons/react';
 import AudioRecorder from '../ui/AudioRecorder.jsx';
 import {
   TEXT_PRIMARY,
   TEXT_SECONDARY,
   TEXT_INACTIVE,
-  TEXT_DISABLED,
-  STATUS_SUCCESS_BG,
-  STATUS_SUCCESS_BORDER } from '../../constants/theme.js';
+  BG_SECTION_ALT } from '../../constants/theme.js';
 import { ACCEPT_AUDIO, ACCEPT_DOCUMENT } from '../../utils/audioFile.js';
 import { MAX_FILE_MB } from '../../utils/audioFile.js';
 import { MAX_TOTAL_FILE_MB, formatHomeworkBytes } from '../../utils/homeworkLimits.js';
@@ -88,14 +86,13 @@ export default function FileAttachModal({ attach, titles, hints, compact = false
     <Dialog open={modalKind !== null} onOpenChange={(next) => { if (!next) closeModal(); }}>
       {/* antd의 closable=false·mask.closable=false·keyboard=false를 그대로 옮긴 것:
           업로드 중 실수로 닫혀 파일이 날아가지 않도록 **명시적 동작으로만** 닫는다. */}
-      {/* pt-4: 헤더가 컴팩트해 위만 살짝 줄임. 아래는 기본 p-6(24px) 유지 —
-          antd 시절 잔재 pb-1(4px) 때문에 확인 버튼이 모달 바닥에 붙어 보였다(2026-08-30) */}
+      {/* 제목·본문·동작은 공통 대화상자와 같은 24px 안쪽 여백을 사용한다. */}
       <DialogContent
         showClose={false}
         onPointerDownOutside={(e) => e.preventDefault()}
         onEscapeKeyDown={(e) => e.preventDefault()}
         onInteractOutside={(e) => e.preventDefault()}
-        className="max-h-[calc(100dvh-32px)] overflow-y-auto pt-4"
+        className="max-h-[calc(100dvh-32px)] overflow-y-auto"
       >
       <DialogHeader>
         <DialogTitle asChild>
@@ -109,10 +106,10 @@ export default function FileAttachModal({ attach, titles, hints, compact = false
               style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 18, color: TEXT_SECONDARY, padding: 0, display: 'flex', alignItems: 'center' }}
               aria-label="뒤로"
             >
-              <CaretLeftIcon size={20} weight="bold" />
+              <CaretLeftIcon size={22} weight="bold" />
             </button>
           )}
-          <span style={{ fontSize: 16, fontWeight: 700 }}>{modalTitle}</span>
+          <span className="text-xl font-semibold leading-8">{modalTitle}</span>
           </div>
         </DialogTitle>
         <DialogDescription className="sr-only">숙제에 첨부할 파일을 고르세요.</DialogDescription>
@@ -131,32 +128,32 @@ export default function FileAttachModal({ attach, titles, hints, compact = false
           </p>
           {hasSessionFiles ? (
             <div style={{ marginBottom: 12, maxHeight: 'min(40dvh, 320px)', overflowY: 'auto' }}>
-              <p style={{ fontSize: 12, fontWeight: 600, color: TEXT_SECONDARY, margin: '0 0 6px' }}>
+              <p style={{ fontSize: 14, fontWeight: 600, color: TEXT_SECONDARY, margin: '0 0 8px' }}>
                 추가된 파일 ({sessionFiles.length}개)
               </p>
               {sessionFiles.map((pf) => (
                 <div key={pf.tempId} style={{
                   display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                  padding: '8px 12px', background: STATUS_SUCCESS_BG, border: `1px solid ${STATUS_SUCCESS_BORDER}`,
-                  borderRadius: 12, marginBottom: 6,
+                  padding: '8px 12px', background: BG_SECTION_ALT,
+                  borderRadius: 12, marginBottom: 8,
                 }}>
-                  <span style={{ fontSize: 13, color: TEXT_PRIMARY, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ fontSize: 14, lineHeight: '22px', color: TEXT_PRIMARY, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {pf.baseName + pf.ext}
                   </span>
                   <button
                     type="button"
                     onClick={() => removeSessionFile(pf.tempId)}
                     disabled={preparing}
-                    className="h-11 w-11 rounded-xl transition-transform active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
-                    style={{ marginLeft: 10, background: 'none', border: 'none', cursor: 'pointer', color: TEXT_DISABLED, fontSize: 18, flexShrink: 0, padding: 0, lineHeight: 1 }}
+                    className="flex h-11 w-11 items-center justify-center rounded-xl transition-transform active:scale-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+                    style={{ marginLeft: 8, background: 'none', border: 'none', cursor: 'pointer', color: TEXT_SECONDARY, flexShrink: 0, padding: 0 }}
                     aria-label={`${pf.baseName + pf.ext} 삭제`}
-                  >×</button>
+                  ><XIcon size={22} weight="bold" aria-hidden /></button>
                 </div>
               ))}
             </div>
           ) : !compact && (
             <p style={{
-              fontSize: 13, color: TEXT_INACTIVE, textAlign: 'center',
+              fontSize: 14, color: TEXT_SECONDARY, textAlign: 'center',
               // DialogContent 그리드 gap(16px)이 제목과의 간격을 이미 주므로 위 패딩은 살짝만.
               // 아래는 버튼 간격(12px 리듬)과 맞춘다 — 14/16/10으로 제각각이던 여백 통일(2026-08-30)
               padding: '4px 0 12px', margin: 0, lineHeight: 1.6,
@@ -167,11 +164,11 @@ export default function FileAttachModal({ attach, titles, hints, compact = false
 
           {displayKind === 'audio' ? (
             <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-              <Button type="button" variant="outline" onClick={tryOpenAudioPicker} disabled={preparing} className={compact ? 'flex-1' : 'flex-1 text-muted-foreground'}>
+              <Button type="button" variant="outline" onClick={tryOpenAudioPicker} disabled={preparing} className="h-12 flex-1 text-base">
                 {compact && hasSessionFiles && <PlusIcon size={20} aria-hidden />}
                 {compact ? (hasSessionFiles ? '파일 더 고르기' : '녹음 파일 고르기') : '파일 추가'}
               </Button>
-              <Button type="button" variant="outline" onClick={tryOpenRecord} disabled={preparing} className={compact ? 'flex-1' : 'flex-1 text-muted-foreground'}>
+              <Button type="button" variant="outline" onClick={tryOpenRecord} disabled={preparing} className="h-12 flex-1 text-base">
                 녹음하기
               </Button>
             </div>
@@ -183,7 +180,7 @@ export default function FileAttachModal({ attach, titles, hints, compact = false
                 block
                 onClick={tryOpenDocPicker}
                 disabled={preparing}
-                className={compact ? undefined : 'text-muted-foreground'}
+                className="h-12 text-base"
               >
                 {compact && hasSessionFiles && <PlusIcon size={20} aria-hidden />}
                 {compact ? (hasSessionFiles ? '파일 더 고르기' : '파일 고르기') : '파일 추가'}
@@ -196,7 +193,7 @@ export default function FileAttachModal({ attach, titles, hints, compact = false
             variant={compact && !hasSessionFiles ? 'ghost' : 'default'}
             onClick={compact && !hasSessionFiles ? closeModal : handleSessionConfirm}
             disabled={preparing}
-            style={{ height: 48, borderRadius: 12, fontWeight: compact ? 600 : 700, fontSize: 15 }}
+            className="h-12 text-base"
           >
             {compact
               ? (hasSessionFiles ? `선택 완료 · ${sessionFiles.length}개` : '닫기')
@@ -218,7 +215,7 @@ export default function FileAttachModal({ attach, titles, hints, compact = false
 
       {displayView === 'naming' && namingFile && (
         <div>
-          <p style={{ fontSize: 13, color: TEXT_SECONDARY, margin: '0 0 8px' }}>{compact ? '파일 이름' : '파일 이름을 입력하세요'}</p>
+          <p className="mb-2 text-base font-semibold leading-[26px]" style={{ color: TEXT_PRIMARY }}>{compact ? '파일 이름' : '파일 이름을 입력하세요'}</p>
           <div style={{ position: 'relative', marginBottom: 8 }}>
             <Input
               type="text"
@@ -227,13 +224,14 @@ export default function FileAttachModal({ attach, titles, hints, compact = false
               onKeyDown={(e) => e.key === 'Enter' && handleNamingConfirm()}
               maxLength={50}
               autoFocus
-              style={{ fontSize: 15, padding: namingFile.ext ? '0 56px 0 14px' : '0 14px' }}
+              className="h-12 text-base md:text-base"
+              style={{ padding: namingFile.ext ? '0 56px 0 12px' : '0 12px' }}
               onFocus={(e) => e.target.select()}
             />
             {namingFile.ext && (
               <span style={{
                 position: 'absolute', right: 14, top: '50%', transform: 'translateY(-50%)',
-                fontSize: 13, color: TEXT_INACTIVE, pointerEvents: 'none',
+                fontSize: 14, color: TEXT_INACTIVE, pointerEvents: 'none',
               }}>
                 {namingFile.ext}
               </span>
@@ -243,7 +241,7 @@ export default function FileAttachModal({ attach, titles, hints, compact = false
             block
             onClick={handleNamingConfirm}
             disabled={!namingInput.trim()}
-            style={{ height: 48, borderRadius: 12, fontWeight: 700, fontSize: 15 }}
+            className="h-12 text-base"
           >
             추가
           </Button>

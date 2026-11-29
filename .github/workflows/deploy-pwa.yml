@@ -83,7 +83,7 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: '4.129.1'
+          wranglerVersion: '4.169.1'
           command: pages deploy pwa/dist --project-name=tiantian-chinese --branch=main --commit-dirty=true --commit-message="Deploy ${{ github.ref_name }}" --commit-hash=${{ github.sha }}
 
       - name: 배포 결과 및 공개·자산·인증 경계 확인 (GET만)

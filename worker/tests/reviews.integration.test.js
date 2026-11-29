@@ -1,9 +1,11 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import worker from '../src/index.js';
 import { signTypedToken, verifyTypedToken } from '../lib/auth.js';
 import { localD1 } from './helpers/localD1.js';
 import { maskReviewAuthorName, normalizeReviewTitle } from '../lib/reviews.js';
+import { fixtureReviewPhotoStorage, reviewMultipart } from './helpers/reviewPhotoFixture.js';
 
 const SECRET = 'isolated-review-session-secret';
 const PEPPER = 'isolated-review-password-secret';
@@ -15,10 +17,10 @@ const fixture = overrides => ({ nickname: '참여자', password: PASSWORD, exper
   idempotencyKey: crypto.randomUUID(), ...overrides });
 const ctx = { waitUntil: promise => promise.catch(() => {}) };
 let database, env, teacher;
-const send = (path, { method = 'GET', body, token, origin = OFFICIAL, ip = '198.51.100.12', raw } = {}) => worker.fetch(
+const send = (path, { method = 'GET', body, token, origin = OFFICIAL, ip = '198.51.100.12', raw, form } = {}) => worker.fetch(
   new Request(`https://review-fixture.invalid${path}`, { method,
     headers: { Origin: origin, 'CF-Connecting-IP': ip, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    ...(body || raw ? { body: raw || JSON.stringify(body) } : {}) }), env, ctx);
+    ...(body || raw || form ? { body: form || raw || JSON.stringify(body) } : {}) }), env, ctx);
 async function create(overrides) {
   const input = fixture(overrides);
   const response = await send('/reviews', { method: 'POST', body: input });
@@ -46,12 +48,124 @@ beforeEach(async () => {
   database = localD1();
   database.sqlite.exec(readFileSync(new URL('../migrations/0007_reviews.sql', import.meta.url), 'utf8'));
   env = { GAME_DB: database.db, JWT_SECRET: SECRET, REVIEW_PASSWORD_SECRET: PEPPER };
-  teacher = await signTypedToken(SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+  teacher = await teacherSession(env, 600);
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected network access'); }));
 });
 afterEach(() => { database.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('guest review submission and ownership', () => {
+  it('transforms website thumbnails only after publication and rechecks visibility before serving them', async () => {
+    env.SITE_SHOP_FILES = fixtureReviewPhotoStorage(database.sqlite);
+    const created = await send('/reviews', { method: 'POST', form: reviewMultipart(fixture({ photoIds: [null] })) });
+    expect(created.status).toBe(201);
+    const { id, version } = (await created.json()).review;
+    const owner = await auth(id);
+    const photoId = owner.review.photoIds[0];
+    const publicPath = `/api/site/public-reviews/${id}/photos/${photoId}`;
+    const thumbnailPath = `${publicPath}?variant=thumbnail`;
+    const rawPath = `/reviews/${id}/photos/${photoId}?variant=thumbnail`;
+    const sourceBytes = () => [...env.SITE_SHOP_FILES.objects.values()][0].bytes;
+    const read = vi.spyOn(env.SITE_SHOP_FILES, 'get');
+    const output = vi.fn(async () => ({ response: () => new Response('converted', { headers: { 'Content-Type': 'image/webp' } }) }));
+    const transform = vi.fn(() => ({ output }));
+    const input = vi.fn(stream => {
+      const local = stream.getReader();
+      void local.cancel();
+      return { transform };
+    });
+    env.REVIEW_IMAGES = { input };
+
+    expect((await send(thumbnailPath)).status).toBe(404);
+    expect(read).not.toHaveBeenCalled();
+    await approved({ id, version });
+    for (const path of [publicPath, rawPath, `${thumbnailPath}&width=12`]) {
+      const full = await send(path);
+      expect(full.headers.get('Content-Type')).toBe('image/jpeg');
+      expect(new Uint8Array(await full.arrayBuffer())).toEqual(sourceBytes());
+    }
+    expect(input).not.toHaveBeenCalled();
+    read.mockClear();
+    const thumbnail = await send(thumbnailPath);
+    expect(thumbnail.status).toBe(200);
+    expect(thumbnail.headers.get('Content-Type')).toBe('image/webp');
+    expect(thumbnail.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await thumbnail.text()).toBe('converted');
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(input).toHaveBeenCalledOnce();
+    expect(transform).toHaveBeenCalledWith({ width: 448, height: 448, fit: 'scale-down' });
+    expect(output).toHaveBeenCalledWith({ format: 'image/webp', quality: 76 });
+
+    read.mockClear();
+    output.mockRejectedValueOnce(new Error('Temporary transformation failure'));
+    const fallback = await send(thumbnailPath);
+    expect(fallback.headers.get('Content-Type')).toBe('image/jpeg');
+    expect(new Uint8Array(await fallback.arrayBuffer())).toEqual(sourceBytes());
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const cancelled = vi.fn();
+    output.mockImplementationOnce(async () => {
+      database.sqlite.prepare('UPDATE reviews SET published_content=NULL WHERE id=?').run(id);
+      return { response: () => new Response(new ReadableStream({ cancel: cancelled }), { headers: { 'Content-Type': 'image/webp' } }) };
+    });
+    expect((await send(thumbnailPath)).status).toBe(404);
+    expect(cancelled).toHaveBeenCalledOnce();
+  });
+
+  it('keeps photo bytes private until approval and preserves the published snapshot during edits', async () => {
+    env.SITE_SHOP_FILES = fixtureReviewPhotoStorage(database.sqlite);
+    const payload = fixture({ photoIds: [null] });
+    const sendPhoto = () => send('/reviews', { method: 'POST', form: reviewMultipart(payload) });
+    const first = await sendPhoto();
+    expect(first.status).toBe(201);
+    const { id, version } = (await first.json()).review;
+    expect((await sendPhoto()).status).toBe(200);
+    expect(env.SITE_SHOP_FILES.objects.size).toBe(1);
+    const owner = await auth(id);
+    const [photoId] = owner.review.photoIds;
+    const publicPath = `/reviews/${id}/photos/${photoId}`;
+    const managePath = `/reviews/${id}/manage/photos/${photoId}`;
+    expect((await send(publicPath)).status).toBe(404);
+    expect((await send(managePath)).status).toBe(401);
+    const ownPhoto = await send(managePath, { token: owner.token });
+    expect(ownPhoto.status).toBe(200);
+    expect(ownPhoto.headers.get('Content-Type')).toBe('image/jpeg');
+    expect(ownPhoto.headers.get('Cache-Control')).toContain('no-store');
+    const bytes = Buffer.from(await ownPhoto.arrayBuffer());
+    expect(bytes.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+    expect(bytes.includes(Buffer.from('JFIF'))).toBe(false);
+
+    const published = await approved({ id, version });
+    expect((await send(publicPath)).status).toBe(200);
+    const invalidEdit = await edit(id, published.version, owner.token, { photoIds: [crypto.randomUUID()] });
+    expect(invalidEdit.status).toBe(400);
+    const legacyEdit = await edit(id, published.version, owner.token, { title: '기존 사진 유지' });
+    expect(legacyEdit.status).toBe(200);
+    const legacy = (await legacyEdit.json()).review;
+    expect(legacy.photoIds).toEqual([photoId]);
+    const removedEdit = await edit(id, legacy.version, owner.token, { photoIds: [] });
+    expect(removedEdit.status).toBe(200);
+    const removed = (await removedEdit.json()).review;
+    expect(removed.photoIds).toEqual([]);
+    expect((await send(publicPath)).status).toBe(200);
+    await approved(removed);
+    expect((await send(publicPath)).status).toBe(404);
+    expect((await send(managePath, { token: owner.token })).status).toBe(404);
+  });
+
+  it('accepts five photos but rejects a sixth and rejects non-JPEG bytes before writing', async () => {
+    env.SITE_SHOP_FILES = fixtureReviewPhotoStorage(database.sqlite);
+    const jpeg = reviewMultipart({}).get('photos');
+    const submit = photos => send('/reviews', { method: 'POST',
+      form: reviewMultipart(fixture({ photoIds: photos.map(() => null) }), photos) });
+    expect((await submit(Array(6).fill(jpeg))).status).toBe(400);
+    expect((await submit([new File(['not an image'], 'false.jpg', { type: 'image/jpeg' })])).status).toBe(400);
+    expect(env.SITE_SHOP_FILES.objects.size).toBe(0);
+    const response = await submit(Array(5).fill(jpeg));
+    expect(response.status).toBe(201);
+    const { id } = (await response.json()).review;
+    expect((await auth(id)).review.photoIds).toHaveLength(5);
+  });
+
   it('derives a bounded grapheme title for an omitted or blank title and reuses the same submission', async () => {
     const body = '👩‍👩‍👧‍👦가 '.repeat(25).trim(), title = '👩‍👩‍👧‍👦가 '.repeat(20).trim();
     const initial = await create({ title: undefined, body });
@@ -315,6 +429,70 @@ describe('review query boundaries and storage availability', () => {
       .run(id, JSON.stringify(content), JSON.stringify(content), at, updatedAt, at, at, idempotencyKey);
     return { id, rating, at };
   }
+  it('samples at most twelve five-star reviews across the full legacy pool, including beyond the first page', async () => {
+    const eligible = Array.from({ length: 40 }, (_, index) => seedPublished({ rating: 5,
+      at: new Date(Date.UTC(2026, 9, 1, 0, index)).toISOString() }));
+    for (const rating of [1, 2, 3, 4, null, '5']) seedPublished({ rating });
+    for (const status of ['pending', 'rejected', 'hidden']) {
+      const row = seedPublished({ rating: 5 });
+      database.sqlite.prepare('UPDATE reviews SET status=? WHERE id=?').run(status, row.id);
+    }
+    const unpublished = seedPublished({ rating: 5 });
+    database.sqlite.prepare('UPDATE reviews SET published_content=NULL WHERE id=?').run(unpublished.id);
+    const firstPage = await (await send('/reviews')).json();
+    const firstPageIds = new Set(firstPage.reviews.map(review => review.id));
+
+    // Opposite deterministic random orders pick disjoint ends of the full scan,
+    // proving older rows participate without a probabilistic assertion.
+    let calls = 0, direction = 1;
+    database.sqlite.function('random', () => direction * ++calls);
+    const selected = [];
+    for (const sign of [1, -1]) {
+      direction = sign; calls = 0;
+      const response = await send('/reviews?home=1');
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toContain('no-store');
+      expect(response.headers.get('Access-Control-Allow-Origin')).toBe(OFFICIAL);
+      const page = await response.json();
+      expect(page.reviews).toHaveLength(12);
+      expect(page.nextCursor).toBeNull();
+      expect(page.totalReviews).toBe(eligible.length + 6);
+      expect(calls).toBe(eligible.length + 12);
+      expect(page.reviews.every(review => review.rating === 5 && eligible.some(row => row.id === review.id))).toBe(true);
+      expect(new Set(page.reviews.map(review => review.id)).size).toBe(12);
+      expect(page.reviews.every(review => review.nickname === '참*자')).toBe(true);
+      expect(JSON.stringify(page)).not.toMatch(/password_|idempotency_|request_hash|public_sort_rating|published_rating|latest_rating/);
+      selected.push(...page.reviews.map(review => review.id));
+    }
+    expect(new Set(selected).size).toBe(24);
+    expect(selected.some(id => !firstPageIds.has(id))).toBe(true);
+    const alias = await send('/api/site/public-reviews?home=1');
+    expect(alias.status).toBe(200);
+    expect((await alias.json()).reviews.every(review => review.rating === 5)).toBe(true);
+  });
+  it('returns small or empty home pools without adding lower-rated reviews', async () => {
+    seedPublished({ rating: 4 });
+    expect(await (await send('/reviews?home=1')).json()).toEqual({ reviews: [], nextCursor: null, totalReviews: 1 });
+    const only = seedPublished({ rating: 5 });
+    const page = await (await send('/reviews?home=1')).json();
+    expect(page.reviews.map(review => review.id)).toEqual([only.id]);
+    expect(page.nextCursor).toBeNull();
+    expect(page.totalReviews).toBe(2);
+    expect((await (await send('/reviews')).json()).reviews.map(review => review.rating)).toEqual([5, 4]);
+    expect(Object.keys(await (await send('/reviews')).json()).sort()).toEqual(['nextCursor', 'reviews']);
+  });
+  it('accepts only the exact home selector without cursors, duplicates or arbitrary filters', async () => {
+    for (const query of ['?home=', '?home=0', '?home=01', '?home=true', '?home=1&home=1', '?home=1&%68ome=1',
+      '?home=1&cursor=', '?home=1&limit=12', '?home=1&rating=5', '?home=1&sort=random', '?home=1&status=published',
+      '?home=1&unexpected=x', '?HOME=1', '?limit=12', '?rating=5', '?sort=random']) {
+      expect((await send(`/reviews${query}`)).status, query).toBe(400);
+      expect((await send(`/api/site/public-reviews${query}`)).status, query).toBe(400);
+    }
+    const cursor = Buffer.from(JSON.stringify({ sort: 'rating', rating: 5,
+      at: '2026-10-06T00:00:00.000Z', id: crypto.randomUUID() })).toString('base64url');
+    expect((await send(`/reviews?home=1&cursor=${cursor}`)).status).toBe(400);
+    expect((await send('/reviews/admin?home=1', { token: teacher, origin: LOCAL })).status).toBe(400);
+  });
   it('orders legacy guest reviews by approved rating, publication date and id across every page, with unrated reviews last', async () => {
     const seeded = Array.from({ length: 55 }, (_, index) => seedPublished({
       rating: index < 25 ? 5 - index % 5 : null,

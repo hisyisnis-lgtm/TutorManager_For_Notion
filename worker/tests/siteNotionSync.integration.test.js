@@ -2,7 +2,7 @@ import { beforeEach,afterEach,describe,it,expect,vi } from 'vitest';
 import { siteD1 } from './helpers/siteD1.js';
 import { runSiteNotionSync,reconcileSiteNotionItem,SITE_LEDGER_DATABASES } from '../lib/siteNotionSync.js';
 const CLASS='11111111-1111-4111-8111-111111111111';
-let local,env,pages,schema,created,patches,loseCreate,ignoreRefund,rateLimitCreate;
+let local,env,pages,schema,created,patches,loseCreate,ignoreRefund,rateLimitCreate,catalogKind;
 function validSchema(){
   const result={};for(const [name,type] of Object.entries({'타이틀':'title','수업 종류':'relation','학생':'relation','시간 회차':'number','실제 결제 금액':'number',
     '환불 금액':'number','웹 주문 항목 ID':'rich_text','결제 당시 단가':'number','결제 당시 할인율':'number','결제수단':'select','결제일':'date',
@@ -40,12 +40,12 @@ function seed({refund=0,hours=0,rate=0}={}){
   return {itemId,orderId,snapshot,amount};
 }
 beforeEach(()=>{
-  local=siteD1();env={GAME_DB:local.db,NOTION_TOKEN:'isolated-fixture-notion'};pages=new Map();schema=validSchema();created=0;patches=0;loseCreate=false;ignoreRefund=false;rateLimitCreate=false;
+  local=siteD1();env={GAME_DB:local.db,NOTION_TOKEN:'isolated-fixture-notion'};pages=new Map();schema=validSchema();created=0;patches=0;loseCreate=false;ignoreRefund=false;rateLimitCreate=false;catalogKind='';
   vi.stubGlobal('fetch',vi.fn(async(raw,options={})=>{
     const url=new URL(raw),method=options.method||'GET';if(url.hostname!=='api.notion.com')throw new Error('Unexpected network');
     const input=options.body?JSON.parse(options.body):null;
     if(url.pathname===`/v1/databases/${SITE_LEDGER_DATABASES.payment}`&&method==='GET')return Response.json({properties:schema});
-    if(url.pathname===`/v1/pages/${CLASS}`&&method==='GET')return Response.json({object:'page',id:CLASS,parent:{database_id:SITE_LEDGER_DATABASES.classType}});
+    if(url.pathname===`/v1/pages/${CLASS}`&&method==='GET')return Response.json({object:'page',id:CLASS,parent:{database_id:SITE_LEDGER_DATABASES.classType},properties:{'수업 유형':{select:{name:catalogKind}}}});
     if(url.pathname===`/v1/databases/${SITE_LEDGER_DATABASES.payment}/query`){
       const trace=input.filter.rich_text.equals;return Response.json({results:[...pages.values()].filter(page=>page.properties['웹 주문 항목 ID'].rich_text[0].text.content===trace),has_more:false});
     }
@@ -62,6 +62,22 @@ beforeEach(()=>{
 afterEach(()=>{local.close();vi.unstubAllGlobals();vi.restoreAllMocks();});
 
 describe('durable Notion payment synchronization',()=>{
+  it.each(['특강','교재·자료','행사','기타'])('일회성%s를 시간 충전 대상으로 위장해 새 장부를 만들지 않는다',async kind=>{
+    catalogKind=kind;seed({hours:2,rate:50000});
+    await runSiteNotionSync(env);
+    expect(created).toBe(0);
+    expect(local.sqlite.prepare('SELECT state,reason_code FROM site_notion_outbox').get()).toMatchObject({state:'needs_setup',reason_code:'notion_catalog_kind_incompatible'});
+  });
+  it('수업용 특강을 결제 전용으로 재분류해도 이미 생성한 장부의 환불은 보존한다',async()=>{
+    catalogKind='특강';seed();await runSiteNotionSync(env);expect(created).toBe(1);
+    catalogKind='교재·자료';
+    local.sqlite.prepare("UPDATE site_orders SET refunded_amount=20000,version=3,status='partially_refunded'").run();
+    local.sqlite.prepare('UPDATE site_payments SET refunded_amount=20000,refund_at=?,refund_reason=?').run('2026-10-07T01:00:00.000Z','일부 일정 변경');
+    local.sqlite.prepare("UPDATE site_notion_outbox SET desired_version=3,state='pending',next_attempt_at=0").run();
+    await runSiteNotionSync(env);
+    expect(patches).toBe(1);expect(created).toBe(1);
+    expect(local.sqlite.prepare('SELECT state FROM site_notion_outbox').get().state).toBe('synced');
+  });
   it('creates a special-class ledger with immutable gross, rate and trace once across competing workers',async()=>{
     const seeded=seed();await Promise.all([runSiteNotionSync(env),runSiteNotionSync(env)]);
     expect(created).toBe(1);const job=local.sqlite.prepare('SELECT * FROM site_notion_outbox').get();expect(job).toMatchObject({state:'synced',applied_version:2});

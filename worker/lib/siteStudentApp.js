@@ -1,17 +1,25 @@
 import { z } from 'zod';
-import { authorizeSiteMember, siteJson } from './siteAuth.js';
+import { authorizeSiteMember, siteJson, checkSiteOrigin, handleSiteAuthRoutes } from './siteAuth.js';
+import { authorizeStudentGuest, revalidateStudentGuestAccess, studentGuestSessionResponse, handleStudentGuestAuthRoutes,
+  studentAppAuthSelection, withStudentAppAuthMode, revokeStudentGuestBrowser, readStudentGuestSession, createStudentGuestSession } from './siteStudentGuestAuth.js';
+import { handleStudentTransferCanonical, withStudentTransferSuppression } from './studentSessionTransfer.js';
 import { NotionPageIdSchema, StudentTokenSchema } from './schemas.js';
 import { verifySiteNotionPage, SITE_LEDGER_DATABASES } from './siteNotionSync.js';
-import { StudentAppAccessError, normalizeStudentAppId, readStudentAppAccess } from './studentAppAccess.js';
+import { StudentAppAccessError, normalizeStudentAppId, readStudentAppAccess, requireWebsiteStudentMember } from './studentAppAccess.js';
 import { readStudentAppProvision, changeStudentAppProvision } from './studentAppProvision.js';
+import { SITE_AVATAR_METHODS } from './siteMemberAvatar.js';
 
 const PREFIX = '/api/site/student-app';
 const ADMIN_PREFIX = '/api/site/admin/student-app/access/';
 const changeSchema = z.object({ allowed: z.boolean(), expectedRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }).strict();
+const websiteChangeSchema = changeSchema.extend({ expectedMemberId: z.string().uuid().refine(id => id === id.toLowerCase()) });
 const fail = (status, error, code) => siteJson({ error, ...(code ? { code } : {}) }, { status });
 const unavailable = () => fail(503, '학생앱 연결을 확인하지 못했습니다. 잠시 후 다시 시도해주세요.', 'student_app_unavailable');
 
 function describeRoute(path, method) {
+  if (path === '/avatar') {
+    return { method: SITE_AVATAR_METHODS.join(', '), operation: 'avatar', supported: SITE_AVATAR_METHODS.includes(method) };
+  }
   const fixed = new Map([
     ['/context', ['GET', 'context']], ['/student', ['GET', 'student']], ['/classes', ['GET', 'classes']],
     ['/homework', ['GET', 'homework']], ['/homework/upload', ['POST', 'homework-upload']],
@@ -37,6 +45,7 @@ const grantDenied = descriptor => descriptor?.operation === 'context' ? siteJson
 // One current D1 snapshot, after upstream awaits and immediately before writes.
 // A revoked/reissued grant or a changed verified link never carries this request forward.
 export async function revalidateSiteStudentAppAccess(env, context, descriptor) {
+  if (context.authKind === 'student-otp') return revalidateStudentGuestAccess(env, context);
   try {
     const row = await env.GAME_DB.prepare(`SELECT s.member_id,s.revoked_at,s.expires_at,s.csrf_hash,
       m.status,m.name,m.terms_accepted_at,m.privacy_accepted_at,
@@ -81,37 +90,104 @@ async function linkedMember(request, env, descriptor) {
   if (!provision.access.allowed || !provision.sync.ready || !provision.sync.homeworkEnabled) return grantDenied(descriptor);
   const token = (page.properties?.['예약 코드']?.rich_text || []).map(part => part.plain_text ?? part.text?.content ?? '').join('');
   if (!StudentTokenSchema.safeParse(token).success) return unavailable();
-  const context = { memberId: access.member.id, studentId, token, revision: entitlement.revision,
+  const context = { authKind: 'member', memberId: access.member.id, studentId, token, revision: entitlement.revision,
     sessionId: access.session.id, sessionCsrfHash: access.session.csrf_hash, linkVerifiedAt: link.verified_at,
     studentScope: `student-app:${access.member.id}:${studentId}:${entitlement.revision}` };
   return await revalidateSiteStudentAppAccess(env, context, descriptor) || context;
 }
 
-export async function handleSiteStudentAppRoutes(request, env, ctx, { authorizeTeacher, dispatch } = {}) {
+export async function handleSiteStudentAppRoutes(request, env, ctx, { authorizeTeacher, authorizeWebsiteAdmin, dispatch, sendPhoneSms } = {}) {
   const url = new URL(request.url), admin = url.pathname.startsWith(ADMIN_PREFIX);
   if (!admin && !url.pathname.startsWith(`${PREFIX}/`)) return null;
   try {
     if (admin) {
-      if (typeof authorizeTeacher !== 'function') return unavailable();
-      const denial = await authorizeTeacher(request, env, {}); if (denial) return denial;
+      const websiteAdmin = typeof authorizeWebsiteAdmin === 'function' && !request.headers.has('Authorization');
+      const authorize = websiteAdmin ? authorizeWebsiteAdmin : authorizeTeacher;
+      if (typeof authorize !== 'function') return unavailable();
+      const denial = await authorize(request, env, {}); if (denial) return denial;
       const id = url.pathname.slice(ADMIN_PREFIX.length);
       if (!NotionPageIdSchema.safeParse(id).success) return fail(404, '학생을 찾을 수 없습니다.');
       if (!['GET', 'PUT'].includes(request.method)) return siteJson({ error: '지원하지 않는 요청입니다.' }, { status: 405, headers: { Allow: 'GET, PUT' } });
-      if (request.method === 'GET') return siteJson(await readStudentAppProvision(env, id));
-      const body = changeSchema.safeParse(await request.json().catch(() => null));
+      if (request.method === 'GET') {
+        const expectedWebsiteMemberId = websiteAdmin ? await requireWebsiteStudentMember(env, id) : undefined;
+        const current = await readStudentAppProvision(env, id);
+        if (websiteAdmin) await requireWebsiteStudentMember(env, id, expectedWebsiteMemberId);
+        return siteJson(current);
+      }
+      const body = (websiteAdmin ? websiteChangeSchema : changeSchema).safeParse(await request.json().catch(() => null));
       if (!body.success) return fail(400, '이용 상태와 현재 버전을 확인해주세요.');
+      const { expectedMemberId, ...change } = body.data;
+      const expectedWebsiteMemberId = websiteAdmin ? await requireWebsiteStudentMember(env, id, expectedMemberId) : undefined;
       // OFF closes D1 before waiting for Notion. ON grants only after confirmed VIP.
-      return siteJson(await changeStudentAppProvision(env, id, { ...body.data, actor: 'teacher' }));
+      const result = await changeStudentAppProvision(env, id, { ...change, actor: 'teacher', expectedWebsiteMemberId });
+      if (websiteAdmin) await requireWebsiteStudentMember(env, id, expectedWebsiteMemberId);
+      return siteJson(result);
     }
-    const descriptor = describeRoute(url.pathname.slice(PREFIX.length), request.method);
+    const suffix = url.pathname.slice(PREFIX.length);
+    const originFailure = checkSiteOrigin(request, env); if (originFailure) return originFailure;
+    const selecting = suffix === '/context' && request.method === 'GET' && url.search === '?select=1';
+    const authKind = studentAppAuthSelection(request, env, { selecting });
+    if (authKind instanceof Response) return authKind;
+    const selectingMember = selecting && request.headers.get('X-Student-App-Auth') === 'member';
+    if (selectingMember) await revokeStudentGuestBrowser(request, env);
+    const selectedResponse = response => {
+      if (!selecting) return response;
+      const selected = withStudentAppAuthMode(response, env, authKind);
+      return selectingMember ? withStudentTransferSuppression(selected, env) : selected;
+    };
+    if (suffix.startsWith('/auth/')) {
+      if (authKind !== 'student-otp') return fail(400, '기존 수강생 휴대폰 인증을 선택해주세요.', 'auth_choice_required');
+      const transfer = await handleStudentTransferCanonical(request, env, { readSession: readStudentGuestSession, createSession: createStudentGuestSession,
+        revalidate: revalidateStudentGuestAccess,
+        memberContext: req => linkedMember(new Request(req.url, { method: 'GET', headers: req.headers }), env, { operation: 'context' }) });
+      if (transfer) return transfer;
+      return await handleStudentGuestAuthRoutes(request, env, { sendPhoneSms }) || fail(404, '인증 요청을 찾을 수 없습니다.');
+    }
+    if (suffix === '/session') {
+      if (request.method !== 'GET') return fail(405, '지원하지 않는 요청입니다.');
+      if (authKind === 'student-otp') return await studentGuestSessionResponse(request, env);
+      const context = await linkedMember(request, env, { operation: 'context' });
+      if (context instanceof Response) return context;
+      const sessionUrl = new URL(request.url); sessionUrl.pathname = '/api/site/session';
+      const session = await handleSiteAuthRoutes(new Request(sessionUrl, request), env);
+      if (!session?.ok) return session || unavailable();
+      const data = await session.json();
+      const denied = await revalidateSiteStudentAppAccess(env, context); if (denied) return denied;
+      return siteJson({ authKind, authenticated: true, studentScope: context.studentScope, csrfToken: data.csrfToken });
+    }
+    if (suffix === '/logout') {
+      if (authKind === 'student-otp') return await handleStudentGuestAuthRoutes(request, env);
+      const logoutUrl = new URL(request.url); logoutUrl.pathname = '/api/site/auth/logout';
+      const response = await handleSiteAuthRoutes(new Request(logoutUrl, request), env);
+      if (!response?.ok) return response || unavailable();
+      await revokeStudentGuestBrowser(request, env);
+      return withStudentTransferSuppression(withStudentAppAuthMode(response, env, 'member'), env);
+    }
+    const descriptor = describeRoute(suffix, request.method);
     if (!descriptor) return fail(404, '요청한 학생앱 항목을 찾을 수 없습니다.');
     if (!descriptor.supported) return siteJson({ error: '지원하지 않는 요청입니다.' }, { status: 405, headers: { Allow: descriptor.method } });
-    const context = await linkedMember(request, env, descriptor);
-    if (context instanceof Response) return context;
+    const context = authKind === 'student-otp' ? await authorizeStudentGuest(request, env, { requireCsrf: request.method !== 'GET' })
+      : await linkedMember(request, env, descriptor);
+    if (context instanceof Response) {
+      if (descriptor.operation !== 'context') return context;
+      if (authKind === 'student-otp' && [401, 403].includes(context.status)) {
+        const response = siteJson({ allowed: false, authKind, reason: context.status === 401 ? 'login_required' : 'not_provided' });
+        return selectedResponse(response);
+      }
+      if (authKind === 'member') {
+        const data = await context.json();
+        const response = siteJson({ ...data, authKind }, { status: context.status });
+        return selectedResponse(response);
+      }
+      return selectedResponse(context);
+    }
     if (descriptor.operation === 'context') {
       const { memberId, studentId, revision, studentScope } = context;
-      return siteJson({ allowed: true, memberId, studentId, revision, studentScope });
+      const response = siteJson({ allowed: true, authKind, ...(authKind === 'member' ? { memberId } : {}), studentId, revision, studentScope,
+        capabilities: { avatar: authKind === 'member' } });
+      return selectedResponse(response);
     }
+    if (authKind === 'student-otp' && descriptor.operation === 'avatar') return fail(403, '회원 프로필 사진은 회원 로그인 후 이용해주세요.', 'member_required');
     if (typeof dispatch !== 'function') return unavailable();
     const response = await dispatch(request, context, descriptor, ctx);
     const denial = await revalidateSiteStudentAppAccess(env, context);

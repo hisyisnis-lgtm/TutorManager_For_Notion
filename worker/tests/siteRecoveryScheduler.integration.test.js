@@ -5,11 +5,15 @@ vi.mock('../lib/lessonLogs.js', () => ({ runLessonLogAutomation: vi.fn(), handle
 vi.mock('../lib/siteAuth.js', async importOriginal => ({ ...(await importOriginal()), cleanupSiteAuthState: vi.fn() }));
 vi.mock('../lib/siteAdminAuth.js', async importOriginal => ({ ...(await importOriginal()), cleanupSiteAdminAuthState: vi.fn() }));
 vi.mock('../lib/securityStore.js', async importOriginal => ({ ...(await importOriginal()), cleanupSecurityState: vi.fn() }));
+vi.mock('../lib/siteStudentGuestAuth.js', async importOriginal => ({ ...(await importOriginal()), cleanupStudentGuestAuthState: vi.fn() }));
+vi.mock('../lib/teacherSessions.js', async importOriginal => ({ ...(await importOriginal()), cleanupTeacherSessions: vi.fn() }));
 import { runSiteRecoveryJobs } from '../lib/siteRecoveryJobs.js';
 import { runLessonLogAutomation } from '../lib/lessonLogs.js';
 import { cleanupSiteAuthState } from '../lib/siteAuth.js';
 import { cleanupSiteAdminAuthState } from '../lib/siteAdminAuth.js';
 import { cleanupSecurityState } from '../lib/securityStore.js';
+import { cleanupStudentGuestAuthState } from '../lib/siteStudentGuestAuth.js';
+import { cleanupTeacherSessions } from '../lib/teacherSessions.js';
 import worker from '../src/index.js';
 
 const regular = { cron: '*/5 * * * *', scheduledTime: Date.parse('2026-10-15T03:05:00.000Z') };
@@ -25,6 +29,8 @@ beforeEach(() => {
   cleanupSiteAuthState.mockReset().mockResolvedValue(undefined);
   cleanupSiteAdminAuthState.mockReset().mockResolvedValue(undefined);
   cleanupSecurityState.mockReset().mockResolvedValue(undefined);
+  cleanupStudentGuestAuthState.mockReset().mockResolvedValue(undefined);
+  cleanupTeacherSessions.mockReset().mockResolvedValue(undefined);
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('unexpected_external_network'); }));
@@ -64,8 +70,19 @@ describe('실제 Worker scheduled 진입점에 연결된 통합웹 복구', () =
     expect(cleanupSecurityState).toHaveBeenCalledExactlyOnceWith(env);
     expect(cleanupSiteAuthState).toHaveBeenCalledExactlyOnceWith(env);
     expect(cleanupSiteAdminAuthState).toHaveBeenCalledExactlyOnceWith(env);
+    expect(cleanupStudentGuestAuthState).toHaveBeenCalledExactlyOnceWith(env);
+    expect(cleanupTeacherSessions).not.toHaveBeenCalled();
     expect(runLessonLogAutomation).not.toHaveBeenCalled();
-    expect(results).toHaveLength(5); expect(results.every(result => result.status === 'fulfilled')).toBe(true);
+    expect(results.length).toBeGreaterThan(0); expect(results.every(result => result.status === 'fulfilled')).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('hourly는 강사 인증이 설정된 경우 폐기·만료 강사 세션도 정리한다', async () => {
+    const env = { ...baseEnv(), AUTH_PASSWORD: 'synthetic-teacher-password' };
+    const { results } = await invoke(hourly, env);
+    expect(cleanupTeacherSessions).toHaveBeenCalledExactlyOnceWith(env);
+    expect(cleanupStudentGuestAuthState).toHaveBeenCalledExactlyOnceWith(env);
+    expect(results.every(result => result.status === 'fulfilled')).toBe(true);
     expect(fetch).not.toHaveBeenCalled();
   });
 

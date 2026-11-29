@@ -29,10 +29,10 @@ async function login() {
 }
 function releaseCooldown() { local.sqlite.exec('UPDATE site_phone_send_cooldowns SET expires_at=0'); }
 beforeEach(() => {
-  local = siteD1();
+  local = siteD1({ memberGender: false });
   local.sqlite.exec(readFileSync(new URL('../migrations/0014_site_admin_sessions.sql', import.meta.url), 'utf8'));
   local.sqlite.exec('BEGIN IMMEDIATE');
-  local.sqlite.exec(readFileSync(new URL('../migrations/0028_site_phone_auth.sql', import.meta.url), 'utf8')); local.sqlite.exec('COMMIT');
+  local.sqlite.exec(readFileSync(new URL('../migrations/0028_site_phone_auth.sql', import.meta.url), 'utf8')); local.sqlite.exec('COMMIT'); local.sqlite.exec(readFileSync(new URL('../migrations/0038_site_member_gender.sql', import.meta.url), 'utf8'));
   local.sqlite.exec(readFileSync(new URL('../migrations/0031_site_admin_phone_auth.sql', import.meta.url), 'utf8'));
   env = { GAME_DB: local.db, SITE_ORIGIN: ORIGIN, SITE_ADMIN_ENABLED: 'true', SITE_SESSION_SECRET: 'synthetic-admin-phone-secret-longer-than-32',
     JWT_SECRET: 'synthetic-teacher-signing-key', AUTH_PASSWORD: 'synthetic-staff-password', SITE_PHONE_ENABLED: 'true',

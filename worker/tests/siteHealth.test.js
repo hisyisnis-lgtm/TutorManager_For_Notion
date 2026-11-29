@@ -5,12 +5,12 @@ import { handleSiteHealthRoutes } from '../lib/siteHealth.js';
 
 let local, env;
 beforeEach(() => {
-  local = siteD1();
+  local = siteD1({ memberGender: false });
   for (const name of ['0011_student_app_access.sql', '0012_site_shop.sql', '0013_site_shop_payssam.sql',
     '0014_site_admin_sessions.sql', '0015_site_content.sql', '0016_site_shop_smartstore.sql', '0017_site_shop_thumbnails.sql',
     '0018_site_existing_content.sql', '0019_site_shop_preview_images.sql', '0020_site_shop_coupons.sql',
     '0021_site_shop_shipping_note.sql', '0022_site_shop_regional_shipping.sql', '0023_site_shop_free_shipping.sql',
-    '0024_site_shop_bundle_orders.sql', '0028_site_phone_auth.sql', '0029_site_shop_recovery.sql']) {
+    '0024_site_shop_bundle_orders.sql', '0028_site_phone_auth.sql', '0029_site_shop_recovery.sql', '0038_site_member_gender.sql']) {
     local.sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   }
   env = { GAME_DB: local.db };

@@ -1,0 +1,5 @@
+Student default avatars: face-man and face-woman by Pictogrammers / Material Design Icons.
+Sources: https://pictogrammers.com/library/mdi/icon/face-man/
+         https://pictogrammers.com/library/mdi/icon/face-woman/
+Icons distributed under Apache License 2.0. See APACHE-2.0.txt and PICTOGRAMMERS-LICENSE.txt.
+SVG path data is unchanged. Dimensions (48px) and neutral fill (#595959) are configured for TutorManager.

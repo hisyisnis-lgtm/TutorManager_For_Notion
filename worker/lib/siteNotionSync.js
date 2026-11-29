@@ -1,5 +1,6 @@
 // Persistent website payment outbox. External creation is sent at most once;
 // an uncertain response requires reconciliation, never blind POST retry.
+import { isOneOffCatalogKind } from './specialPaymentSchema.js';
 const PAYMENT_DB = '314838fa-f2a6-8154-935b-edd3d2fbea83';
 const STUDENT_DB = '314838fa-f2a6-8143-a6c7-e59c50f3bbdb';
 const CLASS_TYPE_DB = '314838fa-f2a6-81c3-b4e4-da87c48f9b43';
@@ -59,8 +60,17 @@ export async function verifySiteNotionPage(env, id, expectedDb) {
   }
   return page;
 }
-export async function validateSiteLedgerReferences(env, snapshot) {
-  await verifySiteNotionPage(env, snapshot.classTypeId, CLASS_TYPE_DB);
+export function validateSiteCatalogKind(page, target) {
+  const kind=page?.properties?.['수업 유형']?.select?.name;
+  if(!isOneOffCatalogKind(kind))return;
+  if(target.timeLedgerMode==='hours'||target.experienceType==='class'
+    ||target.experienceType==='special'&&kind!=='특강') {
+    throw new NotionSyncError('notion_catalog_kind_incompatible', { setup: true });
+  }
+}
+export async function validateSiteLedgerReferences(env, snapshot, { validateCatalogKind = true } = {}) {
+  const catalog=await verifySiteNotionPage(env, snapshot.classTypeId, CLASS_TYPE_DB);
+  if(validateCatalogKind)validateSiteCatalogKind(catalog,snapshot);
   if (snapshot.studentId) await verifySiteNotionPage(env, snapshot.studentId, STUDENT_DB);
   if (snapshot.discountEventId) await verifySiteNotionPage(env, snapshot.discountEventId, DISCOUNT_DB);
   if (snapshot.studentRequired && !snapshot.studentId) throw new NotionSyncError('student_link_missing', { setup: true });
@@ -155,7 +165,9 @@ export async function runSiteNotionSync(env, { limit = 5 } = {}) {
       if (!row) throw new NotionSyncError('payment_evidence_missing');
       const schema = await schemaReady(env);
       const snapshot = JSON.parse(row.snapshot);
-      await validateSiteLedgerReferences(env, snapshot);
+      // A catalog reclassification must not block an already-created ledger's
+      // refund-only update or replace its immutable purchase snapshot.
+      await validateSiteLedgerReferences(env, snapshot, { validateCatalogKind: !pageId });
       const properties = sitePaymentNotionProperties(row, schema);
       if (pageId) {
         const existing = await siteNotionOnce(env, 'GET', `/pages/${pageId}`);

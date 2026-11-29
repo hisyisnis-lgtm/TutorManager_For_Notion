@@ -19,6 +19,16 @@ const snapshot = profile => ({
 });
 
 describe('학생 MY 시간·판다·동의서', () => {
+  it.each([
+    ['app-qa-student-scope', 'https://tiantian-chinese.pages.dev/#/privacy'],
+    ['QAABCD123456', '/#/privacy'],
+  ])('개인정보처리방침을 %s의 앱 환경에 맞는 공식 경로로 연다', (studentToken, expected) => {
+    render(<MyTab studentToken={studentToken} student={{ paidHours: 0, remainingHours: 0 }} serverEnabled={false} />);
+    const privacy = screen.getByRole('link', { name: '개인정보처리방침' });
+    expect(privacy.getAttribute('href')).toBe(expected);
+    expect(privacy.getAttribute('target')).toBe('_blank');
+    expect(privacy.getAttribute('rel')).toBe('noopener noreferrer');
+  });
   it('학생별 성장·착장과 ambient 캐릭터를 표시하되 이름·레벨 문구 없이 게임에 진입한다', () => {
     persistPandaGameProfile(getPandaStorageKey('dressed-student'), normalizePandaGameProfile({
       fedTotal: 192, nickname: '초코', spentFood: 20,
@@ -119,7 +129,7 @@ describe('학생 MY 시간·판다·동의서', () => {
         summary: { creditedHours: 4, availableHours: 1, scheduledHours: 2, remainingHours: 3, differenceHours: 2 },
         rows: [{ id: 'refund', kind: 'payment', hours: 10, effectiveHours: 4, reductionHours: 6, reductionKind: 'refund', date: null }] } }}
       onOpenPanda={openPanda} serverEnabled={false} />);
-    expect(screen.getAllByRole('term').map(node => node.textContent)).toEqual(['결제한 시간', '남은 수업 시간']);
+    expect(screen.getAllByRole('term').map(node => node.textContent)).toEqual(['남은 수업 시간', '결제한 시간']);
     expect(within(screen.getByText('결제한 시간').parentElement).getByText('4시간')).toBeTruthy();
     expect(within(screen.getByText('남은 수업 시간').parentElement).getByText('3시간')).toBeTruthy();
     expect(screen.getByText('남은 시간에는 예정된 수업이 포함돼요.')).toBeTruthy();
@@ -129,7 +139,7 @@ describe('학생 MY 시간·판다·동의서', () => {
     expect(screen.queryByText('기록 확인이 필요해요')).toBeNull();
     expect(screen.queryByText(/예약 가능|충전 기록|날짜 미등록/)).toBeNull();
     expect(screen.queryByText('판다와 함께한 수업')).toBeNull();
-    expect(screen.getByRole('link', { name: '수업 동의서' }).getAttribute('href')).toBe('/personal/QAABCD123456/consent');
+    expect(screen.getByRole('link', { name: '수업 동의서' }).getAttribute('href')).toBe('/personal/consent');
     fireEvent.click(screen.getByRole('button', { name: '랴오랴오 키우기 만나러 가기' }));
     expect(openPanda).toHaveBeenCalledOnce();
   });

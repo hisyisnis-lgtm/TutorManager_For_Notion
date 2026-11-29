@@ -4,17 +4,21 @@ import { SWR_CACHE_LIMITS } from './swrCacheStorage.js';
 import { captureAuthScope, notifyAuthChange, SENSITIVE_CACHE_TTL } from '../api/authState.js';
 import { clearAuth, setAuth } from '../api/authUtils.js';
 import { fixtureSession } from '../api/authFixtures.js';
+import { studentAppMemoryStorage } from '../api/studentAppMemory.js';
+import { normalizeStudentAppContext, setStudentAppContext } from '../api/studentAppState.js';
 
 const write = (key, value) => writeCacheValue(key, value, captureAuthScope());
 const swrKeys = storage => Array.from({ length: storage.length }, (_, index) => storage.key(index)).filter(key => key.startsWith('swr_'));
 const serializedBytes = storage => swrKeys(storage).reduce((sum, key) => sum + (key.length + storage.getItem(key).length) * 2, 0);
+const studentContext = memberId => normalizeStudentAppContext({ allowed: true, memberId, studentId: 'student-a', studentScope: 'scope-a', revision: 1 });
 
 beforeEach(() => {
-  localStorage.clear(); sessionStorage.clear(); setAuth(fixtureSession());
+  localStorage.clear(); sessionStorage.clear(); studentAppMemoryStorage.clear();
+  setStudentAppContext(null); setAuth(fixtureSession());
 });
 afterEach(() => {
-  vi.restoreAllMocks(); clearAuth(); notifyAuthChange();
-  localStorage.clear(); sessionStorage.clear();
+  vi.restoreAllMocks(); clearAuth(); setStudentAppContext(null); notifyAuthChange();
+  localStorage.clear(); sessionStorage.clear(); studentAppMemoryStorage.clear();
 });
 
 describe('SWR 캐시의 용량·수명 제한', () => {
@@ -126,4 +130,38 @@ describe('SWR 캐시의 용량·수명 제한', () => {
     expect(peekCache('home:today')).toBeUndefined();
   });
 
+  it('학생 메모리도 개수·직렬화 총량을 제한하고 다른 기능 상태는 보존한다', () => {
+    const context = studentContext('member-a');
+    setStudentAppContext(context); notifyAuthChange();
+    const auth = captureAuthScope(`student:${context.scope}`);
+    studentAppMemoryStorage.setItem('panda-game-state', 'keep');
+    for (let index = 0; index <= SWR_CACHE_LIMITS.entries; index += 1) {
+      writeCacheValue(`student:classes:${context.scope}:${index}`, [], auth);
+    }
+    expect(swrKeys(studentAppMemoryStorage)).toHaveLength(SWR_CACHE_LIMITS.entries);
+    expect(serializedBytes(studentAppMemoryStorage)).toBeLessThanOrEqual(SWR_CACHE_LIMITS.bytes);
+    expect(swrKeys(sessionStorage)).toHaveLength(0);
+    expect(studentAppMemoryStorage.getItem('panda-game-state')).toBe('keep');
+    const value = '한'.repeat(200 * 1024);
+    for (let index = 0; index < 6; index += 1) writeCacheValue(`student:homework:${context.scope}:${index}`, value, auth);
+    expect(serializedBytes(studentAppMemoryStorage)).toBeLessThanOrEqual(SWR_CACHE_LIMITS.bytes);
+    expect(peekCache(`student:homework:${context.scope}:5`)).toBe(value);
+  });
+
+  it('학생 계정이 바뀌면 이전 파싱값·인증·메모리 캐시를 재사용하지 않는다', () => {
+    const previous = studentContext('member-a');
+    setStudentAppContext(previous); notifyAuthChange();
+    const oldAuth = captureAuthScope(`student:${previous.scope}`);
+    const oldKey = `student:info:${previous.scope}`;
+    writeCacheValue(oldKey, 'private-a', oldAuth);
+    expect(peekCache(oldKey)).toBe('private-a');
+    const next = studentContext('member-b');
+    setStudentAppContext(next); notifyAuthChange();
+    writeCacheValue(oldKey, 'late-a', oldAuth);
+    const nextKey = `student:info:${next.scope}`;
+    writeCacheValue(nextKey, 'private-b', captureAuthScope(`student:${next.scope}`));
+    expect(peekCache(oldKey)).toBeUndefined();
+    expect(studentAppMemoryStorage.getItem(`swr_${oldKey}`)).toBeNull();
+    expect(peekCache(nextKey)).toBe('private-b');
+  });
 });

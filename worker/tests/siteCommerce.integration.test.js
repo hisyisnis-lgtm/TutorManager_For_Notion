@@ -1,14 +1,16 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import worker from '../src/index.js';
 import { signTypedToken } from '../lib/auth.js';
 import { recordSitePayment, reconcileSitePayments } from '../lib/siteCommerce.js';
 import { SITE_LEDGER_DATABASES } from '../lib/siteNotionSync.js';
 import { siteD1 } from './helpers/siteD1.js';
+import { fixturePhoneEnvironment, verifiedSignupPhone } from './helpers/siteSignupPhone.js';
 
 const CLASS='11111111-1111-4111-8111-111111111111',STUDENT='22222222-2222-4222-8222-222222222222';
 const ORIGIN='http://localhost:4323',TEACHER_ORIGIN='http://localhost:5173';
 const PASSWORD='Synthetic-password-42';
-let local,env,teacher,mail,pg,pgCalls,background,loseConfirm,loseCancel,overrideProof;
+let local,env,teacher,mail,pg,pgCalls,background,loseConfirm,loseCancel,overrideProof,catalogKind;
 const ctx={waitUntil:promise=>background.push(promise)};
 const cookie=response=>response.headers.get('Set-Cookie')?.split(';')[0];
 const send=(path,{method='GET',body,session,admin=false,origin,headers={}}={})=>worker.fetch(new Request(`${ORIGIN}/api/site${path}`,{
@@ -21,7 +23,8 @@ async function member(email='member@fixture.invalid'){
   const requested=await response.json(),code=mail.at(-1).text.match(/\b\d{6}\b/)[0];
   response=await send('/auth/email/verify',{method:'POST',session,body:{challengeId:requested.challengeId,code}});
   const verified=await response.json();
-  response=await send('/auth/signup',{method:'POST',session,body:{registrationToken:verified.registrationToken,password:PASSWORD,passwordConfirm:PASSWORD,
+  const phoneProof=await verifiedSignupPhone({env,session});
+  response=await send('/auth/signup',{method:'POST',session,body:{registrationToken:verified.registrationToken,...phoneProof,password:PASSWORD,passwordConfirm:PASSWORD,
     name:'가상 참여자',nickname:'참여자',termsAccepted:true,privacyAccepted:true}});expect(response.status).toBe(201);
   return {cookie:cookie(response),...(await response.json())};
 }
@@ -48,18 +51,18 @@ async function confirmed(session,order){
   const response=await send('/payments/confirm',{method:'POST',session,body:input});expect(response.status).toBe(200);return {input,...(await response.json())};
 }
 beforeEach(async()=>{
-  local=siteD1();mail=[];pg=new Map();pgCalls=[];background=[];loseConfirm=false;loseCancel=false;overrideProof=null;
-  env={GAME_DB:local.db,JWT_SECRET:'fixture-teacher-jwt-secret',SITE_SESSION_SECRET:'fixture-site-session-secret-32-characters',
+  local=siteD1({signupPhoneAuth:true});mail=[];pg=new Map();pgCalls=[];background=[];loseConfirm=false;loseCancel=false;overrideProof=null;catalogKind='';
+  env=fixturePhoneEnvironment({GAME_DB:local.db,JWT_SECRET:'fixture-teacher-jwt-secret',SITE_SESSION_SECRET:'fixture-site-session-secret-32-characters',
     SITE_PASSWORD_SECRET:'fixture-site-password-secret-32-characters',SITE_ENVIRONMENT:'development',SITE_ORIGIN:ORIGIN,
     SITE_ADMIN_ENABLED:'true',AUTH_PASSWORD:'Synthetic-admin-fixture-42',
     SITE_EMAIL_FROM:'sender@fixture.invalid',SITE_EMAIL:{send:async message=>{mail.push(message);return {messageId:'fixture'};}},
-    SITE_TOSS_MODE:'test',SITE_TOSS_CLIENT_KEY:'test_gck_fixture',SITE_TOSS_SECRET_KEY:'test_gsk_fixture',SITE_TOSS_MERCHANT_ID:'fixture-merchant',NOTION_TOKEN:'fixture-only-notion'};
-  teacher=await signTypedToken(env.JWT_SECRET,'teacher','teacher',600,{role:'teacher'});
+    SITE_TOSS_MODE:'test',SITE_TOSS_CLIENT_KEY:'test_gck_fixture',SITE_TOSS_SECRET_KEY:'test_gsk_fixture',SITE_TOSS_MERCHANT_ID:'fixture-merchant',NOTION_TOKEN:'fixture-only-notion'});
+  teacher=await teacherSession(env, 600);
   vi.spyOn(console,'error').mockImplementation(()=>{});
   vi.stubGlobal('fetch',vi.fn(async(raw,options={})=>{
     const url=new URL(raw),method=options.method||'GET';
     if(url.hostname==='api.notion.com'){
-      if(url.pathname===`/v1/pages/${CLASS}`)return Response.json({object:'page',id:CLASS,parent:{database_id:SITE_LEDGER_DATABASES.classType},properties:{}});
+      if(url.pathname===`/v1/pages/${CLASS}`)return Response.json({object:'page',id:CLASS,parent:{database_id:SITE_LEDGER_DATABASES.classType},properties:{'수업 유형':{select:{name:catalogKind}}}});
       if(url.pathname===`/v1/pages/${STUDENT}`)return Response.json({object:'page',id:STUDENT,parent:{database_id:SITE_LEDGER_DATABASES.student},properties:{}});
       if(url.pathname===`/v1/databases/${SITE_LEDGER_DATABASES.payment}`&&method==='GET')return Response.json({properties:{}}); // No remote schema setup: safe needs_setup.
       throw new Error('Unexpected isolated Notion path');
@@ -92,6 +95,20 @@ beforeEach(async()=>{
 afterEach(async()=>{await Promise.allSettled(background);local.close();vi.unstubAllGlobals();vi.restoreAllMocks();});
 
 describe('website payment ownership and immutable quotes',()=>{
+  it.each(['특강','교재·자료','행사','기타'])('%s를 일반 시간 충전 상품으로 등록하지 못한다',async kind=>{
+    catalogKind=kind;
+    const response=await send('/admin/targets',{admin:true,method:'POST',body:{name:'시간 충전 위장',experienceType:'class',classTypeId:CLASS,
+      studentRequired:true,timeLedgerMode:'hours',unitPrice:50000}});
+    expect(response.status).toBe(409);
+    expect(local.sqlite.prepare('SELECT count(*) AS count FROM site_targets').get().count).toBe(0);
+  });
+  it.each(['교재·자료','행사','기타'])('%s를 특강 상품으로 위장하지 못하고 실제 특강 상품은 보존한다',async kind=>{
+    catalogKind=kind;
+    const body={name:'특강 위장',experienceType:'special',classTypeId:CLASS,studentRequired:false,timeLedgerMode:'none',unitPrice:0};
+    expect((await send('/admin/targets',{admin:true,method:'POST',body})).status).toBe(409);
+    catalogKind='특강';
+    expect((await send('/admin/targets',{admin:true,method:'POST',body})).status).toBe(201);
+  });
   it('resolves a PG callback reference to the owner internal UUID without exposing it to another member',async()=>{
     const owner=await member(),other=await member('lookup-other@fixture.invalid'),order=await started(owner,await issued(owner,await target()));
     expect(order.checkout.orderId).toMatch(/^site_[a-f0-9]{32}$/);expect(order.checkout.orderId).not.toBe(order.order.id);

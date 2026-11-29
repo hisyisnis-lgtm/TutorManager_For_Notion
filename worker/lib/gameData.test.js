@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GameDataSchema, GameEventSchema } from './schemas.js';
+import { GameDataSchema, IncomingGameDataSchema, GameEventSchema } from './schemas.js';
 import { collectLocalGameData } from '../../pwa/src/game/gameStore.js';
 import { saveBest } from '../../pwa/src/game/tgTokens.js';
 import { saveWordStats } from '../../pwa/src/game/tgWordStats.js';
@@ -23,7 +23,27 @@ describe('game data trust boundary', () => {
     const result = GameDataSchema.safeParse(input);
     expect(result.success, JSON.stringify(result.error)).toBe(true);
     expect(result.data).toEqual(input);
+    expect(IncomingGameDataSchema.parse(input)).toEqual(input);
     expect(GameDataSchema.parse({})).toEqual({});
+  });
+
+  it.each([
+    { frz: 3 }, { frz: -1 }, { frz: 0.5 },
+    { streak: { lastDate: '2026-02-29', current: 1, longest: 1 } },
+    { streak: { lastDate: '2100-02-29', current: 1, longest: 1 } },
+    { streak: { lastDate: '2026-04-31', current: 1, longest: 1 } },
+    { streak: { lastDate: '2026-13-01', current: 1, longest: 1 } },
+    { streak: { lastDate: '2026-11-25', current: 8, longest: 7 } },
+  ])('새 저장은 보호권 정책·실제 날짜·연속 학습일 정합성을 검사한다: %j', input => {
+    expect(IncomingGameDataSchema.safeParse(input).success).toBe(false);
+  });
+
+  it('오프라인 누적 XP·과거 윤일과 기존 레거시 저장의 읽기 호환성을 보존한다', () => {
+    const incoming = { xp: Number.MAX_SAFE_INTEGER, frz: 2, streak: { lastDate: '2024-02-29', current: 1, longest: 90 } };
+    expect(IncomingGameDataSchema.parse(incoming)).toEqual(incoming);
+    const legacy = { frz: 100, streak: { lastDate: '2026-02-31', current: 8, longest: 7 } };
+    expect(GameDataSchema.parse(legacy)).toEqual(legacy);
+    expect(IncomingGameDataSchema.safeParse(legacy).success).toBe(false);
   });
 
   it.each([

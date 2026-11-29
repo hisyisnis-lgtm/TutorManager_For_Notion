@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Button } from '../components/shadcn/button';
-import { Card, CardContent } from '../components/shadcn/card';
 import SearchInput from '../components/ui/SearchInput.jsx';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
@@ -9,27 +8,24 @@ import ErrorMessage from '../components/ui/ErrorMessage.jsx';
 import EmptyState from '../components/ui/EmptyState.jsx';
 import LoadMoreButton from '../components/ui/LoadMoreButton.jsx';
 import MonthRangeFilter, { yearsOf, filterByMonthRange } from '../components/ui/MonthRangeFilter.jsx';
-import HomeworkSection from '../components/homework/HomeworkSection.jsx';
 import { fetchStudentHomework, parseHomework } from '../api/homework.js';
 import { getPage } from '../api/notionClient.js';
 import { parseStudent } from '../api/students.js';
-import { ClipboardTextIcon, HourglassIcon, ChatTeardropTextIcon, CaretRightIcon, MagnifyingGlassIcon, NotePencilIcon, PaperclipIcon } from '@phosphor-icons/react';
+import { ClipboardTextIcon, HourglassIcon, ChatTeardropTextIcon, CaretRightIcon, MagnifyingGlassIcon, PaperclipIcon } from '@phosphor-icons/react';
 import { formatDateDot } from '../utils/dateUtils.js';
-import { ABOVE_BOTTOM_NAV, FAB_EXTRA_PB } from '../constants/styles.js';
+import { ABOVE_BOTTOM_NAV } from '../constants/styles.js';
 import {
   STATUS_ERROR_TEXT,
   STATUS_INFO,
   STATUS_SUCCESS_DARK,
   TEXT_PRIMARY,
   TEXT_SECONDARY,
-  TEXT_TERTIARY,
-  TEXT_DISABLED,
   BORDER_NEUTRAL,
 } from '../constants/theme.js';
 
 /** 플로팅 '숙제 추가' 버튼(원형 56px) + 여백까지 비워둘 스크롤 하단 여백 */
 // 전역 .page-container pb-24(96px)에 **더해지는** FAB 몫 — 통째 152를 넣으면 이중 패딩(2026-08-31)
-const FAB_CLEARANCE = FAB_EXTRA_PB;
+const FAB_CLEARANCE = 88;
 /** 섹션당 처음 보여줄 개수 */
 const INITIAL = 3;
 /** '더 보기' 한 번에 늘어나는 개수 */
@@ -94,7 +90,7 @@ export default function StudentHomeworkPage() {
 
 
   if (loading) return <><PageHeader title="숙제" back /><LoadingSpinner /></>;
-  if (error) return <><PageHeader title="숙제" back /><ErrorMessage message={error} /></>;
+  if (error) return <><PageHeader title="숙제" back /><ErrorMessage variant="page" message={error} /></>;
 
   return (
     <>
@@ -103,19 +99,19 @@ export default function StudentHomeworkPage() {
         back
       />
 
-      <div className="px-4 pt-4" style={{ paddingBottom: FAB_CLEARANCE }}>
+      <div className="px-5 pt-5" style={{ paddingBottom: FAB_CLEARANCE }}>
 
         {/* 검색 + 날짜 범위 필터.
             상태(미제출·제출완료·피드백완료) Select는 뺐다 — 목록이 이미 상태별 섹션으로
             나뉘어 있어 중복이었다(2026-08-26). */}
-        {homeworkList.length > 0 && (
+        {(
           <div style={{ marginBottom: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <SearchInput
               placeholder="숙제 이름 검색"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
             />
-            {years.length > 0 && (
+            {(
               <MonthRangeFilter years={years} value={range} onChange={setRange} />
             )}
           </div>
@@ -123,7 +119,7 @@ export default function StudentHomeworkPage() {
 
         {/* 빈 상태 */}
         {homeworkList.length === 0 && (
-          <EmptyState icon={<ClipboardTextIcon size={44} weight="thin" style={{ color: BORDER_NEUTRAL }} />} title="숙제가 없어요" description="오른쪽 아래 + 버튼으로 숙제를 등록해보세요" />
+          <EmptyState icon={<ClipboardTextIcon size={44} weight="thin" style={{ color: BORDER_NEUTRAL }} />} title="숙제가 없어요" description="아래 버튼으로 숙제를 등록해 보세요." />
         )}
 
         {/* 필터 결과 없음 */}
@@ -131,41 +127,25 @@ export default function StudentHomeworkPage() {
           <EmptyState icon={<MagnifyingGlassIcon size={44} weight="thin" style={{ color: BORDER_NEUTRAL }} />} title="검색 결과가 없어요" />
         )}
 
-        {SECTIONS.map(({ key, icon, color }) => {
+        {SECTIONS.map(({ key }) => {
           const items = groups[key];
           if (!items.length) return null;
           const limit = limits[key];
           const rest = items.length - limit;
           return (
-            <HomeworkSection key={key} icon={icon} label={key} color={color}>
+            <section key={key} className="mb-6"><h2 className="mb-3 text-lg font-semibold">{key === '제출완료' ? '피드백 대기' : key === '피드백완료' ? '피드백 완료' : key}</h2><div className="space-y-2">
               {items.slice(0, limit).map((hw) => (
                 <HomeworkCard key={hw.id} hw={hw} onClick={() => navigate(`/homework/${hw.id}`)} />
               ))}
               {rest > 0 && (
                 <LoadMoreButton onClick={() => setLimits((l) => ({ ...l, [key]: l[key] + STEP }))} />
               )}
-            </HomeworkSection>
+            </div></section>
           );
         })}
       </div>
 
-      {/* 숙제 추가 — 학생별 수업 관리와 같은 형태(원형 FAB, 브랜드 채움) */}
-      <div
-        style={{
-          position: 'fixed', right: 16,
-          bottom: `calc(${ABOVE_BOTTOM_NAV} + 16px)`,
-          zIndex: 40,
-        }}
-      >
-        <Button
-          size="icon"
-          aria-label="숙제 추가"
-          onClick={() => navigate(`/homework/new?studentId=${id}`)}
-          className="h-14 w-14 rounded-full shadow-[shadow:var(--shadow-brand-button)]"
-        >
-          <NotePencilIcon weight="fill" size={24} />
-        </Button>
-      </div>
+      <div className="fixed inset-x-0 z-40 border-t border-gray-200 bg-white px-5 py-3" style={{ bottom: ABOVE_BOTTOM_NAV }}><div className="mx-auto max-w-[440px]"><Button block size="lg" onClick={() => navigate('/homework/new?studentId=' + id)}>숙제 추가</Button></div></div>
     </>
   );
 }
@@ -180,48 +160,18 @@ function HomeworkCard({ hw, onClick }) {
   ].filter(Boolean).join(' · ');
 
   return (
-    <div
-      className="tap-wrap"
-      onClick={onClick}
-    >
-    <Card className="card-tap rounded-2xl cursor-pointer">
-      <CardContent className="px-4 py-3">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        {/* 텍스트 영역 */}
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <p style={{
-            fontSize: 14, fontWeight: 600, color: TEXT_PRIMARY,
-            marginBottom: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-          }}>
-            {hw.title}
-          </p>
-          {hw.content && (
-            <p style={{
-              fontSize: 12, color: TEXT_SECONDARY,
-              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginBottom: 2,
-            }}>
-              {hw.content}
-            </p>
-          )}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
-            {dateLabel && (
-              <span style={{ fontSize: 11, color: TEXT_DISABLED }}>{dateLabel}</span>
-            )}
-            {fileCount > 0 && (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: TEXT_TERTIARY }}>
-                <PaperclipIcon size={12} weight="bold" />
-                {fileCount}개
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* 상태 배지는 없다 — 카드가 상태별 섹션 안에 있어 헤더가 이미 말해준다(2026-08-27).
-            초록 '피드백완료' 배지가 목록 전체에서 가장 강조돼 보이던 게 문제였다. */}
-        <CaretRightIcon size={16} weight="bold" color={BORDER_NEUTRAL} style={{ flexShrink: 0 }} />
-      </div>
-      </CardContent>
-    </Card>
-    </div>
+    <button type="button" onClick={onClick} className="block w-full rounded-xl bg-white px-4 py-3 text-left">
+      <span className="flex items-start gap-3">
+        <span className="min-w-0 flex-1">
+          <span className="block text-base font-semibold leading-[26px]" style={{ color: TEXT_PRIMARY }}>{hw.title}</span>
+          {hw.content && <span className="mt-1 block text-sm leading-[22px]" style={{ color: TEXT_SECONDARY }}>{hw.content}</span>}
+          <span className="mt-1 flex flex-wrap items-center gap-2 text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>
+            {dateLabel && <span>{dateLabel}</span>}
+            {fileCount > 0 && <span className="inline-flex items-center gap-1"><PaperclipIcon size={12} weight="bold" />{fileCount}개</span>}
+          </span>
+        </span>
+        <CaretRightIcon size={18} weight="bold" style={{ color: TEXT_SECONDARY, marginTop: 3 }} />
+      </span>
+    </button>
   );
 }

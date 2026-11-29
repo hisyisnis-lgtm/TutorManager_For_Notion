@@ -1,47 +1,56 @@
 import { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
-import { useNavigate, useParams, useLocation } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { Button } from '../components/shadcn/button';
-import { Card, CardContent } from '../components/shadcn/card';
-import { HouseIcon, BookOpenIcon, BellIcon, GearSixIcon, ArchiveIcon, UserIcon, WarningCircleIcon } from '@phosphor-icons/react';
+import { WarningCircleIcon } from '@phosphor-icons/react';
 import { usePullToRefresh, PullIndicator } from '../hooks/usePullToRefresh.jsx';
 import { peekCache, peekCacheSavedAt, writeCacheValue, trackRevalidation, pruneRevalidations } from '../hooks/useCachedResource.js';
 import { fetchStudentByToken } from '../api/bookingApi.js';
 import { fetchMyHomework, parseHomework } from '../api/homework.js';
 import { fetchStudentNotices } from '../api/notices.js';
-import { clearStudentSession } from '../api/studentAuth.js';
+import { logoutStudentApp } from '../api/studentApp.js';
+import { getStudentAppStorage } from '../api/studentAppMemory.js';
+import { useStudentAppContext } from '../context/StudentAppContext.jsx';
 import { captureAuthScope, isAuthScopeCurrent } from '../api/authState.js';
-import { getViewedMap, HW_VIEWED_KEY, isFeedbackArchived } from '../utils/homeworkViewed.js';
+import { getViewedMap, isFeedbackArchived } from '../utils/homeworkViewed.js';
 import PandaUpdateNotice from '../components/ui/PandaUpdateNotice.jsx';
 import usePandaUpdateNotice from '../hooks/usePandaUpdateNotice.js';
 import InstallBanner from '../components/ui/InstallBanner.jsx';
 import { useInstallPrompt } from '../hooks/useInstallPrompt.js';
 import { ONBOARDING_KEY } from '../constants/studentOnboarding.js';
 import PageHeader from '../components/layout/PageHeader.jsx';
+import AppIcon from '../components/ui/AppIcon.jsx';
 import CoachMarkOverlay from '../components/ui/CoachMarkOverlay.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import { useTabTip, resetAllTabTips } from '../hooks/useTabTip.js';
+import HomeTab from './personal/HomeTab.jsx';
+import './personal/StudentApp.css';
+import StudentProfilePhoto, { StudentProfileAvatar, useStudentProfilePhoto } from './personal/StudentProfilePhoto.jsx';
 import {
   PRIMARY,
-  TEXT_PRIMARY, TEXT_INACTIVE, TEXT_TERTIARY,
-  BG_APP, BORDER_SUBTLE,
+  TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
+  BG_APP, BG_CARD, BG_SECTION_ALT, BORDER_DEFAULT, BORDER_SUBTLE,
   STATUS_ERROR_TEXT,
 } from '../constants/theme.js';
 
-const OnboardingCarousel = lazy(() => import('../components/ui/OnboardingCarousel.jsx'));
-const HomeTab = lazy(() => import('./personal/HomeTab.jsx'));
 const MyClassesTab = lazy(() => import('./personal/MyClassesTab.jsx'));
 const ArchiveTab = lazy(() => import('./personal/ArchiveTab.jsx'));
 const NoticeTab = lazy(() => import('./personal/NoticeTab.jsx'));
 const HanulTab = lazy(() => import('./personal/HanulTab.jsx'));
 const MyTab = lazy(() => import('./personal/MyTab.jsx'));
-
-const SAVED_TOKEN_KEY = 'personal_student_token';
+const OnboardingCarousel = lazy(() => import('../components/ui/OnboardingCarousel.jsx'));
 
 // ===== 메인 페이지 =====
 export default function PersonalPage() {
   const navigate = useNavigate();
-  const { studentToken } = useParams();
+  const appContext = useStudentAppContext();
+  const studentToken = appContext?.scope;
+  const canEditAvatar = appContext?.capabilities?.avatar === true;
+  const profilePhoto = useStudentProfilePhoto(studentToken, { enabled: canEditAvatar });
+  const { refresh: refreshProfilePhoto } = profilePhoto;
+  const [photoEditorScope, setPhotoEditorScope] = useState(null);
+  const photoTrigger = useRef(null);
+  const studentStorage = getStudentAppStorage(studentToken);
   const routerLocation = useLocation();
 
   // 캐시 우선 — 숙제 상세 등에 갔다 돌아올 때마다(재마운트) 전체 화면 스피너가 걸리던 것
@@ -97,36 +106,19 @@ export default function PersonalPage() {
     try { localStorage.removeItem('panda_fed_total'); } catch {}
   }, []);
 
-  // viewedMap 마이그레이션 (2026-05-21) — 옛 forceArchive 가 viewedAt 을 가짜로 "24h+1s 전" 시점에 기록하던
-  // hack 때문에, 강사 피드백일이 그 사이에 끼면 feedbackDate > viewedAt 으로 잘못 판정돼 홈에 다시 등장.
-  // 학생 입장에선 "이미 본 카드"이므로 일괄 Date.now() 로 보정 → 강사가 그 이후 새 피드백 주면 재등장.
-  useEffect(() => {
-    if (!studentToken) return;
-    const MIGRATION_KEY = `hw_viewed_migrated_v2_${studentToken}`;
-    try {
-      if (localStorage.getItem(MIGRATION_KEY)) return;
-      const map = getViewedMap(studentToken);
-      const now = Date.now();
-      const shifted = {};
-      for (const id of Object.keys(map)) shifted[id] = now;
-      localStorage.setItem(HW_VIEWED_KEY(studentToken), JSON.stringify(shifted));
-      localStorage.setItem(MIGRATION_KEY, '1');
-    } catch { /* ignore */ }
-  }, [studentToken]);
-
   const checkDots = useCallback(async () => {
     const auth = captureAuthScope(`student:${studentToken}`);
     if (!isAuthScopeCurrent(auth)) return;
     const request = ++homeworkRequestId.current;
     const isCurrent = () => request === homeworkRequestId.current && isAuthScopeCurrent(auth);
     const CK = `student:homework:${studentToken}`;
-    // 공지는 숙제와 독립적으로 조회하여 느린 숙제 응답을 기다리지 않는다.
+    // 공지 점은 숙제와 독립적이다. 느린 숙제 응답이 공지 첫 표시까지 지연하지 않게 한다.
     const noticesRequest = (async () => {
       try {
         const notices = await fetchStudentNotices(studentToken);
         if (!isCurrent()) return;
         writeCacheValue(`student:notices:${studentToken}`, notices, auth);
-        const lastSeen = parseInt(localStorage.getItem(NOTICE_SEEN_KEY) || '0', 10);
+        const lastSeen = parseInt(studentStorage.getItem(NOTICE_SEEN_KEY) || '0', 10);
         setNoticeDot(notices.some(n => n.publishedAt && new Date(n.publishedAt).getTime() > lastSeen));
       } catch { /* 공지 배지는 홈 로딩을 막지 않는다. */ }
     })();
@@ -156,7 +148,7 @@ export default function PersonalPage() {
 
       // 보관함 dot: 마지막 보관함 방문 이후 새로 archived된 항목 (최신 기준)
       const viewedMap = getViewedMap(studentToken);
-      const lastSeenTime = parseInt(localStorage.getItem(ARCHIVE_SEEN_KEY) || '0', 10);
+      const lastSeenTime = parseInt(studentStorage.getItem(ARCHIVE_SEEN_KEY) || '0', 10);
       setArchiveDot(
         list.some(h => {
           if (h.status !== '피드백완료') return false;
@@ -177,10 +169,10 @@ export default function PersonalPage() {
   const handleUpcomingLoaded = useCallback((classes) => {
     const currentIds = classes.map(c => c.id).sort().join(',');
     lastUpcomingIdsRef.current = currentIds;
-    const seenIds = localStorage.getItem(CLASS_SEEN_KEY);
+    const seenIds = studentStorage.getItem(CLASS_SEEN_KEY);
     if (seenIds === null) {
       // 최초 방문 — 스냅샷 저장, dot 없음
-      localStorage.setItem(CLASS_SEEN_KEY, currentIds);
+      studentStorage.setItem(CLASS_SEEN_KEY, currentIds);
     } else if (currentIds !== seenIds) {
       setClassDot(true);
     }
@@ -202,19 +194,19 @@ export default function PersonalPage() {
 
     // 보관함 탭 방문 시 dot 해제 + 타임스탬프 저장
     if (tab === '보관함') {
-      localStorage.setItem(ARCHIVE_SEEN_KEY, String(Date.now()));
+      studentStorage.setItem(ARCHIVE_SEEN_KEY, String(Date.now()));
       setArchiveDot(false);
     }
 
     // 공지 탭 방문 시 dot 해제 — 기준은 '본 시각'이라 이후 올라온 공지만 다시 점을 켠다.
     if (tab === '공지') {
-      localStorage.setItem(NOTICE_SEEN_KEY, String(Date.now()));
+      studentStorage.setItem(NOTICE_SEEN_KEY, String(Date.now()));
       setNoticeDot(false);
     }
 
     // 내 수업 탭 방문 시 dot 해제 + 스냅샷 갱신
     if (tab === '내 수업' && lastUpcomingIdsRef.current !== null) {
-      localStorage.setItem(CLASS_SEEN_KEY, lastUpcomingIdsRef.current);
+      studentStorage.setItem(CLASS_SEEN_KEY, lastUpcomingIdsRef.current);
       setClassDot(false);
     }
   }, [tab, checkDots]);
@@ -264,6 +256,15 @@ export default function PersonalPage() {
   // 학생 전환 시 이전 설치 안내가 새 학생의 업데이트 소개를 막지 않게 한다.
   useEffect(() => { setShowIOSGuide(false); }, [studentToken]);
 
+  const handleLogout = async () => {
+    try {
+      await logoutStudentApp(studentToken);
+      window.location.assign('/personal/');
+    } catch (error) {
+      toast.error(error.message || '로그아웃을 완료하지 못했어요. 다시 확인해 주세요.');
+    }
+  };
+
   const handleInstallAction = async () => {
     if (install.isInstalled) {
       toast.success('이미 홈 화면에 추가되어 있어요!');
@@ -289,14 +290,13 @@ export default function PersonalPage() {
         key: CK, label: '학생 정보', lastSuccessAt: peekCacheSavedAt(CK), retry: () => loadStudent(), isCurrent,
       });
       if (!isCurrent()) return;
-      localStorage.setItem(SAVED_TOKEN_KEY, studentToken);
       writeCacheValue(`student:info:${studentToken}`, data, auth);
       setStudent(data);
       setStudentError(null);
     } catch (e) {
       if (!isCurrent()) return;
-      if (e.status === 404) { localStorage.removeItem(SAVED_TOKEN_KEY); setStudent(null); }
-      setStudentError(e.status === 404 ? '등록된 학생 코드가 아닙니다.' : e.message);
+      if (e.status === 404) setStudent(null);
+      setStudentError(e.status === 404 ? '학생 연결을 확인하지 못했어요. 선생님께 문의해 주세요.' : e.message);
     } finally {
       if (isCurrent()) setStudentLoading(false);
     }
@@ -304,7 +304,7 @@ export default function PersonalPage() {
 
   useEffect(() => {
     if (!studentToken) {
-      navigate('/personal', { replace: true });
+      navigate('/personal/', { replace: true });
       return;
     }
     loadStudent();
@@ -313,20 +313,25 @@ export default function PersonalPage() {
 
   const handlePullRefresh = useCallback(async () => {
     setClassRefreshKey(k => k + 1);
-    await Promise.all([loadStudent(), checkDots()]);
-  }, [loadStudent, checkDots]);
+    await Promise.all([loadStudent(), checkDots(), refreshProfilePhoto()]);
+  }, [loadStudent, checkDots, refreshProfilePhoto]);
+
+  function openPhotoEditor(event) {
+    if (!canEditAvatar) return;
+    photoTrigger.current = event.currentTarget;
+    setPhotoEditorScope(studentToken);
+  }
 
   const { pullY, refreshing: pullRefreshing } = usePullToRefresh(handlePullRefresh);
 
   if (studentError && !student) {
     return (
-      <div className="min-h-dvh bg-gray-50 flex flex-col items-center justify-center px-4">
-        <Card className="w-full max-w-[360px] text-center shadow-[shadow:var(--shadow-card)]">
-          <CardContent className="p-6">
+      <div className="min-h-dvh bg-white flex flex-col items-center justify-center px-5">
+        <div className="w-full max-w-[360px] text-center">
           <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 16 }}>
-            <WarningCircleIcon size={44} weight="fill" color={STATUS_ERROR_TEXT} />
+            <span className="flex size-10 items-center justify-center rounded-full bg-muted"><WarningCircleIcon size={18} weight="bold" color={TEXT_SECONDARY} /></span>
           </div>
-          <p style={{ fontSize: 14, color: STATUS_ERROR_TEXT, margin: 0 }}>{studentError}</p>
+          <p style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, margin: 0 }}>{studentError}</p>
           <Button
             block
             onClick={loadStudent}
@@ -339,13 +344,12 @@ export default function PersonalPage() {
           <Button
             block
             variant="outline"
-            onClick={() => navigate('/personal')}
+            onClick={() => window.location.assign('/personal/')}
             className="mt-4"
           >
-            다시 입력
+            로그인 확인
           </Button>
-          </CardContent>
-        </Card>
+        </div>
       </div>
     );
   }
@@ -358,10 +362,6 @@ export default function PersonalPage() {
     );
   }
 
-  // 오늘 날짜 한 줄 — 강사앱 홈 인사 섹션과 같은 어법(2026-08-31)
-  const todayLabel = new Date().toLocaleDateString('ko-KR', {
-    timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'long',
-  });
   // 시간대별 중국어 인사 — 강사앱 홈과 동일(사용자 지시로 두 앱 통일, 2026-08-31).
   // 실사용 표현만: 早上好(아침)·你好(낮)·晚上好(저녁).
   const kstHour = Number(new Date().toLocaleString('en-US', { timeZone: 'Asia/Seoul', hour: 'numeric', hour12: false }));
@@ -377,13 +377,12 @@ export default function PersonalPage() {
         onClick={() => setSettingsOpen(v => !v)}
         aria-label="설정"
         aria-expanded={settingsOpen}
-        className="p-2 -mr-1 text-gray-400 active:text-gray-600 transition-[color] duration-150 ease-out"
+        className="student-app__icon-button"
         style={{
           border: 'none', background: 'none', display: 'flex',
-          cursor: 'pointer', WebkitTapHighlightColor: 'transparent',
-          outline: 'none' }}
+          cursor: 'pointer', WebkitTapHighlightColor: 'transparent' }}
       >
-        <GearSixIcon weight="fill" size={24} />
+        <AppIcon name="settings" tone={tab === '홈' ? 'light' : 'muted'} size={24} />
       </button>
 
       {/* 플로팅 패널 */}
@@ -404,8 +403,8 @@ export default function PersonalPage() {
           { label: '가이드 보기', onClick: () => { resetAllTabTips(); setTipResetKey(k => k + 1); } },
           // 폼이 버그 제보 → 서비스 개선의견으로 넓어져 라벨도 통일(2026-08-31, MY 탭과 같은 폼)
           { label: '피드백 남기기', onClick: () => window.open('https://forms.gle/dCwXvZAdfG12AxoJ9', '_blank', 'noopener,noreferrer') },
-          // 공용 기기 대비 — 저장 토큰과 함께 OTP 출입 세션도 정리
-          { label: '로그아웃', onClick: () => { clearStudentSession(studentToken); navigate('/personal', { replace: true }); } },
+          // 공용 기기 대비 — 회원 쿠키와 현재 학생 범위를 함께 정리한다.
+          { label: '로그아웃', onClick: handleLogout },
         ].map((item, i) => (
           <button
             key={item.label}
@@ -436,71 +435,57 @@ export default function PersonalPage() {
   );
 
   return (
-    <div style={{ minHeight: '100dvh', backgroundColor: BG_APP }}>
+    <div className="student-app" style={{ minHeight: '100dvh', '--student-brand': PRIMARY, '--student-ink': TEXT_PRIMARY, '--student-secondary': TEXT_SECONDARY, '--student-surface': BG_CARD, '--student-neutral': BG_SECTION_ALT, '--student-divider': BORDER_DEFAULT }}>
       {showOnboarding && <Suspense fallback={null}><OnboardingCarousel onDone={() => setShowOnboarding(false)} showHomework={homeworkEnabled} /></Suspense>}
       {showPandaUpdate && <PandaUpdateNotice
         key={studentToken}
         open
         onDismiss={pandaUpdate.dismiss}
-        onVisit={() => { pandaUpdate.dismiss(); navigate(`/personal/${studentToken}/panda`); }}
+        onVisit={() => { pandaUpdate.dismiss(); navigate('/personal/panda'); }}
       />}
       <PullIndicator pullY={pullY} refreshing={pullRefreshing} />
+      {canEditAvatar && photoEditorScope && photoEditorScope === studentToken && (
+        <StudentProfilePhoto
+          key={studentToken}
+          profile={profilePhoto}
+          name={student.name}
+          onClose={() => setPhotoEditorScope(null)}
+          onCloseAutoFocus={event => {
+            if (!photoTrigger.current?.isConnected) return;
+            event.preventDefault();
+            photoTrigger.current.focus();
+          }}
+        />
+      )}
 
-      {/* 상단 헤더 — 홈 탭은 고정 헤더 대신 아래 인사 섹션이 대신한다(강사앱 홈과 동일 구조).
-          다른 탭은 강사앱 공용 PageHeader(스티키 글래스, 17/600)로 통일(2026-08-31).
-          설정 버튼은 홈 인사 섹션에만 — 다른 탭 헤더에는 두지 않는다(2026-08-31 지적). */}
+      {/* 홈은 프로필 헤더, 나머지 탭은 중앙 제목과 뒤로가기·설정을 사용한다. */}
       {tab !== '홈' && (
         <PageHeader
           title={tab === '내 수업' ? '수업 일정' : tab === '보관함' ? '발음 보관함' : tab}
           // 공지는 하단탭이 아니라 홈 상단 벨로 진입(2026-08-31) — 뒤로가기로 홈 복귀
-          back={tab === '공지'}
+          back
+          action={settingsControl}
           onBack={() => setTab('홈')}
         />
       )}
 
-      {/* 콘텐츠 */}
-      {/* 하단 96 = 캡슐 점유 66 + 숨쉴 틈 (강사앱 .page-container pb-24와 동일 기준).
-          헤더가 sticky(플로우 차지)라 상단 패딩 불필요. */}
-      <div style={{ maxWidth: 480, margin: '0 auto', paddingBottom: 96 }}>
-        <Suspense fallback={<LoadingSpinner />}>
+      {/* 하단 탭64px과 안전 영역·본문 여유를 함께 확보한다. */}
+      <div className="student-app__content">
         {tab === '홈' && (
-          // 가장자리 여백은 강사앱 홈(px-4=16)과 동일하게 16 (2026-08-31 통일)
-          <div style={{ padding: '32px 16px 0', display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
-            <div>
-              {/* 여백·타이포는 강사앱 홈 인사와 동일 클래스 — 두 앱이 픽셀 단위로 같게(2026-08-31) */}
-              <p className="text-[13px] mb-1.5 tabular-nums" style={{ color: TEXT_TERTIARY }}>
-                {todayLabel}
-              </p>
-              <h1 className="text-2xl font-bold tracking-tight break-keep" style={{ color: TEXT_PRIMARY, margin: 0 }}>
-                <span className="text-brand-600" style={{ fontFamily: HANZI_FONT }}>{cnGreeting}</span><br />
-                {student.name}님
-              </h1>
+          <header className="student-app__home-header">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              {canEditAvatar ? <Button variant="ghost" size="icon" className="size-12 shrink-0 rounded-full p-0 hover:bg-transparent" onClick={openPhotoEditor} aria-label="프로필 사진 편집" aria-haspopup="dialog">
+                <StudentProfileAvatar photoUrl={profilePhoto.photoUrl} name={student.name} className="size-12 text-[24px]" editable />
+              </Button> : <StudentProfileAvatar name={student.name} className="size-12 text-[24px]" />}
+              <h1><span style={{ fontFamily: HANZI_FONT }}>{cnGreeting},</span> {student.name}님</h1>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
-              {/* 공지 벨 — 하단탭에서 상단(설정 옆)으로 이동(2026-08-31). 새 공지 dot 유지 */}
-              <button
-                onClick={() => setTab('공지')}
-                aria-label="공지"
-                className="p-2 text-gray-400 active:text-gray-600 transition-[color] duration-150 ease-out"
-                style={{
-                  border: 'none', background: 'none', display: 'flex',
-                  cursor: 'pointer', WebkitTapHighlightColor: 'transparent',
-                  outline: 'none' }}
-              >
-                <span style={{ position: 'relative', display: 'inline-flex' }}>
-                  <BellIcon weight="fill" size={24} />
-                  {noticeDot && (
-                    <span style={{
-                      position: 'absolute', top: -1, right: -3,
-                      width: 7, height: 7, borderRadius: '50%',
-                      background: STATUS_ERROR_TEXT,
-                      border: '1px solid rgba(255,255,255,0.82)' }} />
-                  )}
-                </span>
+            <div className="student-app__header-actions">
+              <button type="button" onClick={() => setTab('공지')} aria-label="공지" className="student-app__icon-button">
+                <span className="relative inline-flex"><AppIcon name="bell" tone="light" size={24} />{noticeDot && <span className="absolute right-0 top-0 size-1.5 rounded-full bg-white" />}</span>
               </button>
               {settingsControl}
             </div>
-          </div>
+          </header>
         )}
         {tab === '홈' && (
           <HomeTab
@@ -516,8 +501,11 @@ export default function PersonalPage() {
             onRetryHomework={checkDots}
             homeworkEnabled={homeworkEnabled}
             onSwitchToClasses={() => setTab('내 수업')}
+            onOpenGuide={() => { resetAllTabTips(); setTipResetKey(k => k + 1); }}
+            onSwitchToHanul={() => setTab('하늘하늘')}
           />
         )}
+        <Suspense fallback={<LoadingSpinner />}>
         {tab === '내 수업' && (
           <div role="tabpanel" id="tab-panel-1" aria-labelledby="nav-내 수업">
             <MyClassesTab
@@ -548,12 +536,14 @@ export default function PersonalPage() {
             <MyTab
               student={student}
               studentToken={studentToken}
+              profilePhotoUrl={profilePhoto.photoUrl}
+              onOpenProfilePhoto={canEditAvatar ? openPhotoEditor : undefined}
               foodSources={[
                 { key: 'sessions', label: '완료 수업', count: Math.floor((student?.completedMinutes ?? 0) / 30) },
                 { key: 'hw_submit', label: '숙제 제출', count: student?.sharedAt ? (student?.submittedHomeworkFood ?? 0) : 0 },
                 { key: 'hw_feedback', label: '피드백 확인', count: student?.sharedAt ? (student?.feedbackSeenHomeworkFood ?? 0) : 0 },
               ]}
-              onOpenPanda={() => navigate(`/personal/${studentToken}/panda`)}
+              onOpenPanda={() => navigate('/personal/panda')}
             />
           </div>
         )}
@@ -587,107 +577,29 @@ export default function PersonalPage() {
       {/* 공지 탭 코치마크는 제거했다 — 빈 상태 문구를 딤 위에 그대로 반복하기만 해서
           정보가 0이었다(2026-08-24 검수). 실기능이 생긴 지금은 더더욱 안내가 필요 없다. */}
 
-      {/* 온보딩·코치마크가 떠 있는 동안에는 배너를 내보내지 않는다(겹침 방지).
-          표시 상태는 useInstallPrompt 훅에 있어 잠시 언마운트해도 "닫음"이 풀리지 않는다. */}
+      {/* 설치 방법은 설정에서 열며 홈 설치 배너는 표시하지 않는다. */}
       {!showOnboarding && !pandaUpdate.pending && !coachVisible && (
-        <InstallBanner {...install} showIOSGuide={showIOSGuide} setShowIOSGuide={setShowIOSGuide} />
+        <InstallBanner {...install} showBanner={false} showIOSGuide={showIOSGuide} setShowIOSGuide={setShowIOSGuide} />
       )}
 
-      {/* 캡슐 뒤 하단 스크림 — 강사앱 BottomNav와 같은 어법. rgba = BG_APP 토큰의 알파 변주 */}
-      <div
-        aria-hidden="true"
-        style={{
-          position: 'fixed', left: 0, right: 0, bottom: 0,
-          height: 'calc(104px + env(safe-area-inset-bottom))',
-          // 콘텐츠 위 · 플로팅 크롬(업데이트 알약·설치 배너·캡슐) 아래 — 강사앱 스크림과 동일 원칙
-          zIndex: 20, pointerEvents: 'none',
-          background: 'linear-gradient(to top, rgba(249,250,251,0.97) 0%, rgba(249,250,251,0.88) 38%, rgba(249,250,251,0.45) 68%, rgba(249,250,251,0) 100%)',
-        }}
-      />
-      {/* 하단 네비게이션 — 플로팅 캡슐 (2026-08-31, 강사앱 BottomNav와 동일 어법).
-          blur는 .bottom-nav-glass::before로 분리(iOS fixed+backdrop-filter 합성 버그 회피)
-          + overflow:hidden으로 캡슐 곡률에 맞춰 자른다. */}
-      <div className="bottom-nav-glass" style={{
-        position: 'fixed',
-        left: 0, right: 0,
-        bottom: 'calc(10px + env(safe-area-inset-bottom))',
-        marginInline: 'auto',
-        width: 'min(calc(100% - 24px), 440px)',
-        borderRadius: 999,
-        overflow: 'hidden',
-        boxShadow: 'var(--shadow-nav-float)',
-        zIndex: 200,
-        transform: 'translateZ(0)',
-        WebkitTransform: 'translateZ(0)' }}>
-        <div style={{ display: 'flex' }}>
+      <nav className="student-app__nav" aria-label="학생앱 메뉴">
+        <div className="student-app__nav-items">
           {[
-            { key: '홈', icon: <HouseIcon weight="fill" />, label: '홈', dot: false },
-            // 라벨 '수업 일정'(2026-09-04, 자가예약 영구 폐기 후 '예약' 용어 정리). 내부 key는 팁 저장키·라우터 state 호환을 위해 '내 수업' 유지.
-            { key: '내 수업', icon: <BookOpenIcon weight="fill" />, label: '수업 일정', dot: classDot },
-            ...(homeworkEnabled ? [{ key: '보관함', icon: <ArchiveIcon weight="fill" />, label: '보관함', dot: archiveDot }] : []),
-            // 브랜드 링크 허브 — 아이콘은 phosphor가 아니라 브랜드 심볼 이미지(symbol 플래그로 분기)
-            { key: '하늘하늘', symbol: true, label: '하늘하늘', dot: false },
-            // 공지는 홈 상단 벨로 이동(2026-08-31) — MY(내 현황·팬더)는 관례대로 맨 오른쪽
-            { key: 'MY', icon: <UserIcon weight="fill" />, label: 'MY', dot: false },
-          ].map(item => {
-            const isActive = tab === item.key;
-            return (
-              <button
-                key={item.key}
-                id={`nav-${item.key}`}
-                type="button"
-                aria-label={item.label}
-                aria-current={isActive ? 'page' : undefined}
-                onClick={() => setTab(item.key)}
-                style={{
-                  flex: 1,
-                  display: 'flex', flexDirection: 'column',
-                  alignItems: 'center', justifyContent: 'center',
-                  gap: 3, padding: '8px 0',
-                  border: 'none', background: 'none', cursor: 'pointer',
-                  minHeight: 56,
-                  color: isActive ? PRIMARY : TEXT_INACTIVE,
-                  fontSize: 24,
-                  transitionProperty: 'color',
-                  transitionDuration: '0.15s',
-                  transitionTimingFunction: 'ease-out',
-                  WebkitTapHighlightColor: 'transparent',
-                  outline: 'none' }}
-                className="press-static"
-              >
-                <div style={{ position: 'relative', display: 'inline-flex' }}>
-                  {item.symbol ? (
-                    // 심볼 PNG를 CSS 마스크로 씌워 currentColor로 칠한다 — grayscale 필터 근사로는
-                    // phosphor 아이콘과 회색 톤이 미묘하게 달라 밸런스가 깨져 보였다(2026-08-31 지적).
-                    // 이러면 색·전환이 버튼의 color(활성 PRIMARY/비활성 TEXT_INACTIVE)와 완전 동일.
-                    <span
-                      aria-hidden="true"
-                      style={{
-                        // phosphor 24px 박스는 내부 여백이 있어 실그림이 ~20px — 심볼도 20px로 맞추고
-                        // 상하 2px 마진으로 24px 줄높이를 유지해 라벨 정렬이 어긋나지 않게 한다.
-                        width: 20, height: 20, margin: 2, display: 'inline-block',
-                        backgroundColor: 'currentColor',
-                        WebkitMaskImage: 'url(/logo/symbol-red.png)',
-                        maskImage: 'url(/logo/symbol-red.png)',
-                        WebkitMaskSize: 'contain', maskSize: 'contain',
-                        WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat',
-                        WebkitMaskPosition: 'center', maskPosition: 'center' }}
-                    />
-                  ) : item.icon}
-                  {item.dot && !isActive && (
-                    <span style={{
-                      position: 'absolute', top: -1, right: -3,
-                      width: 7, height: 7, borderRadius: '50%',
-                      background: STATUS_ERROR_TEXT,
-                      border: '1px solid rgba(255,255,255,0.82)' }} />
-                  )}
-                </div>
-                <span style={{ fontSize: 11, fontWeight: isActive ? 600 : 500 }}>{item.label}</span>
-              </button>
-            );
+            { key: '홈', icon: 'house', label: '홈', dot: false },
+            { key: '내 수업', icon: 'calendar', label: '수업 일정', dot: classDot },
+            ...(homeworkEnabled ? [{ key: '보관함', icon: 'archive', label: '보관함', dot: archiveDot }] : []),
+            { key: '하늘하늘', icon: 'compass', label: '하늘하늘', dot: false },
+            { key: 'MY', icon: 'user', label: 'MY', dot: false },
+          ].map(({ key, icon, label, dot }) => {
+            const active = tab === key;
+            return <button key={key} id={`nav-${key}`} type="button" aria-label={label} aria-current={active ? 'page' : undefined}
+              onClick={() => setTab(key)} className="student-app__nav-button press-static">
+              <span className="student-app__nav-icon"><AppIcon name={icon} active={active} size={28} />{dot && !active && <span className="student-app__nav-dot" />}</span>
+              <span>{label}</span>
+            </button>;
           })}
         </div>
-      </div>
+      </nav>
     </div>
   );
 }

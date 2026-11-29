@@ -2,17 +2,20 @@
 // 새 순수 함수 추가 시 lib/ 안에 두고 여기서 import.
 import { stripEmoji, normalizeId, normalizePhone } from '../lib/string.js';
 import { dashboardAccess } from '../lib/gameDashboardAccess.js';
-import { makeNotion, NotionResponseError } from '../lib/notion.js';
+import { makeNotion, NotionResponseError, NotionRateLimitError, notionRetryAfterSeconds, readNotionRateLimitInfo } from '../lib/notion.js';
 import { runLessonLogAutomation, handleLessonLogRequest } from '../lib/lessonLogs.js';
 import { collectBusinessEvent, queryBusinessAnalytics } from '../lib/businessAnalytics.js';
 import { isSafeExternalUrl, maskPhone, maskToken, sanitizePath } from '../lib/security.js';
 import { validateFileUpload, validateFileContent, isNotionUploadUrl, resolveFileMime, dedupeFileNames, MAX_HOMEWORK_FILES, HomeworkFileLimitError, readHomeworkFileSizes, validateHomeworkFileTotals, validateHomeworkPropertyFiles } from '../lib/upload.js';
-import { boundedRequest, RequestTooLarge, secureResponse } from '../lib/httpSecurity.js';
+import { boundedRequest, isReviewPhotoSubmission, RequestTooLarge, secureResponse } from '../lib/httpSecurity.js';
 import { authorizeNotionRequest, pageInDatabase } from '../lib/notionScope.js';
 import { handleConsentTerms } from '../lib/consentTerms.js';
 import { handlePandaRoutes } from '../lib/pandaRoutes.js';
 import { handleReviewRoutes, isGuestReviewPath } from '../lib/reviews.js';
-import { handleSiteAuthRoutes, siteOrigin, cleanupSiteAuthState } from '../lib/siteAuth.js';
+import { cleanupReviewPhotos } from '../lib/reviewPhotoCleanup.js';
+import { handleSiteAuthRoutes, siteOrigin, checkSiteOrigin, cleanupSiteAuthState } from '../lib/siteAuth.js';
+import { handleSiteMemberAvatarRoutes, SITE_MEMBER_AVATAR_PATH, SITE_STUDENT_AVATAR_PATH } from '../lib/siteMemberAvatar.js';
+import { handleTeacherStudentAvatarRoutes } from '../lib/teacherStudentAvatar.js';
 import { studentHomeworkNotification } from '../lib/studentAppNotifications.js';
 import { handleSiteCommerceRoutes } from '../lib/siteCommerce.js';
 import { handleSiteShopRoutes } from '../lib/siteShop.js';
@@ -26,6 +29,8 @@ import { handleSiteHealthRoutes } from '../lib/siteHealth.js';
 import { runSiteRecoveryJobs } from '../lib/siteRecoveryJobs.js';
 import { handleSitePublicReviewRoutes } from '../lib/sitePublicReviews.js';
 import { handleSiteStudentAppRoutes, revalidateSiteStudentAppAccess } from '../lib/siteStudentApp.js';
+import { cleanupStudentGuestAuthState } from '../lib/siteStudentGuestAuth.js';
+import { handleStudentTransferAuthorize, legacyStudentProofAllowed, STUDENT_TRANSFER_AUTHORIZE_PATH } from '../lib/studentSessionTransfer.js';
 import { handleSiteStudentMemberRoutes } from '../lib/siteStudentMembers.js';
 import { handleSiteMemberLifecycleRoutes, runSiteMemberMaintenance } from '../lib/siteMemberLifecycle.js';
 import { requireStudentAppAccess, StudentAppAccessError, normalizeStudentAppId } from '../lib/studentAppAccess.js';
@@ -33,6 +38,7 @@ import { handleSiteMemberReviewRoutes } from '../lib/siteMemberReviews.js';
 import { studentHomeworkPage } from '../lib/homeworkPrivacy.js';
 import { buildStudentLedger, queryStudentTimePages, studentSessionTotals } from '../lib/studentLedger.js';
 import { teacherNotifications } from '../lib/notifications.js';
+import { handleCalendarHolidays, HOLIDAY_DAILY_CRON, syncDailyCalendarHolidays } from '../lib/calendarHolidays.js';
 import { parseSolapiResult, readDeliveryJson } from '../lib/notificationDelivery.js';
 import { queueNotificationRecord, ingestNotificationFollowup, handleNotificationFollowups } from '../lib/notificationFollowups.js';
 import {
@@ -42,7 +48,7 @@ import {
   NotionPageIdSchema,
   MyClassesQuerySchema,
   GameEventSchema,
-  GameDataSchema,
+  IncomingGameDataSchema,
   GameNicknameSchema,
   StudentAuthRequestSchema,
   StudentAuthVerifySchema,
@@ -56,6 +62,8 @@ import {
   signAuthState, verifyAuthState, isPkceChallenge, isLoginTransaction, pkceChallenge,
 } from '../lib/oauth.js';
 import { signTypedToken, verifyTypedToken } from '../lib/auth.js';
+import { createTeacherSession, verifyTeacherSession, revokeTeacherSession, cleanupTeacherSessions } from '../lib/teacherSessions.js';
+import { redactClientError } from '../lib/clientErrorRedaction.js';
 import { rateLimitCheck, putChallenge, consumeChallenge, cleanupSecurityState, SecurityStoreUnavailable } from '../lib/securityStore.js';
 import { findOrCreateGameUser, getGameUserById, updateGameData, deleteGameUser } from '../lib/gameDb.js';
 import { findOrCreateFinderUser, getFinderUserById, handleFinderMe } from '../lib/finderDb.js';
@@ -127,8 +135,12 @@ function errRes(corsHeaders, status, message) {
 async function requireJwt(request, env, corsHeaders) {
   const authHeader = request.headers.get('Authorization') || '';
   const jwtToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-  if (!jwtToken || !(await verifyToken(jwtToken, env.JWT_SECRET))) {
-    return errRes(corsHeaders, 401, 'Unauthorized');
+  if (!jwtToken) return errRes(corsHeaders, 401, 'Unauthorized');
+  try {
+    if (!(await verifyToken(jwtToken, env))) return errRes(corsHeaders, 401, 'Unauthorized');
+  } catch (error) {
+    if (error instanceof SecurityStoreUnavailable) return errRes(corsHeaders, 503, '인증 상태를 확인하지 못했어요. 잠시 후 다시 시도해주세요.');
+    throw error;
   }
   return null;
 }
@@ -254,14 +266,9 @@ function clientIp(request) {
 
 // PII 마스킹 maskPhone/maskToken는 lib/security.js로 분리됨.
 
-// HMAC-SHA256 서명 생성 → base64 (토큰용)
-async function createToken(secret, expSeconds) {
-  return signTypedToken(secret, 'teacher', 'teacher', expSeconds, { role: 'teacher' });
-}
-
-// 토큰 검증 → 유효하면 true, 만료/위조면 false
-async function verifyToken(token, secret) {
-  return !!(await verifyTypedToken(secret, token, 'teacher'));
+// Every teacher entry point uses the same server-side revocation check.
+async function verifyToken(token, env) {
+  return !!(await verifyTeacherSession(env, token));
 }
 
 // HMAC-SHA256 서명 생성 → hex (Notion 웹훅 검증용)
@@ -485,7 +492,8 @@ async function studentSessionValid(request, env, token) {
   const auth = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
   if (!auth || !env.JWT_SECRET) return false;
   const claim = await verifyTypedToken(env.JWT_SECRET, auth, 'student');
-  return !!claim && claim.sub === studentSessionSub(token);
+  if (!claim || claim.sub !== studentSessionSub(token)) return false;
+  try { return await legacyStudentProofAllowed(env, auth); } catch { return false; }
 }
 
 // 학생 데이터 라우트 세션 게이트.
@@ -506,7 +514,13 @@ async function enforceStudentSession(request, env, corsHeaders, token, routeTag)
   }
   // 강사 미리보기는 기존 강사 인증을 유지한다.
   const auth = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-  if (auth && env.JWT_SECRET && await verifyToken(auth, env.JWT_SECRET)) return null;
+  if (auth && env.JWT_SECRET) {
+    try { if (await verifyToken(auth, env)) return null; }
+    catch (error) {
+      if (error instanceof SecurityStoreUnavailable) return errRes(corsHeaders, 503, '인증 상태를 확인하지 못했어요. 잠시 후 다시 시도해주세요.');
+      throw error;
+    }
+  }
   if (!await studentSessionValid(request, env, token)) return errRes(corsHeaders, 401, '로그인 후 학생앱을 이용해주세요.');
   try {
     const student = await findStudentForAuth(makeNotion(env.NOTION_TOKEN, { strict: true }), token);
@@ -529,6 +543,7 @@ async function studentAppGrantDenial(env, headers, studentId) {
 }
 
 async function dispatchSiteStudentApp(request, context, descriptor, ctx, env) {
+  if (descriptor.operation === 'avatar') return handleSiteMemberAvatarRoutes(request, env, { studentContext: context });
   const token = encodeURIComponent(context.token), url = new URL(request.url);
   const routes = {
     student: '/booking/student/' + token,
@@ -2572,7 +2587,7 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
     }
     // PUT — 최신 서버 진행도와 병합한 뒤 원자적으로 갱신
     const body = await request.json().catch(() => null);
-    const gameData = GameDataSchema.safeParse(body?.gameData);
+    const gameData = IncomingGameDataSchema.safeParse(body?.gameData);
     if (!gameData.success) return errRes(corsHeaders, 400, '게임데이터 형식이 올바르지 않습니다. 기존 기록은 유지됩니다.');
     // D1 TEXT는 사실상 무제한이지만 남용 방지 상한(100KB). 초과 시 이번 저장만 거부(이전 데이터 보존).
     const json = JSON.stringify(gameData.data);
@@ -2588,7 +2603,7 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
     try {
       res = await updateGameData(env.GAME_DB, claim.sub, gameData.data, nickname);
     } catch (error) {
-      if (error.status === 409 || error.status === 413) return errRes(corsHeaders, error.status, error.message);
+      if (error.status === 400 || error.status === 409 || error.status === 413) return errRes(corsHeaders, error.status, error.message);
       throw error;
     }
     if (res?.meta?.changes === 0) return errRes(corsHeaders, 404, '계정을 찾을 수 없습니다.'); // 대상 행 없음
@@ -2602,8 +2617,10 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
 async function handleErrorLog(request, env, corsHeaders) {
   // Abuse 방지: IP당 분당 10건만 ntfy로 전달 (초과분은 조용히 200으로 무시)
   const allowed = await rateLimitCheck(env, `errlog:${clientIp(request)}`, 10, 60);
-  let body = {};
-  try { body = await request.json(); } catch { /* ignore */ }
+  let body;
+  try { body = await request.json(); }
+  catch { return errRes(corsHeaders, 400, '오류 정보 형식을 확인해주세요.'); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return errRes(corsHeaders, 400, '오류 정보 형식을 확인해주세요.');
   if (!allowed) {
     return new Response(JSON.stringify({ ok: true, throttled: true }), {
       status: 200,
@@ -2611,15 +2628,14 @@ async function handleErrorLog(request, env, corsHeaders) {
     });
   }
 
-  const message = String(body.message || 'unknown error').slice(0, 400);
-  const source = String(body.source || '').slice(0, 200);
+  const message = redactClientError(body.message || 'unknown error').slice(0, 400);
+  const source = redactClientError(body.source || '').slice(0, 200);
   const lineno = body.lineno != null ? String(body.lineno).slice(0, 10) : '';
   const colno = body.colno != null ? String(body.colno).slice(0, 10) : '';
-  const stack = sanitizePath(String(body.stack || '').split('\n').slice(0, 6).join('\n').slice(0, 1000));
+  const stack = redactClientError(String(body.stack || '').split('\n').slice(0, 6).join('\n')).slice(0, 1000);
   // 학생앱 URL(`/personal/{token}`)이 그대로 ntfy로 가지 않도록 토큰 마스킹.
-  const pageUrl = sanitizePath(String(body.url || '').slice(0, 300));
-  const userAgent = String(body.userAgent || request.headers.get('User-Agent') || '').slice(0, 200);
-  const studentToken = String(body.studentToken || '').slice(0, 64);
+  const pageUrl = redactClientError(body.url || '').slice(0, 300);
+  const userAgent = redactClientError(body.userAgent || request.headers.get('User-Agent') || '').slice(0, 200);
 
   // dedup key: 같은 메시지+경로 조합은 5분에 한 번만 알림 (폭주 방지)
   const dedupKey = `client:${message}:${pageUrl}`;
@@ -2628,7 +2644,6 @@ async function handleErrorLog(request, env, corsHeaders) {
     `📍 ${pageUrl || '(URL 없음)'}`,
     `💬 ${message}`,
     source ? `📄 ${source}${lineno ? `:${lineno}` : ''}${colno ? `:${colno}` : ''}` : '',
-    studentToken ? `👤 학생 토큰: ${maskToken(studentToken)}` : '',
     `🌐 ${userAgent.slice(0, 100)}`,
     stack ? `\n${stack}` : '',
   ].filter(Boolean);
@@ -2651,6 +2666,9 @@ async function handleErrorLog(request, env, corsHeaders) {
 // 모든 라우팅 로직을 여기 위임. throw된 unhandled exception은 default.fetch에서 캡처.
 async function handleFetch(request, env, ctx) {
   const url = new URL(request.url);
+  // Only the old first-party bridge may present a legacy student credential.
+  // Keep this narrow CORS exception outside the canonical website API surface.
+  if (url.pathname === STUDENT_TRANSFER_AUTHORIZE_PATH) return handleStudentTransferAuthorize(request, env);
   const contactResponse = url.pathname === '/api/site/contact' ? await handleSiteContactRoutes(request, env) : null;
   if (contactResponse) return contactResponse;
 
@@ -2666,12 +2684,19 @@ async function handleFetch(request, env, ctx) {
     const accepted = admin ? teacherOrigin || websiteOrigin : !origin || websiteOrigin;
     const cors = { 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': admin || url.pathname === '/api/site/public-reviews' || url.pathname.startsWith('/api/site/public-reviews/')
-        ? 'Content-Type, Authorization, X-CSRF-Token' : 'Content-Type, X-CSRF-Token',
+        ? 'Content-Type, Authorization, X-CSRF-Token' : 'Content-Type, X-CSRF-Token, X-Student-App-Auth',
       'Access-Control-Expose-Headers': 'Retry-After', 'Cache-Control': 'private, no-store',
       ...(origin && accepted ? { 'Access-Control-Allow-Origin': origin, ...(websiteOrigin ? { 'Access-Control-Allow-Credentials': 'true' } : {}) } : {}) };
     if (request.method === 'OPTIONS') return new Response(null, { status: accepted ? 204 : 403, headers: cors });
     const paymentProviderPost = request.method === 'POST' && ['/api/site/payments/nicepay/return', '/api/site/webhooks/nicepay', '/api/site/webhooks/payssam'].includes(url.pathname);
     if (!accepted && !paymentProviderPost) return errRes(cors, 403, '허용되지 않은 출처입니다.');
+    // Same-origin student-app proxy: public dates only, with the existing site
+    // Origin gate. Never inspect a member cookie or widen the app Origin list.
+    if (url.pathname === '/api/site/calendar/holidays') {
+      return handleCalendarHolidays(request, env, cors, {
+        allowRefresh: () => rateLimitCheck(env, `calendar-holidays:${clientIp(request)}`, 20, 60),
+      });
+    }
     const authorizeAdmin = (req, context) => authorizeSiteAdminRequest(req, context, { authorizeTeacher: requireJwt });
     // Reject unauthenticated admin requests before buffering private multipart files.
     if (admin && !['/api/site/admin/session', '/api/site/admin/auth/login', '/api/site/admin/auth/logout',
@@ -2683,8 +2708,22 @@ async function handleFetch(request, env, ctx) {
         return new Response(denial.body, { status: denial.status, headers });
       }
     }
-    try { request = await boundedRequest(request); }
+    // The image handlers bound uploads after checking the member's access.
+    try {
+      if (url.pathname !== SITE_MEMBER_AVATAR_PATH && url.pathname !== SITE_STUDENT_AVATAR_PATH
+        && !isReviewPhotoSubmission(url.pathname, request.method, request.headers.get('Content-Type') || '')) {
+        request = await boundedRequest(request);
+      }
+    }
     catch (error) { if (error instanceof RequestTooLarge) return errRes(cors, 413, error.message); throw error; }
+    if (url.pathname === '/api/site/error-log') {
+      // Anonymous diagnostics never acquire cookie privileges. Require the exact
+      // first-party Origin even for Beacon requests and retain body/rate limits.
+      const denial = checkSiteOrigin(request, env);
+      if (denial) return new Response(denial.body, { status: denial.status, headers: { ...Object.fromEntries(denial.headers), ...cors } });
+      if (request.method !== 'POST') return errRes(cors, 405, '허용되지 않은 요청입니다.');
+      return handleErrorLog(request, env, cors);
+    }
     const response = await handleSiteAdminAuthRoutes(request, env, { sendPhoneSms: (to, text) => sendSms(env, to, text) })
       || await handleSiteHealthRoutes(request, env)
       || await handleSiteAdminOverviewRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
@@ -2694,8 +2733,12 @@ async function handleFetch(request, env, ctx) {
       || await handleSiteShopRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
       || await handleSiteMemberLifecycleRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
       || await handleSiteStudentMemberRoutes(request, env, ctx, { authorizeTeacher: requireJwt })
-      || await handleSiteStudentAppRoutes(request, env, ctx, { authorizeTeacher: requireJwt, dispatch: (req, context, descriptor, execution) => dispatchSiteStudentApp(req, context, descriptor, execution, env) })
+      || await handleTeacherStudentAvatarRoutes(request, env, { authorizeTeacher: requireJwt })
+      || await handleSiteStudentAppRoutes(request, env, ctx, { authorizeTeacher: requireJwt, authorizeWebsiteAdmin: authorizeAdmin,
+        sendPhoneSms: (to, text) => sendSms(env, to, text),
+        dispatch: (req, context, descriptor, execution) => dispatchSiteStudentApp(req, context, descriptor, execution, env) })
       || await handleSiteAuthRoutes(request, env, { sendPhoneSms: (to, text) => sendSms(env, to, text) })
+      || await handleSiteMemberAvatarRoutes(request, env)
       || await handleSiteMemberReviewRoutes(request, env)
       || await handleSiteCommerceRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
       || errRes({}, 404, '요청한 항목을 찾을 수 없습니다.');
@@ -2762,7 +2805,7 @@ async function handleFetch(request, env, ctx) {
     const gameSite = officialSite && (url.pathname.startsWith('/game/') || url.pathname.startsWith('/finder/') || url.pathname === '/error-log');
     const reviewsSite = officialSite && isGuestReviewPath(url.pathname);
     const formSite = officialSite && ['/consult', '/contact'].includes(url.pathname) && (request.method === 'POST' || (request.method === 'OPTIONS' && request.headers.get('Access-Control-Request-Method') === 'POST'));
-    const insightsSite = origin === 'https://hanul-insights.pages.dev' && ['/auth/login', '/analytics/report'].includes(url.pathname);
+    const insightsSite = origin === 'https://hanul-insights.pages.dev' && ['/auth/login', '/auth/logout', '/analytics/report'].includes(url.pathname);
     const allowed = insightsSite || analyticsSite || gameSite || reviewsSite || formSite || ALLOWED_ORIGINS.has(origin) || (env.ALLOWED_ORIGIN && origin === env.ALLOWED_ORIGIN) || /^https:\/\/[a-z0-9-]+\.tiantian-chinese\.pages\.dev$/.test(origin) || /^https?:\/\/localhost(:\d+)?$/.test(origin) || origin === 'capacitor://localhost';
 
     const corsHeaders = {
@@ -2790,11 +2833,22 @@ async function handleFetch(request, env, ctx) {
       });
     }
 
-    try { request = await boundedRequest(request); }
+    try {
+      if (!isReviewPhotoSubmission(url.pathname, request.method, request.headers.get('Content-Type') || '')) {
+        request = await boundedRequest(request);
+      }
+    }
     catch (error) { if (error instanceof RequestTooLarge) return errRes(corsHeaders, 413, error.message); throw error; }
 
     if (url.pathname === '/reviews' || url.pathname.startsWith('/reviews/')) {
       return handleReviewRoutes(request, env, corsHeaders, { authorizeTeacher: requireJwt });
+    }
+
+    // Public holiday dates contain no account data; retain the shared Origin gate.
+    if (url.pathname === '/calendar/holidays') {
+      return handleCalendarHolidays(request, env, corsHeaders, {
+        allowRefresh: () => rateLimitCheck(env, `calendar-holidays:${clientIp(request)}`, 20, 60),
+      });
     }
 
     if (url.pathname === '/analytics/event' && request.method === 'POST') {
@@ -2994,6 +3048,9 @@ async function handleFetch(request, env, ctx) {
 
     // 로그인 엔드포인트: POST /auth/login
     if (url.pathname === '/auth/login' && request.method === 'POST') {
+      if (!env.GAME_DB || !env.JWT_SECRET || !env.AUTH_PASSWORD) {
+        return errRes(corsHeaders, 503, '로그인 서버를 사용할 수 없어요. 잠시 후 다시 시도해주세요.');
+      }
       // Brute-force 방어: IP당 5분 윈도우에 최대 10회 시도
       if (!(await rateLimitCheck(env, `login:${clientIp(request)}`, 10, 300)) || !(await rateLimitCheck(env, 'login:teacher', 30, 300))) {
         return new Response(JSON.stringify({ error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.' }), {
@@ -3008,15 +3065,13 @@ async function handleFetch(request, env, ctx) {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
-      if (!env.JWT_SECRET) {
-        console.error('[보안] JWT_SECRET 미설정 — 로그인 거부. npx wrangler secret put JWT_SECRET 으로 32바이트+ 랜덤 시크릿 등록 필요.');
-        return new Response(JSON.stringify({ error: '서버 설정 오류' }), {
-          status: 500,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
-      }
       // 토큰 유효기간 30일 — localStorage 저장으로 강사 로그인 유지
-      const token = await createToken(env.JWT_SECRET, 30 * 24 * 60 * 60);
+      let token;
+      try { token = await createTeacherSession(env); }
+      catch (error) {
+        if (error instanceof SecurityStoreUnavailable) return errRes(corsHeaders, 503, '로그인 상태를 저장하지 못했어요. 잠시 후 다시 시도해주세요.');
+        throw error;
+      }
       return new Response(JSON.stringify({ token }), {
         status: 200,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
@@ -3033,12 +3088,16 @@ async function handleFetch(request, env, ctx) {
     }
     const authHeader = request.headers.get('Authorization') || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const valid = await verifyToken(token, env.JWT_SECRET);
-    if (!valid) {
-      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-        status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+    const authFailure = await requireJwt(request, env, corsHeaders);
+    if (authFailure) return authFailure;
+    if (url.pathname === '/auth/logout' && request.method === 'POST') {
+      try {
+        await revokeTeacherSession(env, token);
+        return Response.json({ ok: true }, { headers: corsHeaders });
+      } catch (error) {
+        if (error instanceof SecurityStoreUnavailable) return errRes(corsHeaders, 503, '로그아웃하지 못했어요. 잠시 후 다시 시도해주세요.');
+        throw error;
+      }
     }
 
     const scope = await authorizeNotionRequest(request, url, makeNotion(env.NOTION_TOKEN), ALLOWED_NOTION_DB_IDS);
@@ -3091,16 +3150,18 @@ async function handleFetch(request, env, ctx) {
       body: body || undefined,
     };
 
-    let notionResponse;
+    let notionResponse, finalRetryAfter;
     for (let attempt = 0; ; attempt++) {
       notionResponse = await fetch(notionUrl, notionInit);
-      if (notionResponse.status !== 429 || attempt >= 3) break;
-      // Retry-After(초) 우선, 없으면 지수 백오프(1·2·4초). 과도한 대기는 피하려 상한 5초.
-      const retryAfter = Number(notionResponse.headers.get('Retry-After'));
-      const waitMs = Math.min(
-        (Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 2 ** attempt) * 1000,
-        5000,
-      );
+      if (notionResponse.status !== 429) break;
+      const info = /application\/json/i.test(notionResponse.headers.get('Content-Type') || '')
+        ? await readNotionRateLimitInfo(notionResponse.clone())
+        : { seconds: notionRetryAfterSeconds(notionResponse.headers.get('Retry-After')), reason: '' };
+      finalRetryAfter = info.seconds;
+      if (attempt >= 3 || info.reason === 'public_api_request_blocked') break;
+      // 긴 대기시간은 줄여서 재시도하지 않고 원래 429와 헤더를 전달한다.
+      const waitMs = (info.seconds ?? 2 ** attempt) * 1000;
+      if (waitMs > 5000) break;
       // Release a rejected body before opening the next upstream connection.
       await notionResponse.body?.cancel().catch(() => {});
       await new Promise((r) => setTimeout(r, waitMs));
@@ -3110,9 +3171,9 @@ async function handleFetch(request, env, ctx) {
     // (브라우저가 읽으려면 Expose-Headers 필요)
     const responseHeaders = { ...corsHeaders, 'Content-Type': 'application/json' };
     if (notionResponse.status === 429) {
-      const retryAfter = notionResponse.headers.get('Retry-After');
-      if (retryAfter) {
-        responseHeaders['Retry-After'] = retryAfter;
+      const retryAfter = finalRetryAfter ?? notionRetryAfterSeconds(notionResponse.headers.get('Retry-After'));
+      if (retryAfter !== null) {
+        responseHeaders['Retry-After'] = String(retryAfter);
         responseHeaders['Access-Control-Expose-Headers'] = 'Retry-After';
       }
     }
@@ -3133,8 +3194,15 @@ async function recoverSiteServices(env, options = {}) {
 export default {
   // 결제 복구와 수업 일지를 5분 주기로 확인한다. 정각에는 hourly 작업이 복구를 맡는다.
   async scheduled(event, env, ctx) {
+    if (event.cron === HOLIDAY_DAILY_CRON) {
+      ctx.waitUntil(syncDailyCalendarHolidays(env, event.scheduledTime).then(results => {
+        if (results.some(result => !result.ok)) console.warn('[calendar-holidays] daily refresh incomplete');
+      }).catch(() => console.warn('[calendar-holidays] daily refresh failed')));
+      return;
+    }
     if (event.cron === '17 * * * *') {
-      if (env.SITE_SESSION_SECRET) ctx.waitUntil(runSiteMemberMaintenance(env));
+      if (env.SITE_SESSION_SECRET) ctx.waitUntil(runSiteMemberMaintenance(env).then(() =>
+        cleanupReviewPhotos(env).catch(() => console.error('[reviews] photo cleanup failed'))));
       return;
     }
     if (event.cron === '*/5 * * * *') {
@@ -3160,8 +3228,10 @@ export default {
       return;
     }
     ctx.waitUntil(cleanupSecurityState(env).catch(() => console.error('[security] expired state cleanup failed')));
+    if (env.AUTH_PASSWORD) ctx.waitUntil(cleanupTeacherSessions(env).catch(() => console.error('[security] teacher session cleanup failed')));
     if (env.SITE_SESSION_SECRET) {
       ctx.waitUntil(cleanupSiteAuthState(env));
+      ctx.waitUntil(cleanupStudentGuestAuthState(env).catch(() => console.error('[security] student auth cleanup failed')));
       ctx.waitUntil(cleanupSiteAdminAuthState(env));
       ctx.waitUntil(recoverSiteServices(env, { includeRecentPaid: true }));
     }
@@ -3187,7 +3257,17 @@ export default {
       // unhandled exception → critical 알림 (dedup으로 폭주 방지)
       // ctx.waitUntil로 알림 발송이 응답을 막지 않도록 처리
       const notionFailure = err instanceof NotionResponseError;
+      const rateLimited = err instanceof NotionRateLimitError;
       const accessFailure = err instanceof StudentAppAccessError;
+      if (rateLimited) {
+        ctx.waitUntil(sendAlert(env, {
+          level: err.retryable ? 'warn' : 'critical',
+          title: err.retryable ? 'Notion 요청 일시 제한' : 'Notion 연결 접근 제한',
+          message: err.retryable ? `Notion 요청량 제한으로 ${err.retryAfter}초 대기가 필요합니다. 일시적으로 조회가 지연될 수 있습니다.` : err.message,
+          tags: ['warning', 'worker'],
+          dedupKey: err.retryable ? 'notion-rate-limited' : 'notion-access-blocked', ttlSeconds: 600,
+        }).catch(() => {}));
+      }
       if (!notionFailure && !accessFailure) {
         ctx.waitUntil(captureWorkerError(err, env, request).catch(() => {}));
         console.error('[unhandled]', err?.stack || err);
@@ -3198,9 +3278,10 @@ export default {
       const allowed = reviewsSite || ALLOWED_ORIGINS.has(origin) || (env.ALLOWED_ORIGIN && origin === env.ALLOWED_ORIGIN)
         || /^https:\/\/[a-z0-9-]+\.tiantian-chinese\.pages\.dev$/.test(origin) || /^https?:\/\/localhost(:\d+)?$/.test(origin) || origin === 'capacitor://localhost';
       const unavailable = err instanceof SecurityStoreUnavailable;
-      return secureResponse(new Response(JSON.stringify({ error: notionFailure || accessFailure ? err.message : unavailable ? '인증 서비스를 잠시 사용할 수 없습니다. 다시 시도해주세요.' : 'Internal Server Error' }), {
-        status: accessFailure ? err.status : notionFailure ? 502 : unavailable ? 503 : 500,
-        headers: { 'Content-Type': 'application/json', 'Vary': 'Origin', ...(allowed ? { 'Access-Control-Allow-Origin': origin } : {}) },
+      return secureResponse(new Response(JSON.stringify({ error: notionFailure || accessFailure ? err.message : unavailable ? '인증 서비스를 잠시 사용할 수 없습니다. 다시 시도해주세요.' : 'Internal Server Error', ...(rateLimited ? { retryable: err.retryable } : {}) }), {
+        status: accessFailure ? err.status : rateLimited ? 429 : notionFailure ? 502 : unavailable ? 503 : 500,
+        headers: { 'Content-Type': 'application/json', 'Vary': 'Origin', ...(allowed ? { 'Access-Control-Allow-Origin': origin } : {}),
+          ...(rateLimited ? { 'Retry-After': String(err.retryAfter), 'Access-Control-Expose-Headers': 'Retry-After', 'Cache-Control': 'no-store' } : {}) },
       }));
     }
   },

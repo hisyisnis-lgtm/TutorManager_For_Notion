@@ -1,4 +1,7 @@
-import { queryPage, queryAll, createPage, updatePage } from './notionClient.js';
+import { queryPage, queryAll, createPage, updatePage, getDatabase } from './notionClient.js';
+import { validateSpecialPayment, specialPaymentSchemaReady } from '../utils/paymentKind.js';
+import { checkSpecialClassSetup } from './specialClasses.js';
+export { isSpecialPayment, isTimePayment, paymentDisplayAmount } from '../utils/paymentKind.js';
 import {
   getTitle,
   getRichText,
@@ -16,7 +19,30 @@ export const PAYMENTS_DB = '314838fa-f2a6-8154-935b-edd3d2fbea83';
 
 // 03_data/notion_schema/수강료_결제_내역.json의 안정적인 property ID.
 // 잔여 시간 원장에만 적용하며 결제 화면의 전체 속성 조회는 유지한다.
-const LEDGER_PROPERTIES = ['k%3EA%3E', '%7C~~v'];
+const LEDGER_PROPERTIES = ['k%3EA%3E', '%7C~~v', 'CmmQ'];
+
+export async function checkSpecialPaymentSetup() {
+  const [schema, catalogReady] = await Promise.all([getDatabase(PAYMENTS_DB), checkSpecialClassSetup({ includePaymentItems: true })]);
+  return catalogReady && specialPaymentSchemaReady(schema);
+}
+
+async function specialProperties(form) {
+  const error = validateSpecialPayment(form);
+  if (error) throw new Error(error);
+  if (!await checkSpecialPaymentSetup()) throw new Error('일회성 결제 설정을 확인한 뒤 저장해 주세요.');
+  return {
+    타이틀: { title: [{ text: { content: form.guestName.trim() } }] },
+    학생: { relation: form.studentId ? [{ id: form.studentId }] : [] },
+    '수업 종류': { relation: [{ id: form.classTypeId }] }, '할인 적용': { relation: [] },
+    '결제 구분': { select: { name: '특강' } },
+    특강명: { rich_text: [{ text: { content: form.specialName.trim() } }] },
+    특강일: { date: form.specialDate ? { start: form.specialDate } : null },
+    '특강 금액': { number: Number(form.flatAmount) },
+    '시간 회차': { number: 0 }, '실제 결제 금액': { number: Number(form.actualAmount) },
+    전화번호: { phone_number: form.phone?.trim() || null },
+    메모: { rich_text: form.note ? [{ text: { content: form.note } }] : [] },
+  };
+}
 
 export const PAYMENT_METHODS = [
   '카드',
@@ -27,10 +53,22 @@ export const PAYMENT_METHODS = [
 ];
 
 export async function fetchPaymentsPage(opts = {}) {
-  const { studentId, classTypeId, cursor } = opts;
+  const { studentId, classTypeId, cursor, search, matchingStudentIds = [] } = opts;
   const filters = [];
   if (studentId) filters.push({ property: '학생', relation: { contains: studentId } });
   if (classTypeId) filters.push({ property: '수업 종류', relation: { contains: classTypeId } });
+  const term = typeof search === 'string' ? search.trim() : '';
+  if (term) {
+    const ids = [...new Set(matchingStudentIds)];
+    const tooMany = () => new Error('같은 이름의 학생이 많아요. 이름을 더 구체적으로 입력해 주세요.');
+    if (ids.length > 99) throw tooMany();
+    const schema = await getDatabase(PAYMENTS_DB);
+    const alternatives = [{ property: '타이틀', title: { contains: term } }];
+    if (schema?.properties?.['특강명']?.type === 'rich_text') alternatives.push({ property: '특강명', rich_text: { contains: term } });
+    alternatives.push(...ids.map(id => ({ property: '학생', relation: { contains: id } })));
+    if (alternatives.length > 100) throw tooMany();
+    filters.push({ or: alternatives });
+  }
   const filter = filters.length > 1 ? { and: filters } : filters.length === 1 ? filters[0] : undefined;
 
   return queryPage(
@@ -52,7 +90,17 @@ export async function createPayment({
   actualAmount,
   paymentMethod,
   paymentDate,
+  paymentKind,
+  specialName,
+  specialDate,
+  flatAmount,
 }) {
+  if (paymentKind === 'special') {
+    const properties = await specialProperties({ studentId, classTypeId, guestName, phone, specialName, specialDate, flatAmount, actualAmount, note });
+    if (paymentMethod) properties['결제수단'] = { select: { name: paymentMethod } };
+    if (paymentDate) properties['결제일'] = { date: { start: paymentDate } };
+    return createPage(PAYMENTS_DB, properties);
+  }
   // 학생 연결 결제는 타이틀=비고(note), 학생 없는 결제는 타이틀=수강생 이름(guestName)
   const title = studentId ? (note || '') : (guestName || '');
   const properties = {
@@ -96,8 +144,16 @@ export async function updatePayment(pageId, {
   refundAmount,
   refundDate,
   refundReason,
+  paymentKind,
+  specialName,
+  specialDate,
+  flatAmount,
+  guestName,
+  phone,
 }) {
-  const properties = {};
+  const properties = paymentKind === 'special'
+    ? await specialProperties({ studentId, classTypeId, guestName, phone, specialName, specialDate, flatAmount, actualAmount, note }) : {};
+  if (paymentKind !== 'special') {
   if (studentId) properties['학생'] = { relation: [{ id: studentId }] };
   if (classTypeId) properties['수업 종류'] = { relation: [{ id: classTypeId }] };
   if (discountEventId !== undefined) {
@@ -105,13 +161,14 @@ export async function updatePayment(pageId, {
   }
   if (sessionCount !== undefined) properties['시간 회차'] = { number: sessionCount };
   if (actualAmount !== undefined) properties['실제 결제 금액'] = { number: actualAmount };
+  }
   if (paymentMethod !== undefined) {
     properties['결제수단'] = paymentMethod ? { select: { name: paymentMethod } } : { select: null };
   }
   if (paymentDate !== undefined) {
     properties['결제일'] = paymentDate ? { date: { start: paymentDate } } : { date: null };
   }
-  if (note !== undefined) properties['타이틀'] = { title: [{ text: { content: note } }] };
+  if (note !== undefined && paymentKind !== 'special') properties['타이틀'] = { title: [{ text: { content: note } }] };
   if (refundAmount !== undefined) properties['환불 금액'] = { number: refundAmount };
   if (refundDate !== undefined) properties['환불일'] = refundDate ? { date: { start: refundDate } } : { date: null };
   if (refundReason !== undefined) {
@@ -123,9 +180,19 @@ export async function updatePayment(pageId, {
 
 export function parsePayment(page) {
   const p = page.properties;
+  const special = getSelect(p['결제 구분']) === '특강';
+  const flatAmount = getNumber(p['특강 금액']);
+  const actualAmount = getNumber(p['실제 결제 금액']);
+  const sessionCount = getNumber(p['시간 회차']);
+  const specialStatus = actualAmount > flatAmount ? '⚠️초과금' : actualAmount === flatAmount ? '🟢완료' : actualAmount === 0 ? '🔴미결제' : '🔴미완료';
   return {
     id: page.id,
     note: getTitle(p['타이틀']),
+    paymentKind: special ? 'special' : 'regular',
+    specialName: getRichText(p['특강명']),
+    specialDate: getDate(p['특강일']),
+    flatAmount,
+    guestName: getTitle(p['타이틀']),
     studentIds: getRelationIds(p['학생']),
     classTypeId: getRelationId(p['수업 종류']),
     discountEventId: getRelationId(p['할인 적용']),
@@ -133,18 +200,18 @@ export function parsePayment(page) {
     discountRate: typeof p['결제 당시 할인율']?.number === 'number' ? p['결제 당시 할인율'].number : getRollupNumber(p['적용 할인율(%)']),
     websiteOrderItemId: getRichText(p['웹 주문 항목 ID']),
     paymentSource: getSelect(p['결제 출처']) || getRichText(p['결제 출처']),
-    sessionCount: getNumber(p['시간 회차']),
-    actualAmount: getNumber(p['실제 결제 금액']),
-    paymentAmount: getFormulaNumber(p['결제 금액']),
-    unpaid: getFormulaNumber(p['미수금']),
-    paymentStatus: getFormulaString(p['결제 상태']),
+    sessionCount: special ? 0 : sessionCount,
+    actualAmount,
+    paymentAmount: special ? flatAmount : getFormulaNumber(p['결제 금액']),
+    unpaid: special ? flatAmount - actualAmount : getFormulaNumber(p['미수금']),
+    paymentStatus: special ? specialStatus : getFormulaString(p['결제 상태']),
     paymentMethod: getSelect(p['결제수단']),
     paymentDate: getDate(p['결제일']),
     memo: getRichText(p['메모']),
     phone: p['전화번호']?.phone_number ?? '',
     // 환불분이 차감된 시간. 학생 DB의 '결제 시간 회차 합계' 롤업은 이 값을 합산하도록
     // 돼 있지만 환불 후에도 갱신되지 않아(아래 remainingSessionsOf 주석 참고) 앱이 직접 합산한다.
-    effectiveSessions: getFormulaNumber(p['유효 시간 회차']),
+    effectiveSessions: special || sessionCount === 0 ? 0 : getFormulaNumber(p['유효 시간 회차']),
     refundAmount: getNumber(p['환불 금액']),
     refundDate: getDate(p['환불일']),
     refundReason: getRichText(p['환불 사유']),
@@ -163,9 +230,11 @@ export async function fetchAllPayments(studentId, { ledgerOnly = false } = {}) {
     for (const page of pages) {
       const studentRelation = page?.properties?.['학생']?.relation;
       const effective = page?.properties?.['유효 시간 회차']?.formula?.number;
+      const hours = page?.properties?.['시간 회차']?.number;
       // 누락된 속성을 parsePayment의 fallback 0으로 확정하지 않는다.
       if (!Array.isArray(studentRelation) || studentRelation.some(student => typeof student?.id !== 'string' || !student.id)
-        || typeof effective !== 'number' || !Number.isFinite(effective)) {
+        || typeof effective !== 'number' || !Number.isFinite(effective)
+        || typeof hours !== 'number' || !Number.isFinite(hours) || hours < 0) {
         throw new Error('결제 유효 시간 원장을 확인하지 못했어요. 다시 조회해 주세요.');
       }
     }
@@ -185,7 +254,7 @@ export async function fetchAllPayments(studentId, { ledgerOnly = false } = {}) {
  * 없어 Notion 안에서는 우회로가 없다.
  */
 export function remainingSessionsOf(student, payments) {
-  const paid = payments.reduce((sum, p) => sum + (p.effectiveSessions ?? 0), 0);
+  const paid = payments.reduce((sum, p) => sum + (p.paymentKind === 'special' || p.sessionCount === 0 ? 0 : p.effectiveSessions ?? 0), 0);
   return paid - (student?.usedSessions ?? 0);
 }
 
@@ -210,7 +279,8 @@ export function calcPaymentAmount(sessionCount, unitPrice, discountRate) {
  * @param {{ classTypeId, sessionCount, actualAmount, studentId }} form
  * @param {{ isOnlineGroup:boolean, isEdit:boolean }} ctx
  */
-export function validatePaymentForm(form, { isOnlineGroup, isEdit }) {
+export function validatePaymentForm(form, { isOnlineGroup, isEdit, allowNewSpecial = false }) {
+  if (form.paymentKind === 'special') return validateSpecialPayment(form, { allowNewSpecial });
   if (!form.classTypeId) return '수업 종류를 선택하세요.';
   if (!isOnlineGroup) {
     if (!form.sessionCount || isNaN(parseFloat(form.sessionCount))) return '결제 시간을 입력하세요.';

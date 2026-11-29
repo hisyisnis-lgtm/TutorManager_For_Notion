@@ -1,18 +1,19 @@
 import {
-  useRef, useState } from 'react';
+  useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowSquareOutIcon, CaretRightIcon } from '@phosphor-icons/react';
+import { ArrowSquareOutIcon, CaretRightIcon, PlusIcon } from '@phosphor-icons/react';
+import { toast } from 'sonner';
 import { Button } from '../components/shadcn/button';
 import { Input } from '../components/shadcn/input';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import ConfirmDialog from '../components/ui/ConfirmDialog.jsx';
-import { clearAuth } from '../api/authUtils.js';
+import { getInstructorPhoto, saveInstructorPhoto, deleteInstructorPhoto } from '../utils/instructorProfile.js';
+import { logoutTeacher } from '../api/authUtils.js';
 import { getNtfyTopic, saveNtfyTopic } from '../api/ntfy.js';
 import { TEXT_SECONDARY,
   TEXT_TERTIARY,
   STATUS_ERROR_BORDER,
-  STATUS_ERROR_TEXT,
-  STATUS_SUCCESS_DARK } from '../constants/theme.js';
+  STATUS_ERROR_TEXT } from '../constants/theme.js';
 
 const STORAGE_KEY = 'instructor_name';
 const CONSENT_URL = 'https://tiantianchinese.com/consent/';
@@ -20,7 +21,7 @@ const CONSENT_URL = 'https://tiantianchinese.com/consent/';
 const SHARE_LINKS = [
   { key: 'intro', label: '홈페이지', path: 'https://tiantianchinese.com/' },
   { key: 'lessons', label: '수업 안내', path: 'https://tiantianchinese.com/lessons/' },
-  { key: 'pricing', label: '수강료 안내 · 개별 공유용', path: 'https://tiantianchinese.com/pricing/' },
+  { key: 'pricing', label: '수강료', path: 'https://tiantianchinese.com/pricing/' },
   { key: 'consent', label: '수업 동의서', path: CONSENT_URL },
 ];
 
@@ -31,6 +32,11 @@ export function getInstructorName() {
 }
 
 export default function SettingsPage() {
+  const [logoutSaving, setLogoutSaving] = useState(false);
+  const [photo, setPhoto] = useState(getInstructorPhoto);
+  const [photoSaving, setPhotoSaving] = useState(false);
+  const photoInputRef = useRef(null);
+  const photoRequestRef = useRef(0);
   const [name, setName] = useState(() => localStorage.getItem(STORAGE_KEY) || '');
   const [topic, setTopic] = useState(getNtfyTopic);
   const [topicError, setTopicError] = useState('');
@@ -38,14 +44,32 @@ export default function SettingsPage() {
   const [saved, setSaved] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
+  const [copyErrorKey, setCopyErrorKey] = useState('');
+  const copyRequestRef = useRef(0);
+  const copyTimerRef = useRef(null);
   const [updating, setUpdating] = useState(false);
 
-  function copyLink(key, path) {
-    const url = new URL(path, window.location.origin).href;
-    navigator.clipboard.writeText(url).then(() => {
+  useEffect(() => () => {
+    photoRequestRef.current += 1;
+    copyRequestRef.current += 1;
+    clearTimeout(copyTimerRef.current);
+  }, []);
+
+  async function copyLink(key, path) {
+    const request = ++copyRequestRef.current;
+    clearTimeout(copyTimerRef.current);
+    setCopiedKey('');
+    setCopyErrorKey('');
+    try {
+      const url = new URL(path, window.location.origin).href;
+      await navigator.clipboard.writeText(url);
+      if (request !== copyRequestRef.current) return;
       setCopiedKey(key);
-      setTimeout(() => setCopiedKey(''), 2000);
-    });
+      copyTimerRef.current = setTimeout(() => setCopiedKey(''), 2000);
+    } catch {
+      if (request !== copyRequestRef.current) return;
+      setCopyErrorKey(key);
+    }
   }
 
   const handleUpdate = async () => {
@@ -85,10 +109,42 @@ export default function SettingsPage() {
     setTimeout(() => setSaved(false), 2000);
   };
 
+  const choosePhoto = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || photoSaving) return;
+    const request = ++photoRequestRef.current;
+    setPhotoSaving(true);
+    try {
+      const value = await saveInstructorPhoto(file);
+      if (request !== photoRequestRef.current) return;
+      setPhoto(value);
+      toast.success('프로필 사진을 저장했어요');
+    } catch (error) {
+      if (request === photoRequestRef.current && error.name !== 'AbortError') toast.error(error.message || '사진을 저장하지 못했어요');
+    } finally {
+      if (request === photoRequestRef.current) setPhotoSaving(false);
+    }
+  };
+
   return (
     <>
       <PageHeader title="설정" back />
-      <div className="px-4 pt-6 space-y-6">
+      <div className="px-5 pt-5 space-y-6">
+        <div className="flex flex-col items-center gap-3 pb-1">
+          <input ref={photoInputRef} type="file" accept="image/jpeg,image/png,image/webp" onChange={choosePhoto} className="sr-only" aria-label="강사 프로필 사진 선택" disabled={photoSaving} />
+          <button type="button" onClick={() => photoInputRef.current?.click()} disabled={photoSaving} aria-label={photo ? '프로필 사진 변경' : '프로필 사진 등록'} className="relative flex h-12 w-12 items-center justify-center rounded-full bg-gray-200">
+            {photo ? <img src={photo} alt="강사 프로필" className="h-full w-full rounded-full object-cover" /> : <span className="absolute inset-0 overflow-hidden rounded-full"><img src="/icons/app/instructor-avatar-head.svg" width={17} height={17} alt="" aria-hidden="true" className="absolute" style={{ left: 15.5, top: 10 }} /><img src="/icons/app/instructor-avatar-shoulder.svg" width={36} height={27} alt="" aria-hidden="true" className="absolute" style={{ left: 6, top: 29 }} /></span>}
+            <span className="absolute bottom-0 right-0 flex h-5 w-5 items-center justify-center rounded-full border border-gray-300 bg-white"><PlusIcon size={12} weight="bold" /></span>
+          </button>
+          <div className="flex gap-1">
+            <Button variant="ghost" onClick={() => photoInputRef.current?.click()} loading={photoSaving}>{photo ? '사진 변경' : '사진 등록'}</Button>
+            {photo && <Button variant="ghost" disabled={photoSaving} onClick={() => {
+              try { deleteInstructorPhoto(); setPhoto(''); toast.success('프로필 사진을 삭제했어요'); }
+              catch { toast.error('사진을 삭제하지 못했어요. 다시 시도해 주세요.'); }
+            }}>사진 삭제</Button>}
+          </div>
+        </div>
         <div>
           <label htmlFor="instructor-name" style={{ fontSize: 14, fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 6 }}>강사 이름</label>
           <Input
@@ -161,18 +217,32 @@ export default function SettingsPage() {
           <a href={CONSENT_URL} className="inline-flex items-center min-h-[44px] text-sm underline mb-2">수업 동의서 원문 확인</a>
           <div className="space-y-2">
             {SHARE_LINKS.map(({ key, label, path }) => (
-              <div key={key} className="flex items-center gap-2 bg-white shadow-border rounded-2xl px-3 py-2.5">
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs text-gray-500 mb-0.5">{label}</p>
-                  <p className="text-xs text-gray-600 font-mono truncate">{new URL(path, window.location.origin).href}</p>
+              <div key={key} className="bg-white shadow-border rounded-2xl px-3 py-2.5">
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs text-gray-500 mb-0.5">{label}</p>
+                    <p className="text-xs text-gray-600 font-mono truncate">{new URL(path, window.location.origin).href}</p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    onClick={() => copyLink(key, path)}
+                    className="press shrink-0 text-xs px-3"
+                  >
+                    {copiedKey === key ? '복사됨' : '복사'}
+                  </Button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => copyLink(key, path)}
-                  className="press shrink-0 text-xs text-brand-600 border border-brand-100 rounded-lg px-3 min-h-[44px] flex items-center active:bg-brand-50 transition-[background-color] duration-150 ease-out"
-                >
-                  {copiedKey === key ? '복사됨' : '복사'}
-                </button>
+                {copyErrorKey === key && (
+                  <div className="mt-2 space-y-2">
+                    <p id={`share-copy-error-${key}`} role="alert" className="text-xs" style={{ color: STATUS_ERROR_TEXT }}>링크를 복사하지 못했어요. 아래 주소를 선택해 직접 복사해 주세요.</p>
+                    <Input
+                      aria-label={`${label} 링크 직접 복사`}
+                      aria-describedby={`share-copy-error-${key}`}
+                      readOnly
+                      value={new URL(path, window.location.origin).href}
+                      onFocus={(event) => event.target.select()}
+                    />
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -194,8 +264,6 @@ export default function SettingsPage() {
         <Button
           block
           onClick={handleSave}
-          // 저장 완료 상태만 성공색으로 — radius/height/weight는 우리 Button 기본값이라 뺐다
-          style={saved ? { backgroundColor: STATUS_SUCCESS_DARK, borderColor: STATUS_SUCCESS_DARK } : undefined}
         >
           {saved ? '저장됨' : '저장'}
         </Button>
@@ -226,10 +294,14 @@ export default function SettingsPage() {
           title="로그아웃"
           message="로그아웃하면 다시 비밀번호를 입력해야 합니다."
           confirmLabel="로그아웃"
-          // 서버 데이터는 보존하고 이 기기에 임시 저장한 개인정보만 정리한다.
+          // Revoke only this teacher session; lesson and payment records stay intact.
           danger={false}
-          onConfirm={() => {
-            clearAuth();
+          loading={logoutSaving}
+          onConfirm={async () => {
+            setLogoutSaving(true);
+            try { await logoutTeacher(); }
+            catch (error) { toast.error(error.message || '로그아웃하지 못했어요. 잠시 후 다시 시도해주세요.'); }
+            finally { setLogoutSaving(false); }
           }}
           onCancel={() => setConfirmLogout(false)}
         />

@@ -1,8 +1,10 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import worker from '../src/index.js';
 import { signTypedToken } from '../lib/auth.js';
 import { siteD1 } from './helpers/siteD1.js';
+import { fixturePhoneEnvironment, verifiedSignupPhone } from './helpers/siteSignupPhone.js';
 
 const origin = 'https://tiantianchinese.com';
 const env = { SITE_ORIGIN: origin, SITE_SHOP_SALES_MODE: 'direct', SITE_SESSION_SECRET: 'namespace-fixture-secret-32-characters' };
@@ -56,7 +58,8 @@ describe('administrator namespace through the actual Worker entry point', () => 
     expect(response.status).toBe(200); const challenge = await response.json(), code = mail.at(-1).text.match(/\b\d{6}\b/)[0];
     response = await send('/auth/email/verify', { method: 'POST', session: anonymous, body: { challengeId: challenge.challengeId, code } });
     expect(response.status).toBe(200); const verified = await response.json();
-    response = await send('/auth/signup', { method: 'POST', session: anonymous, body: { registrationToken: verified.registrationToken,
+    const phoneProof = await verifiedSignupPhone({ env: adminEnv, session: anonymous });
+    response = await send('/auth/signup', { method: 'POST', session: anonymous, body: { registrationToken: verified.registrationToken, ...phoneProof,
       password: memberPassword, passwordConfirm: memberPassword, name: '합성 회원', nickname: '', termsAccepted: true, privacyAccepted: true } });
     expect(response.status).toBe(201); return { cookie: firstCookie(response), ...(await response.json()) };
   }
@@ -65,14 +68,14 @@ describe('administrator namespace through the actual Worker entry point', () => 
     return { stream: new ReadableStream({ pull: read }, { highWaterMark: 0 }), read };
   }
   beforeEach(() => {
-    local = siteD1();
+    local = siteD1({ signupPhoneAuth: true });
     for (const migration of ['0012_site_shop.sql','0013_site_shop_payssam.sql','0014_site_admin_sessions.sql','0015_site_content.sql','0016_site_shop_smartstore.sql','0017_site_shop_thumbnails.sql','0018_site_existing_content.sql','0019_site_shop_preview_images.sql','0020_site_shop_coupons.sql','0021_site_shop_shipping_note.sql','0022_site_shop_regional_shipping.sql','0023_site_shop_free_shipping.sql','0024_site_shop_bundle_orders.sql','0029_site_shop_recovery.sql']) {
       local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
     }
     mail = []; r2 = { put: vi.fn(), get: vi.fn(), head: vi.fn(), delete: vi.fn() };
-    adminEnv = { ...env, GAME_DB: local.db, SITE_ADMIN_ENABLED: 'true', AUTH_PASSWORD: password,
+    adminEnv = fixturePhoneEnvironment({ ...env, GAME_DB: local.db, SITE_ADMIN_ENABLED: 'true', AUTH_PASSWORD: password,
       JWT_SECRET: 'synthetic-namespace-teacher-secret', SITE_PASSWORD_SECRET: 'synthetic-member-password-pepper-32-characters',
-      SITE_EMAIL_FROM: 'sender@fixture.invalid', SITE_EMAIL: { send: async message => { mail.push(message); return { messageId: 'synthetic' }; } }, SITE_SHOP_FILES: r2 };
+      SITE_EMAIL_FROM: 'sender@fixture.invalid', SITE_EMAIL: { send: async message => { mail.push(message); return { messageId: 'synthetic' }; } }, SITE_SHOP_FILES: r2 });
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unmocked external API denied'); }));
   });
@@ -162,7 +165,7 @@ describe('administrator namespace through the actual Worker entry point', () => 
   });
   it('retains direct teacher-PWA Bearer access with admin switch off and never gives that origin cookie CORS', async () => {
     adminEnv.SITE_ADMIN_ENABLED = 'false';
-    const token = await signTypedToken(adminEnv.JWT_SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+    const token = await teacherSession(adminEnv, 600);
     const response = await send('/admin/content', { headers: { Origin: 'http://localhost:5173', Authorization: `Bearer ${token}` } });
     expect(response.status).toBe(200); expect(response.headers.get('Access-Control-Allow-Origin')).toBe('http://localhost:5173');
     expect(response.headers.get('Access-Control-Allow-Credentials')).toBeNull();

@@ -162,6 +162,7 @@ function writeCache(storageKey, value, auth) {
 /**
  * @param {string|null} key   캐시 키(파라미터 포함해 유일하게). null이면 비활성(요청 안 함).
  * @param {() => Promise<any>} fetcher  최신값을 가져오는 함수.
+ * @param {{ revalidateIfStaleMs?: number }} options 자동 갱신의 최소 캐시 나이. 기본 0은 항상 갱신.
  * @returns {{ data, loading, refreshing, error, refresh: () => Promise<void> }}
  *   - data: 캐시값 → 최신값 (없으면 undefined)
  *   - loading: 캐시가 전혀 없어 처음 받아오는 중일 때만 true (재방문은 false)
@@ -171,10 +172,11 @@ function writeCache(storageKey, value, auth) {
  *   - lastSuccessAt: 마지막 서버 조회 성공 시각(캐시의 저장 시각 포함).
  *   - refresh: 쓰기 후 즉시 최신화하거나 당겨서 새로고침할 때 호출.
  */
-export function useCachedResource(key, fetcher) {
+export function useCachedResource(key, fetcher, { revalidateIfStaleMs = 0 } = {}) {
   const revision = useSyncExternalStore(subscribeAuthChanges, getAuthRevision, () => 0);
   const enabled = key != null;
   const storageKey = enabled ? PREFIX + key : null;
+  const staleAfter = Number.isFinite(revalidateIfStaleMs) && revalidateIfStaleMs > 0 ? revalidateIfStaleMs : 0;
 
   const [data, setData] = useState(() => (storageKey ? readCache(storageKey) : undefined));
   const [loading, setLoading] = useState(() => (storageKey ? readCache(storageKey) === undefined : false));
@@ -235,12 +237,15 @@ export function useCachedResource(key, fetcher) {
       setLoading(false);
       return;
     }
-    const cached = readCache(storageKey);
+    const cachedEntry = readCacheEntry(storageKey);
+    const cached = cachedEntry?.value;
     setData(cached);
     setLoading(cached === undefined);
-    revalidate();
+    // Reuse a recently successful snapshot without rewriting its original savedAt.
+    // Manual refresh() bypasses this check; removed/expired/auth-invalid cache cannot skip it.
+    if (cached === undefined || !staleAfter || Date.now() - cachedEntry.savedAt >= staleAfter) revalidate();
     return () => { requestId.current += 1; notifyRevalidate(); };
-  }, [storageKey, revision, revalidate]);
+  }, [key, storageKey, revision, revalidate, staleAfter]);
 
   const current = dataOwner.current === `${storageKey}:${revision}`
     && !!captureAuthScope(key ? cacheScope(key) : 'teacher').credential;

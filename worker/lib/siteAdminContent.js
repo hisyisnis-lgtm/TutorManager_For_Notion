@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { siteJson } from './siteAuth.js';
+import { checkSiteOrigin, siteJson } from './siteAuth.js';
 import { rateLimitCheck } from './securityStore.js';
 import { rasterImageInfo } from './siteImageValidation.js';
 
@@ -23,16 +23,17 @@ const contentShape = { slug, title: text(120, 1).refine(value => !/[\x00-\x1f\x7
 const createSchema = z.object(contentShape).strict();
 const updateSchema = z.object({ ...contentShape, version }).strict();
 const archiveSchema = z.object({ version }).strict();
+const metricSchema = z.object({ event: z.enum(['view', 'outbound_click']) }).strict();
 const reorderSchema = z.object({ placement: z.enum(['learn', 'home']),
   items: z.array(z.object({ slug, version }).strict()).min(1).max(1000)
     .refine(items => new Set(items.map(item => item.slug)).size === items.length) }).strict();
 const fail = (code, message, identifier) => siteJson({ error: message, ...(identifier ? { code: identifier } : {}) }, { status: code });
 
-async function readBody(request, schema) {
+async function readBody(request, schema, maxBytes = 128 * 1024) {
   const reader = request.body?.getReader(); if (!reader) return { response: fail(400, '입력값을 확인해주세요.') };
   const parts = []; let length = 0;
   try { for (;;) { const piece = await reader.read(); if (piece.done) break;
-    length += piece.value.byteLength; if (length > 128 * 1024) { await reader.cancel(); return { response: fail(413, '글이 너무 깁니다.') }; } parts.push(piece.value); }
+    length += piece.value.byteLength; if (length > maxBytes) { await reader.cancel(); return { response: fail(413, '글이 너무 깁니다.') }; } parts.push(piece.value); }
   } finally { reader.releaseLock(); }
   const bytes = new Uint8Array(length); let offset = 0; for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
   let data; try { data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { data = null; }
@@ -89,7 +90,9 @@ function contentDto(row, { admin = false, detail = false } = {}) {
     showOnHome: row.show_on_home === 1, homeSortOrder: row.home_sort_order,
     sortOrder: row.sort_order, version: row.version, publishedAt: row.published_at, updatedAt: row.updated_at };
   return { ...value, ...(detail || admin ? { body: row.body, bodyFormat: 'plain' } : {}),
-    ...(admin ? { status: row.status, createdAt: row.created_at, archivedAt: row.archived_at } : {}) };
+    ...(admin ? { status: row.status, createdAt: row.created_at, archivedAt: row.archived_at,
+      viewCount: Number.isSafeInteger(row.view_count) && row.view_count >= 0 ? row.view_count : null,
+      outboundClickCount: Number.isSafeInteger(row.outbound_click_count) && row.outbound_click_count >= 0 ? row.outbound_click_count : null } : {}) };
 }
 async function listContent(env, url, admin) {
   let params; try { params = siteListParams(url, admin ? 'admin-content' : 'public-content', { category: ['notice','learn','books'], ...(admin ? { status: ['draft','published','archived'] } : { placement: ['home','learn'] }) }); }
@@ -272,13 +275,41 @@ async function listAudit(env, url) {
   return siteJson({ events: page.map(row => ({ id: row.id, actor: row.actor, action: row.action, target: row.target, outcome: row.outcome, createdAt: row.created_at })),
     nextCursor: rows.length > params.limit ? siteNextCursor(params, page.at(-1)) : null });
 }
+async function recordContentMetric(request, env, pathSlug) {
+  const denied = checkSiteOrigin(request, env); if (denied) return denied;
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') || '')) return fail(415, 'JSON 요청이 필요합니다.');
+  const empty = () => new Response(null, { status: 204, headers: { 'Cache-Control': 'private, no-store' } });
+  // Opt-outs do not create a rate-limit record or any content statistics.
+  if (request.headers.get('DNT') === '1' || request.headers.get('Sec-GPC') === '1') return empty();
+  const parsed = await readBody(request, metricSchema, 1024); if (parsed.response) return parsed.response;
+  if (!await rateLimitCheck(env, `site-content-metrics:${request.headers.get('CF-Connecting-IP') || '0.0.0.0'}`, 60, 60)) return fail(429, '요청이 너무 많습니다.');
+  const outbound = parsed.value.event === 'outbound_click';
+  let external;
+  if (outbound) {
+    const row = await env.GAME_DB.prepare("SELECT external_url FROM site_content WHERE slug=?1 AND status='published'").bind(pathSlug).first();
+    if (!row?.external_url || !externalUrl.safeParse(row.external_url).success) return fail(404, '공개된 외부 글을 찾을 수 없습니다.');
+    external = row.external_url;
+  }
+  // The column is selected from a fixed whitelist. Counts never mutate the editing version or timestamps.
+  const column = outbound ? 'outbound_click_count' : 'view_count';
+  const statement = env.GAME_DB.prepare(`UPDATE site_content SET ${column}=${column}+1
+    WHERE slug=?1 AND status='published' AND ${column}<9007199254740991${outbound ? ' AND external_url=?2' : ''} RETURNING slug`);
+  const row = await (outbound ? statement.bind(pathSlug, external) : statement.bind(pathSlug)).first();
+  return row ? empty() : fail(404, '공개된 글을 찾을 수 없습니다.');
+}
+
 export async function handleSiteAdminContentRoutes(request, env, ctx, { authorizeTeacher } = {}) {
   const url = new URL(request.url), method = request.method;
-  const admin = url.pathname.match(/^\/api\/site\/admin\/content(?:\/([^/]+)(?:\/(thumbnail))?)?$/), publicPath = url.pathname.match(/^\/api\/site\/content(?:\/([^/]+)(?:\/(thumbnail))?)?$/);
+  const admin = url.pathname.match(/^\/api\/site\/admin\/content(?:\/([^/]+)(?:\/(thumbnail))?)?$/), publicPath = url.pathname.match(/^\/api\/site\/content(?:\/([^/]+)(?:\/(thumbnail|metrics))?)?$/);
   const audit = url.pathname === '/api/site/admin/audit';
   if (!admin && !publicPath && !audit) return null;
   if (!env.GAME_DB) return fail(503, '콘텐츠 서비스를 준비 중입니다.');
   try {
+    if (publicPath?.[2] === 'metrics') {
+      if (method !== 'POST') return fail(405, '지원하지 않는 요청 방식입니다.');
+      if (!slug.safeParse(publicPath[1]).success) return fail(400, '글 식별자를 확인해주세요.');
+      return await recordContentMetric(request, env, publicPath[1]);
+    }
     if (!await rateLimitCheck(env, `site-content:${request.headers.get('CF-Connecting-IP') || '0.0.0.0'}`, 120, 60)) return fail(429, '요청이 너무 많습니다.');
     if (admin || audit) {
       if (!authorizeTeacher) return fail(403, '관리자 권한이 필요합니다.');

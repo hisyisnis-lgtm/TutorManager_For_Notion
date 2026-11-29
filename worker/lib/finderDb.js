@@ -1,6 +1,7 @@
 // 성조우체국 전용 저장소. 다락방 계정과 별도 행·세션을 사용하고 매 저장을 CAS로 보호한다.
 import { z } from 'zod';
 import { verifyTypedToken } from './auth.js';
+import { validIncomingFinderProgress } from './gameProgressValidation.js';
 
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const stamp = z.string().datetime({ offset: true });
@@ -47,6 +48,13 @@ export function parseFinderProfile(profile) {
   return parsed.data;
 }
 
+// Apply current numeric/date rules only to incoming snapshots. Existing records
+// remain readable for recovery and are never reset by a stricter write policy.
+export function parseIncomingFinderProfile(profile) {
+  const parsed = parseFinderProfile(profile);
+  return parsed && validIncomingFinderProgress(parsed) ? parsed : null;
+}
+
 function parseRow(row) {
   if (!row) return null;
   let profile = null;
@@ -73,10 +81,12 @@ export async function getFinderUserById(db, id) {
 }
 
 export async function updateFinderProfile(db, id, profile, revision) {
+  const incoming = parseIncomingFinderProfile(profile);
+  if (!incoming) throw Object.assign(new Error('우체국 기록의 수치나 날짜를 확인해주세요. 기존 기록은 유지됩니다.'), { status: 400 });
   const row = await db.prepare(`
     UPDATE finder_users SET profile = ?, revision = revision + 1, last_seen_at = ?
     WHERE id = ? AND revision = ? RETURNING *
-  `).bind(JSON.stringify(profile), new Date().toISOString(), id, revision).first();
+  `).bind(JSON.stringify(incoming), new Date().toISOString(), id, revision).first();
   if (row) return { user: parseRow(row) };
   const user = await getFinderUserById(db, id);
   return user ? { conflict: true, user } : null;
@@ -95,7 +105,7 @@ export async function handleFinderMe(request, env, headers) {
     }
     const body = await request.json().catch(() => null);
     if (!Number.isSafeInteger(body?.revision) || body.revision < 0) return reply({ error: '기록 버전이 올바르지 않습니다.' }, 400);
-    const profile = parseFinderProfile(body.profile);
+    const profile = parseIncomingFinderProfile(body.profile);
     if (!profile) return reply({ error: '우체국 기록 형식이 올바르지 않습니다. 기존 기록은 유지됩니다.' }, 400);
     if (new TextEncoder().encode(JSON.stringify(profile)).byteLength > 100000) return reply({ error: '우체국 기록이 너무 큽니다. 기존 기록은 유지됩니다.' }, 413);
     const result = await updateFinderProfile(env.GAME_DB, claim.sub, profile, body.revision);

@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStudentTransitionPackage, createStudentTransitionPlan, redactedStudentTransitionReport, transitionDigest, validateStudentTransitionSnapshot } from '../../02_devtools/student-app-transition-plan.mjs';
@@ -23,11 +24,20 @@ const review = plan => ({ schema: 1, planDigest: plan.planDigest, reviewedBy: 't
   legacyDeploymentPreserved: true, legacyDeploymentReference: 'old-student-build-fixture',
   decisions: plan.rows.filter(row => row.action === 'review_provision_request').map(row => ({ studentId: row.studentId, decision: 'retain-existing-access', evidenceId: 'explicit-permission-fixture' })) });
 const prepare = data => { const plan = createStudentTransitionPlan(data, options); return createStudentTransitionPackage(data, options, review(plan), packageAt); };
+const cutoverSnapshot = (linked = 9) => {
+  const ids = Array.from({ length: 9 }, (_, index) => (index + 1).toString(16).padStart(32, '0'));
+  const memberIds = ids.map((_, index) => (index + 101).toString(16).padStart(32, '0'));
+  return snapshot({ students: ids.map(student), legacy: ids.map(legacy),
+    access: ids.map(student_id => ({ student_id, allowed: 1, revision: 2 })),
+    sync: ids.map(student_id => ({ student_id, state: 'synced', result_revision: 2, verified_allowed: 1 })),
+    members: memberIds.slice(0, linked).map(memberId => ({ memberId, status: 'active', profileComplete: true, phoneVerified: true })),
+    links: ids.slice(0, linked).map((student_id, index) => ({ member_id: memberIds[index], student_id, verified_at: capturedAt, verified_by: 'teacher' })) });
+};
 let local, env, page, patches, teacher;
 beforeEach(async () => {
   local = siteD1(); local.sqlite.exec(readFileSync(new URL('../migrations/0011_student_app_access.sql', import.meta.url), 'utf8'));
   env = { GAME_DB: local.db, NOTION_TOKEN: 'synthetic-transition-notion-only', JWT_SECRET: 'synthetic-transition-jwt-secret' };
-  teacher = await signTypedToken(env.JWT_SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+  teacher = await teacherSession(env, 600);
   page = { object: 'page', id: ID, parent: { database_id: SITE_LEDGER_DATABASES.student }, properties: { VIP: { type: 'checkbox', checkbox: true } } };
   patches = [];
   vi.stubGlobal('fetch', vi.fn(async (raw, init = {}) => {
@@ -96,6 +106,83 @@ describe('offline current-student transition review', () => {
     expect(() => createStudentTransitionPackage(input, options, { ...confirmed, reviewedAt: capturedAt }, packageAt)).toThrow(/timestamp/);
     const changed = snapshot({ students: [{ ...student(), vip: false }] });
     expect(() => createStudentTransitionPackage(changed, options, confirmed, packageAt)).toThrow(/digest/);
+  });
+  it('requires a usable authentication path for six unlinked students without requiring their signup', () => {
+    const plan = createStudentTransitionPlan(cutoverSnapshot(3), options);
+    expect(plan.rollout.singleAppPreflight).toMatchObject({ ready: false, currentStudents: 9, verifiedMembers: 3,
+      authenticationReadyStudents: 3, guestReadyStudents: 0,
+      provisionReadyStudents: 9, legacyReviewedStudents: 9, blockers: ['current_student_authentication_required'] });
+    expect(plan.rollout).toMatchObject({ legacyAppMustRemain: true, canReplaceExistingStudentApp: false });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('accepts verified signup-free access for unlinked students without creating or linking members', () => {
+    const input = cutoverSnapshot(3);
+    input.guestAccess = { available: true, complete: true, verifiedAt: capturedAt, evidenceId: 'guest-session-postflight-fixture',
+      students: input.students.slice(3).map(({ studentId }) => ({ studentId, phoneMatch: 'unique' })) };
+    const plan = createStudentTransitionPlan(input, options);
+    expect(plan.rollout.singleAppPreflight).toMatchObject({ ready: true, currentStudents: 9, verifiedMembers: 3,
+      guestReadyStudents: 6, authenticationReadyStudents: 9, blockers: [] });
+    expect(plan.rollout).toMatchObject({ legacyAppMustRemain: false, canReplaceExistingStudentApp: false, applied: false });
+    expect(input.members).toHaveLength(3); expect(input.links).toHaveLength(3);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(local.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(0);
+  });
+  it('does not infer guest readiness from local implementation, partial inventory or ambiguous phones', () => {
+    const input = cutoverSnapshot(3);
+    const evidence = { available: true, complete: true, verifiedAt: capturedAt, evidenceId: 'guest-session-postflight-fixture',
+      students: input.students.slice(3).map(({ studentId }) => ({ studentId, phoneMatch: 'unique' })) };
+    for (const patch of [{ available: false }, { complete: false }, { students: evidence.students.slice(1) },
+      { students: evidence.students.map(row => ({ ...row, phoneMatch: 'ambiguous' })) }]) {
+      input.guestAccess = { ...evidence, ...patch };
+      expect(createStudentTransitionPlan(input, options).rollout.singleAppPreflight)
+        .toMatchObject({ ready: false, blockers: ['current_student_authentication_required'] });
+    }
+    input.guestAccess = { ...evidence, verifiedAt: null };
+    expect(() => createStudentTransitionPlan(input, options)).toThrow(/timestamp/);
+    input.guestAccess = { ...evidence, students: [{ ...evidence.students[0], phone: 'private phone' }] };
+    expect(() => createStudentTransitionPlan(input, options)).toThrow(/contacts/);
+  });
+  it('reports a complete single-address preflight without authorizing deployment or printing identities', () => {
+    const plan = createStudentTransitionPlan(cutoverSnapshot(), options);
+    expect(plan.rollout.singleAppPreflight).toEqual({ target: 'https://tiantianchinese.com/personal/', ready: true, blockers: [],
+      currentStudents: 9, verifiedMembers: 9, guestReadyStudents: 0, authenticationReadyStudents: 9, provisionReadyStudents: 9, legacyReviewedStudents: 9 });
+    expect(plan.rollout).toMatchObject({ applied: false, canReplaceExistingStudentApp: false, requiresPostflightEvidence: true });
+    const report = redactedStudentTransitionReport(plan);
+    expect(report.rollout.singleAppPreflight).toEqual(plan.rollout.singleAppPreflight);
+    expect(JSON.stringify(report)).not.toContain(cutoverSnapshot().students[0].studentId);
+  });
+  it('requires provision and legacy review even when member coverage is complete', () => {
+    for (const [section, blocker] of [['sync', 'current_permission_sync_required'], ['legacy', 'current_legacy_permission_review_required']]) {
+      const input = cutoverSnapshot(); input[section].pop();
+      const plan = createStudentTransitionPlan(input, options);
+      expect(plan.rollout.memberCoverageComplete).toBe(true);
+      expect(plan.rollout.singleAppPreflight).toMatchObject({ ready: false, blockers: [blocker] });
+    }
+    for (const patch of [{ result_revision: 1 }, { verified_allowed: null }, { verified_allowed: 0 }]) {
+      const input = cutoverSnapshot(); Object.assign(input.sync[0], patch);
+      expect(createStudentTransitionPlan(input, options).rollout.singleAppPreflight)
+        .toMatchObject({ ready: false, blockers: ['current_permission_sync_required'] });
+    }
+  });
+  it('does not treat an active profile or unknown phone verification as verified ownership', () => {
+    for (const patch of [{ phoneVerified: false }, { profileComplete: false }, { status: 'pending' }]) {
+      const input = cutoverSnapshot(); Object.assign(input.members[0], patch);
+      expect(createStudentTransitionPlan(input, options).rollout.singleAppPreflight).toMatchObject({ ready: false, verifiedMembers: 8 });
+    }
+    for (const phoneVerified of [undefined, null, 'true', 1]) {
+      const input = cutoverSnapshot(); input.members[0].phoneVerified = phoneVerified;
+      expect(() => createStudentTransitionPlan(input, options)).toThrow(/Invalid member facts/);
+    }
+  });
+  it('keeps incomplete, stale or empty inventories from passing the single-address preflight', () => {
+    const incomplete = cutoverSnapshot(); incomplete.complete.legacy = false;
+    expect(createStudentTransitionPlan(incomplete, options).rollout.singleAppPreflight)
+      .toMatchObject({ ready: false, blockers: ['incomplete_legacy_snapshot'] });
+    expect(createStudentTransitionPlan(cutoverSnapshot(), { ...options, at: '2026-10-15T11:00:00.000Z' }).rollout.singleAppPreflight)
+      .toMatchObject({ ready: false, blockers: ['fresh_snapshot_required'] });
+    const empty = snapshot({ students: [], legacy: [] });
+    expect(createStudentTransitionPlan(empty, options).rollout.singleAppPreflight)
+      .toMatchObject({ ready: false, blockers: ['current_student_inventory_required'] });
   });
   it('rejects personal-data fields and malformed permission proof, accepts UUID casing without auto matching', () => {
     expect(() => validateStudentTransitionSnapshot(snapshot({ students: [{ ...student(), name: 'private name' }] }))).toThrow(/contacts/);

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const session = vi.hoisted(() => ({ bearer: 'fixture-teacher', revision: 1, onChange: null }));
-vi.mock('./studentRequest.js', () => ({ invalidateStudentReads: vi.fn() }));
 vi.mock('../config.js', () => ({ WORKER_URL: 'https://fixture.invalid' }));
 vi.mock('./authUtils.js', () => ({ getToken: () => session.bearer, handleTeacherAuthExpiry: vi.fn() }));
 vi.mock('./authState.js', () => ({
@@ -188,13 +187,179 @@ describe('Notion 진행 중 읽기 공유', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    { retryable: false },
+    { additional_data: { rate_limit_reason: 'public_api_request_blocked' } },
+  ])('재시도 불가429는 짧은 Retry-After여도 공유 읽기를 한 번만 보낸다: %j', async metadata => {
+    const blocked = response({ message: 'private upstream details', ...metadata }, 429, { 'Retry-After': '1' });
+    const readBody = vi.spyOn(blocked.body, 'getReader');
+    fetchMock.mockResolvedValueOnce(blocked);
+    const first = api.getPage('blocked').catch(error => error);
+    const duplicate = api.getPage('blocked').catch(error => error);
+    await flush();
+    expect(await first).toMatchObject({ status: 429, retryable: false,
+      message: 'Notion API 접근이 제한되었어요. 관리자에게 문의해 주세요.' });
+    expect(await duplicate).toBe(await first);
+    expect(readBody).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('8KB를 초과한429본문은 취소하고 불확실한 메타데이터로 자동 재시도하지 않는다', async () => {
+    const cancel = vi.fn();
+    const body = new globalThis.ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify({ message: 'x'.repeat(8192) }))); },
+      cancel,
+    });
+    fetchMock.mockResolvedValueOnce(new Response(body, { status: 429, headers: { 'Retry-After': '1' } }));
+    const limited = api.getPage('large-error').catch(error => error);
+    await flush();
+    expect(await limited).toMatchObject({ status: 429, message: '요청이 많아 잠시 후 다시 시도해 주세요.' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('30초 제한은 즉시 안내하고 다른 읽기·쓰기도 기한 전에 보내지 않는다', async () => {
+    fetchMock.mockResolvedValueOnce(response({ error: 'rate limited' }, 429, { 'Retry-After': '30' }))
+      .mockResolvedValueOnce(response({ id: '다른 읽기' })).mockResolvedValueOnce(response({ id: '수동 저장' }));
+    const limited = api.getPage('limited').catch(error => error);
+    await flush();
+    expect(await limited).toMatchObject({ status: 429, retryAfter: 30, message: '요청이 많아 잠시 후 다시 시도해 주세요.' });
+    const read = api.getPage('other');
+    const write = api.updatePage('student', { name: '새 이름' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(24999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await read).toEqual({ id: '다른 읽기' });
+    expect(await write).toEqual({ id: '수동 저장' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[2][1].method).toBe('PATCH');
+  });
+
+  it('긴 쓰기 429도 공유 대기를 설정하고 저장 자체는 자동 재시도하지 않는다', async () => {
+    fetchMock.mockResolvedValueOnce(response({ error: 'rate limited' }, 429, { 'Retry-After': '90' }))
+      .mockResolvedValueOnce(response({ id: '새 조회' }));
+    const saving = api.createPage('students', { name: 'fixture' }).catch(error => error);
+    await flush();
+    expect(await saving).toMatchObject({ status: 429, retryAfter: 90 });
+    const read = api.getPage('student');
+    await vi.advanceTimersByTimeAsync(89999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await read).toEqual({ id: '새 조회' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1].method).toBe('GET');
+  });
+
+  it('마지막 429의 Retry-After도 보존해 재조회가 새 분당 한도를 앞당기지 않는다', async () => {
+    fetchMock.mockResolvedValueOnce(response({}, 429, { 'Retry-After': '1' }))
+      .mockResolvedValueOnce(response({}, 429, { 'Retry-After': '1' }))
+      .mockResolvedValueOnce(response({}, 429, { 'Retry-After': '30' }))
+      .mockResolvedValueOnce(response({ id: '기한 후 조회' }));
+    const limited = api.getPage('limited').catch(error => error);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await limited).toMatchObject({ status: 429, retryAfter: 30 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const retry = api.getPage('limited');
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await retry).toEqual({ id: '기한 후 조회' });
+  });
+
+  it('기존의 긴 제한은 뒤늦은 짧은 429로 줄이지 않는다', async () => {
+    const late = deferred();
+    fetchMock.mockResolvedValueOnce(response({}, 429, { 'Retry-After': '30' }))
+      .mockReturnValueOnce(late.promise).mockResolvedValueOnce(response({ id: '기한 후 조회' }));
+    const first = api.getPage('first').catch(error => error);
+    const second = api.getPage('second').catch(error => error);
+    await flush();
+    expect((await first).retryAfter).toBe(30);
+    await vi.advanceTimersByTimeAsync(10000);
+    late.resolve(response({}, 429, { 'Retry-After': '1' }));
+    await flush();
+    expect(await second).toMatchObject({ status: 429, retryAfter: 20 });
+    const read = api.getPage('other');
+    await vi.advanceTimersByTimeAsync(19999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await read).toEqual({ id: '기한 후 조회' });
+  });
+
+  it('짧은 자동 재시도 대기 중 제한이 연장되면 즉시 안내하고 자동 전송하지 않는다', async () => {
+    const late = deferred();
+    fetchMock.mockResolvedValueOnce(response({}, 429, { 'Retry-After': '1' })).mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(response({ id: '수동 재조회' }));
+    const short = api.getPage('short').catch(error => error);
+    const long = api.getPage('long').catch(error => error);
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(100);
+    late.resolve(response({}, 429, { 'Retry-After': '30' }));
+    await flush();
+    expect(await short).toMatchObject({ status: 429, retryAfter: 30 });
+    expect(await long).toMatchObject({ status: 429, retryAfter: 30 });
+    const manual = api.getPage('short');
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await manual).toEqual({ id: '수동 재조회' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('인증 변경 뒤 도착한 이전429도 공유 예산에 반영하고 이전 응답은 폐기한다', async () => {
+    const oldResponse = deferred();
+    fetchMock.mockReturnValueOnce(oldResponse.promise).mockResolvedValueOnce(response({ id: '새 인증 조회' }));
+    const stale = api.getPage('student').catch(error => error);
+    await flush();
+    session.revision += 1; session.bearer = 'fixture-new-teacher'; session.onChange();
+    oldResponse.resolve(response({}, 429, { 'Retry-After': '30' }));
+    await flush();
+    expect((await stale).status).toBe(401);
+    const fresh = api.getPage('student');
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await fresh).toEqual({ id: '새 인증 조회' });
+    expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer fixture-new-teacher');
+  });
+
+  it('제한 중 인증이 바뀐 큐의 읽기·쓰기는 이전 계정으로 전송하지 않는다', async () => {
+    fetchMock.mockResolvedValueOnce(response({}, 429, { 'Retry-After': '30' }))
+      .mockResolvedValueOnce(response({ id: '새 인증 조회' }));
+    const limited = api.getPage('limited').catch(error => error);
+    await flush(); await limited;
+    const oldRead = api.getPage('student').catch(error => error);
+    const oldWrite = api.updatePage('student', { name: '이전 계정' }).catch(error => error);
+    session.revision += 1; session.bearer = 'fixture-new-teacher'; session.onChange();
+    const fresh = api.getPage('student');
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await oldRead).status).toBe(401);
+    expect((await oldWrite).status).toBe(401);
+    expect(await fresh).toEqual({ id: '새 인증 조회' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer fixture-new-teacher');
+  });
+
+  it('쓰기 충돌 상태를 보존해 호출 화면에서 최신 정보 재조회로 복구한다', async () => {
+    fetchMock.mockResolvedValueOnce(response({ error: '특강 정보가 변경됐어요.' }, 409));
+    await expect(api.updatePage('payment', {})).rejects.toMatchObject({ status: 409,
+      message: 'Notion API 오류: 특강 정보가 변경됐어요.' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['createPage', 'updatePage', 'deletePage'])('%s 쓰기는 동일 호출을 공유하거나 429를 자동 재시도하지 않는다', async (method) => {
     fetchMock.mockResolvedValueOnce(response({ error: 'rate limited' }, 429, { 'Retry-After': '1' }))
       .mockResolvedValueOnce(response({ id: '두 번째 쓰기' }));
     const args = method === 'createPage' ? ['students', { name: 'fixture' }] : ['student', { name: 'fixture' }];
     const results = await Promise.allSettled([api[method](...args), api[method](...args)]);
     expect(results[0].status).toBe('rejected');
-    expect(results[0].reason.message).toBe('Notion API 오류: rate limited');
+    expect(results[0].reason.message).toBe('요청이 많아 잠시 후 다시 시도해 주세요.');
     expect(results[1].value).toEqual({ id: '두 번째 쓰기' });
     await vi.advanceTimersByTimeAsync(2000);
     expect(fetchMock).toHaveBeenCalledTimes(2);

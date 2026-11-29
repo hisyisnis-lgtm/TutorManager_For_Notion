@@ -34,7 +34,7 @@ const edit = (selected,overrides={}) => send(`/admin/content/${selected.slug}`,{
   body:article({version:selected.version,...overrides})});
 beforeEach(()=>{
   local=siteD1();
-  for(const migration of ['0012_site_shop.sql','0013_site_shop_payssam.sql','0015_site_content.sql','0018_site_existing_content.sql']) {
+  for(const migration of ['0012_site_shop.sql','0013_site_shop_payssam.sql','0015_site_content.sql','0018_site_existing_content.sql','0036_site_content_metrics.sql']) {
     local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`,import.meta.url),'utf8'));
   }
   local.sqlite.exec('DELETE FROM site_content');

@@ -5,41 +5,39 @@ import { useParams,
   Link } from 'react-router-dom';
 import { Alert, AlertDescription } from '../components/shadcn/alert';
 import { Button } from '../components/shadcn/button';
-import { Card, CardContent } from '../components/shadcn/card';
 import { Input } from '../components/shadcn/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../components/shadcn/dialog';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import ErrorMessage from '../components/ui/ErrorMessage.jsx';
-import Badge from '../components/ui/Badge.jsx';
 import ConfirmDialog from '../components/ui/ConfirmDialog.jsx';
 import { getPage } from '../api/notionClient.js';
 import { invalidateCache } from '../hooks/useCachedResource.js';
 import { parsePayment,
-  paymentStatusColor,
   updatePayment,
   refundSessions,
   effectiveSessionsAfterRefund,
   formatSessions,
-  isWholeSession } from '../api/payments.js';
+  isWholeSession,
+  isSpecialPayment,
+  isTimePayment,
+  paymentDisplayAmount } from '../api/payments.js';
 import { useData } from '../context/DataContext.jsx';
 import { stripEmoji } from '../utils/stringUtils.js';
 import { formatKRW,
   todayKST } from '../utils/dateUtils.js';
-import { PRIMARY_BG,
+import { BG_SECTION_ALT,
   TEXT_SECONDARY,
   TEXT_PRIMARY,
   TEXT_TERTIARY,
-  GRAY_100 } from '../constants/theme.js';
+  } from '../constants/theme.js';
 
 function Row({ label, value }) {
   if (value === null || value === undefined || value === '') return null;
-  return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '12px 0', borderBottom: `1px solid ${GRAY_100}` }}>
-      <span style={{ fontSize: 13, color: TEXT_TERTIARY, flexShrink: 0 }}>{label}</span>
-      <span style={{ fontSize: 14, color: TEXT_PRIMARY, fontWeight: 600, textAlign: 'right', wordBreak: 'break-word' }}>{value}</span>
-    </div>
-  );
+  return <div className="flex min-h-8 justify-between gap-5 py-1">
+    <span className="shrink-0 text-sm leading-[22px]" style={{ color: TEXT_SECONDARY }}>{label}</span>
+    <span className="text-right text-sm leading-[22px]" style={{ color: TEXT_PRIMARY, overflowWrap: 'anywhere' }}>{value}</span>
+  </div>;
 }
 
 export default function PaymentDetailPage() {
@@ -68,9 +66,10 @@ export default function PaymentDetailPage() {
 
   const studentNames = p.studentIds.map((sid) => studentNameMap[sid]).filter(Boolean).join(', ');
   const hasStudent = p.studentIds.length > 0;
-  const displayName = studentNames || p.note || '학생 없음';
+  const special = isSpecialPayment(p);
+  const timePayment = isTimePayment(p);
+  const displayName = studentNames || p.guestName || p.note || '학생 없음';
   const ct = classTypeMap[p.classTypeId];
-  const psc = paymentStatusColor(p.paymentStatus);
   const refunded = (p.refundAmount || 0) > 0;
   const netAmount = (p.actualAmount || 0) - (p.refundAmount || 0);
   const fullyRefunded = refunded && netAmount <= 0;
@@ -79,7 +78,7 @@ export default function PaymentDetailPage() {
   // 역으로 "이 결제에 남는 유효 시간"이 나온다(학생 결제만 — 단가 0이면 표시 안 함).
   const refundAmtInput = parseFloat(refundForm.amount) || 0;
   const previewInput = { sessionCount: p.sessionCount, actualAmount: p.actualAmount, refundAmount: refundAmtInput, unitPrice: p.unitPrice };
-  const previewSessions = refundSessions(previewInput);
+  const previewSessions = timePayment ? refundSessions(previewInput) : 0;
   const previewEffective = effectiveSessionsAfterRefund(previewInput);
 
   const openRefund = () => {
@@ -128,34 +127,23 @@ export default function PaymentDetailPage() {
 
   return (
     <>
-      <PageHeader title="결제 상세" back />
-      <div className="px-4 pt-4 pb-24">
-        <Card>
-          <CardContent className="py-4 px-[18px]">
-          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, marginBottom: 14 }}>
-            <div style={{ minWidth: 0 }}>
-              <p style={{ fontSize: 18, fontWeight: 700, color: TEXT_PRIMARY, margin: 0 }}>
-                {displayName}
-              </p>
-              {refunded && (
-                <span style={{ display: 'inline-block', marginTop: 6 }}>
-                  <Badge label={fullyRefunded ? '전액환불' : '부분환불'} bg="bg-amber-100" text="text-amber-700" />
-                </span>
-              )}
-            </div>
-            <Link to={`/payments/${id}/edit`} style={{ flexShrink: 0 }}>
-              <Button variant="ghost" size="sm" className="px-2 text-primary hover:text-primary">편집</Button>
-            </Link>
+      <PageHeader title="결제 상세" back action={<Button asChild variant="ghost" className="px-2"><Link to={p.websiteOrderItemId ? '/commerce-manage' : '/payments/' + id + '/edit'}>{p.websiteOrderItemId ? '주문 관리' : '편집'}</Link></Button>} />
+      <div className="px-5 pt-5">
+        <div className="mb-4 border-b border-gray-200 pb-4">
+          <div className="mb-1 flex items-center justify-between gap-3">
+            <p className="text-sm" style={{ color: TEXT_SECONDARY }}>실제 결제 금액</p>
+            <span className="rounded-full bg-gray-100 px-3 py-1 text-xs" style={{ color: TEXT_PRIMARY }}>{refunded ? fullyRefunded ? '전액환불' : '부분환불' : stripEmoji(p.paymentStatus) || '완료'}</span>
           </div>
-          {hasStudent && <Row label="상태" value={p.paymentStatus ? <Badge label={stripEmoji(p.paymentStatus)} bg={psc.bg} text={psc.text} /> : null} />}
-          {hasStudent && <Row label="학생" value={studentNames} />}
-          <Row label="수업 종류" value={ct?.title} />
-          {hasStudent && <Row label="결제 시간" value={`${formatSessions(p.sessionCount)}시간`} />}
-          {hasStudent && <Row label="결제 예정 금액" value={formatKRW(p.paymentAmount)} />}
-          <Row label="실제 결제 금액" value={formatKRW(p.actualAmount)} />
-          {hasStudent && p.unpaid > 0 && <Row label="미수금" value={formatKRW(p.unpaid)} />}
+          <p className="text-[32px] font-semibold leading-[44px] tabular-nums" style={{ color: TEXT_PRIMARY }}>{formatKRW(p.actualAmount)}</p>
+          {!hasStudent && !special && <p className="mt-1 text-sm" style={{ color: TEXT_SECONDARY }}>{displayName}</p>}
+        </div>
+          {special ? <><Row label="결제 항목명" value={p.specialName} /><Row label="항목 일자" value={p.specialDate} /><Row label="참가자" value={displayName} /></>
+            : <>{hasStudent && <Row label="학생" value={displayName} />}<Row label="수업 종류" value={ct?.title} /></>}
+          {timePayment && <Row label="결제 시간" value={`${formatSessions(p.sessionCount)}시간`} />}
+          {(special || timePayment) && <Row label={special ? '결제 항목 금액' : '결제 예정 금액'} value={formatKRW(paymentDisplayAmount(p))} />}
+          {(special || timePayment) && p.unpaid > 0 && <Row label="미수금" value={formatKRW(p.unpaid)} />}
           {refunded && <Row label="환불 금액" value={`− ${formatKRW(p.refundAmount)}`} />}
-          {refunded && hasStudent && refundSessions(p) > 0 && (
+          {refunded && timePayment && refundSessions(p) > 0 && (
             <Row label="환불 시간" value={`− ${formatSessions(refundSessions(p))}시간`} />
           )}
           {refunded && <Row label="환불일" value={p.refundDate} />}
@@ -163,19 +151,17 @@ export default function PaymentDetailPage() {
           {refunded && <Row label="순 결제 금액" value={formatKRW(netAmount)} />}
           <Row label="결제 수단" value={p.paymentMethod} />
           <Row label="결제일" value={p.paymentDate} />
-          {!hasStudent && <Row label="전화번호" value={p.phone} />}
-          <Row label="비고" value={hasStudent ? p.note : p.memo} />
+          {(special || !hasStudent) && <Row label="전화번호" value={p.phone} />}
+          <Row label="비고" value={special || !hasStudent ? p.memo : p.note} />
 
-          <Button
+          {!p.websiteOrderItemId && <Button
             block
-            variant="outline"
+            variant="ghost"
             onClick={openRefund}
-            className="mt-4"
+            className="mt-5 justify-start px-0"
           >
             {refunded ? '환불 내역 수정' : '환불 처리'}
-          </Button>
-          </CardContent>
-        </Card>
+          </Button>}
       </div>
 
       <Dialog open={refundOpen} onOpenChange={setRefundOpen}>
@@ -207,7 +193,7 @@ export default function PaymentDetailPage() {
         />
 
         {previewSessions > 0 && (
-          <div style={{ background: PRIMARY_BG, borderRadius: 12, padding: '10px 12px', marginBottom: 12 }}>
+          <div style={{ background: BG_SECTION_ALT, borderRadius: 12, padding: '10px 12px', marginBottom: 12 }}>
             <p style={{ fontSize: 13, color: TEXT_SECONDARY, margin: 0 }}>
               환불 후 이 결제에 남는 시간은 <strong style={{ color: TEXT_PRIMARY }}>{formatSessions(previewEffective)}시간</strong>이에요.
               <span style={{ color: TEXT_TERTIARY }}> (진행한 수업은 정가 {formatKRW(p.unitPrice)}/시간으로 계산 · {formatSessions(previewSessions)}시간이 예약 가능에서 빠져요)</span>
@@ -236,7 +222,7 @@ export default function PaymentDetailPage() {
         <Input
           value={refundForm.reason}
           onChange={(e) => setRefundForm((f) => ({ ...f, reason: e.target.value }))}
-          placeholder="예: 2회 수업 후 중도 환불"
+          placeholder={special ? '예: 일정 변경으로 취소' : '예: 2회 수업 후 중도 환불'}
           className="mb-4"
         />
 

@@ -75,7 +75,7 @@ export function clearSensitiveCache(scope = 'teacher') {
       return scope === 'teacher' || cacheScope(key.slice(4)) === scope;
     }
     return scope === 'teacher' && (key.startsWith('tutor_master_cache_')
-      || key.startsWith('ntfy_') || key === 'instructor_name');
+      || key.startsWith('ntfy_') || key === 'instructor_name' || key === 'instructor_profile_photo');
   };
   try { removeMatching(localStorage, matches); } catch {}
   try { removeMatching(sessionStorage, matches); } catch {}

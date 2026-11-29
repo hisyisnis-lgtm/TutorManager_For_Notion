@@ -5,7 +5,7 @@ import ErrorBoundary from './components/ui/ErrorBoundary.jsx';
 import { installErrorReporter } from './utils/errorReporter.js';
 import './index.css';
 
-installErrorReporter();
+installErrorReporter({ endpoint: '/api/site/error-log' });
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode><ErrorBoundary><StudentApp /></ErrorBoundary></React.StrictMode>,
 );

@@ -67,9 +67,23 @@ beforeEach(() => {
 afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); notifyAuthChange(); });
 
 describe('결제 변경 후 학생 잔여 시간과 메타데이터 유지', () => {
+  it('홈페이지 주문의 장부는 직접 편집·삭제·수동 환불 대신 주문 관리로 안내한다', async () => {
+    paymentRows[0].properties['웹 주문 항목 ID'] = { rich_text: [{ plain_text: 'web-order-item' }] };
+    const router = renderPage('/payments/payment');
+    expect(await screen.findByRole('link', { name: '주문 관리' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '환불 처리' })).toBeNull();
+    await act(async () => { await router.navigate('/payments/payment/edit'); });
+    expect(await screen.findByRole('button', { name: '홈페이지 결제 관리' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '수정하기' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '결제 내역 삭제' })).toBeNull();
+    expect(updatePage).not.toHaveBeenCalled();
+    expect(deletePage).not.toHaveBeenCalled();
+    router.dispose();
+  });
+
   it('환불 저장 후 같은 DataProvider에서 잔여 시간이 8시간에서 6시간으로 바뀐다', async () => {
     const router = renderPage('/payments/payment');
-    await screen.findByText('가상 학생', { selector: 'p' });
+    await screen.findByText('가상 학생', { selector: 'span' });
     expect(screen.getByTestId('remaining').textContent).toBe('8');
     await refund(100000);
     await screen.findByRole('button', { name: '환불 내역 수정' });
@@ -80,7 +94,7 @@ describe('결제 변경 후 학생 잔여 시간과 메타데이터 유지', () 
 
   it('환불 저장은 성공하고 상세 재조회가 실패해도 학생 잔여 시간을 먼저 갱신한다', async () => {
     const router = renderPage('/payments/payment');
-    await screen.findByText('가상 학생', { selector: 'p' });
+    await screen.findByText('가상 학생', { selector: 'span' });
     getPage.mockRejectedValueOnce(new Error('상세 재조회 실패'));
     await refund(100000);
     await screen.findByText('상세 재조회 실패');
@@ -102,6 +116,9 @@ describe('결제 변경 후 학생 잔여 시간과 메타데이터 유지', () 
   it('결제수단·결제일을 지운 폼은 null PATCH를 보내고 빈 결제일로 다시 열린다', async () => {
     const router = renderPage('/payments/payment/edit');
     await screen.findByRole('button', { name: '수정하기' });
+    expect(screen.queryByRole('button', { name: '일반 결제', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: '일회성 결제', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: '변경', exact: true })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '선택 지우기' }));
     fireEvent.change(document.querySelector('input[type="date"]'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '수정하기' }));

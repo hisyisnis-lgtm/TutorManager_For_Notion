@@ -5,25 +5,27 @@ import { Toaster } from './components/shadcn/sonner';
 import FreshnessIndicator from './components/layout/FreshnessIndicator.jsx';
 import LoadingSpinner from './components/ui/LoadingSpinner.jsx';
 import InAppBrowserWarning from './components/ui/InAppBrowserWarning.jsx';
-import SiteDynamicStudentManifest from './components/SiteDynamicStudentManifest.jsx';
-import SiteStudentAuthGate from './components/SiteStudentAuthGate.jsx';
-const SitePersonalPage = lazy(() => import('./pages/SitePersonalPage.jsx'));
+import DynamicStudentManifest from './components/DynamicStudentManifest.jsx';
+import StudentAuthGate from './components/StudentAuthGate.jsx';
+const PersonalPage = lazy(() => import('./pages/PersonalPage.jsx'));
 const PersonalHomeworkDetailPage = lazy(() => import('./pages/PersonalHomeworkDetailPage.jsx'));
 const PersonalNoticeDetailPage = lazy(() => import('./pages/PersonalNoticeDetailPage.jsx'));
 const PandaPage = lazy(() => import('./pages/PandaPage.jsx'));
 const AuthenticatedConsentPage = lazy(() => import('./pages/ConsentPage.jsx').then(module => ({ default: module.AuthenticatedConsentPage })));
 import { startGuardedSwUpdate } from './utils/swUpdateGuard.js';
 import { normalizeStudentAppEntry } from './utils/studentAppPaths.js';
+import { captureCanonicalStudentHandoff } from './utils/studentHandoff.js';
 
+captureCanonicalStudentHandoff();
 normalizeStudentAppEntry();
 
 function StudentRoutes() {
   const { pathname } = useLocation();
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
-  return <SiteStudentAuthGate>
+  return <StudentAuthGate>
     <Suspense fallback={<LoadingSpinner />}>
     <Routes>
-      <Route path="/personal/" element={<SitePersonalPage />} />
+      <Route path="/personal/" element={<PersonalPage />} />
       <Route path="/personal/homework/:hwId" element={<PersonalHomeworkDetailPage />} />
       <Route path="/personal/notice/:noticeId" element={<PersonalNoticeDetailPage />} />
       <Route path="/personal/consent" element={<AuthenticatedConsentPage />} />
@@ -32,7 +34,7 @@ function StudentRoutes() {
     </Routes>
     </Suspense>
     <FreshnessIndicator />
-  </SiteStudentAuthGate>;
+  </StudentAuthGate>;
 }
 
 export default function StudentApp() {
@@ -60,7 +62,7 @@ export default function StudentApp() {
   return <>
     <Toaster position="top-center" />
     <InAppBrowserWarning />
-    <SiteDynamicStudentManifest />
+    <DynamicStudentManifest />
     <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><StudentRoutes /></BrowserRouter>
   </>;
 }

@@ -11,6 +11,7 @@ import ClassDetailPage from './ClassDetailPage.jsx';
 vi.mock('../context/DataContext.jsx', () => ({ useData: () => ({
   studentNameMap: { student: '가상 학생' }, classTypeMap: {},
 }) }));
+vi.mock('../components/students/StudentDetailAvatar.jsx', () => ({ default: () => <span data-testid="avatar" /> }));
 vi.mock('../api/notionClient.js', () => ({ getPage: vi.fn(), queryPage: vi.fn(), queryAll: vi.fn(), createPage: vi.fn(), updatePage: vi.fn() }));
 vi.mock('../api/classes.js', async importOriginal => ({ ...(await importOriginal()), parseClass: value => value }));
 vi.mock('../api/lessonLogs.js', async importOriginal => ({ ...(await importOriginal()), fetchLogsByClassIds: vi.fn() }));
@@ -33,6 +34,6 @@ describe('수업 상세 병렬 조회', () => {
     expect(fetchLogsByClassIds).toHaveBeenCalledWith(['class']);
     expect(screen.queryByText('가상 학생')).toBeNull();
     await act(async () => respondLogs({}));
-    expect(await screen.findByText('가상 학생', { selector: 'p' })).toBeTruthy();
+    expect(await screen.findByText('가상 학생', { selector: 'h1' })).toBeTruthy();
   });
 });

@@ -1,8 +1,9 @@
 import { beforeAll, beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { localD1 } from './helpers/localD1.js';
-import { signTypedToken } from '../lib/auth.js';
+import { siteD1 } from './helpers/siteD1.js';
+import { fixturePhoneEnvironment, verifiedSignupPhone } from './helpers/siteSignupPhone.js';
+import { base64url, signTypedToken } from '../lib/auth.js';
 import { handleSiteAuthRoutes, authorizeSiteMember, checkSiteOrigin, siteOrigin, hashSitePassword, verifySiteGoogleIdentity, cleanupSiteAuthState, safeSiteReturnTo } from '../lib/siteAuth.js';
 
 const ORIGIN = 'https://tiantianchinese.com';
@@ -35,8 +36,9 @@ async function verifiedRegistration(session, email = EMAIL) {
 }
 async function registered(email = EMAIL) {
   const session = await guest(), registration = await verifiedRegistration(session, email);
+  const phone = await verifiedSignupPhone({ env, session, origin: ORIGIN });
   const response = await send('/auth/signup', { method: 'POST', session, body: { registrationToken: registration.registrationToken,
-    password: PASSWORD, passwordConfirm: PASSWORD, name: '가상 회원', nickname: '닉네임', termsAccepted: true, privacyAccepted: true } });
+    password: PASSWORD, passwordConfirm: PASSWORD, name: '가상 회원', ...phone, nickname: '닉네임', termsAccepted: true, privacyAccepted: true } });
   expect(response.status).toBe(201);
   return { guest: session, cookie: cookie(response), ...(await response.json()) };
 }
@@ -54,9 +56,7 @@ beforeAll(async () => {
   googleKeys = createLocalJWKSet({ keys: [googlePublic] });
 });
 beforeEach(() => {
-  database = localD1();
-  database.sqlite.exec(readFileSync(new URL('../migrations/0008_site_auth.sql', import.meta.url), 'utf8'));
-  database.sqlite.exec(readFileSync(new URL('../migrations/0026_site_member_identities.sql', import.meta.url), 'utf8'));
+  database = siteD1({ signupPhoneAuth: true });
   // D1 batches are transactions; exercise rollback and conditional production SQL in real SQLite.
   let batchQueue = Promise.resolve();
   database.db.batch = statements => {
@@ -77,6 +77,7 @@ beforeEach(() => {
     SITE_EMAIL_FROM: 'fixture-sender@example.invalid', SITE_EMAIL: { send: vi.fn(async message => { mail.push(message); return { messageId: 'isolated-fixture' }; }) },
     GAME_GOOGLE_CLIENT_ID: 'fixture-google-client', GAME_GOOGLE_CLIENT_SECRET: 'fixture-google-secret',
     GAME_KAKAO_REST_KEY: 'fixture-kakao-client', GAME_KAKAO_CLIENT_SECRET: 'fixture-kakao-secret' };
+  env = fixturePhoneEnvironment(env);
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('Unexpected network access'); }));
 });
 afterEach(() => { database.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -86,7 +87,7 @@ describe('isolated website sessions and CSRF', () => {
     const response = await send('/session');
     const data = await response.json(), setCookie = response.headers.get('Set-Cookie');
     expect(data.member).toBeNull();
-    expect(data.capabilities).toEqual({ phone: false, email: true, google: true, kakao: true, payments: false });
+    expect(data.capabilities).toEqual({ phone: true, email: true, google: true, kakao: true, kakaoSignupChoice: false, payments: false });
     expect(setCookie).toMatch(/^__Host-hanul_site=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Lax; Secure$/);
     expect(setCookie).not.toContain('Domain=');
     expect(response.headers.get('Cache-Control')).toContain('no-store');
@@ -176,7 +177,7 @@ describe('isolated website sessions and CSRF', () => {
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_email_challenges').get().n).toBe(2);
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_oauth_states').get().n).toBe(1);
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_password_resets').get().n).toBe(1);
-    database.sqlite.exec('UPDATE site_email_challenges SET expires_at=0; UPDATE site_registration_tokens SET expires_at=0; UPDATE site_oauth_states SET expires_at=0; UPDATE site_password_resets SET expires_at=0; UPDATE site_auth_rate_limits SET expires_at=0;');
+    database.sqlite.exec('UPDATE site_email_challenges SET expires_at=0; UPDATE site_registration_tokens SET expires_at=0; UPDATE site_oauth_states SET expires_at=0; UPDATE site_password_resets SET expires_at=0; UPDATE site_auth_rate_limits SET expires_at=0; UPDATE site_phone_challenges SET expires_at=0; UPDATE site_phone_proofs SET expires_at=0;');
     const expired = await cleanupSiteAuthState(env);
     expect(expired.cleaned).toBeGreaterThan(0);
     for (const table of ['site_email_challenges','site_registration_tokens','site_oauth_states','site_password_resets','site_sessions','site_auth_rate_limits']) {
@@ -209,7 +210,7 @@ describe('email verification and registration', () => {
     const registration = await verified.json();
     expect((await send('/auth/email/verify', { method: 'POST', session, body: { challengeId, code } })).status).toBe(400);
     const data = { registrationToken: registration.registrationToken, password: PASSWORD, passwordConfirm: PASSWORD,
-      name: '가상 회원', termsAccepted: true, privacyAccepted: true };
+      name: '가상 회원', ...(await verifiedSignupPhone({ env, session, phone: '01012345678', origin: ORIGIN })), termsAccepted: true, privacyAccepted: true };
     expect((await send('/auth/signup', { method: 'POST', session: second, body: data })).status).toBe(400);
     const created = await send('/auth/signup', { method: 'POST', session, body: data });
     expect(created.status).toBe(201);
@@ -230,13 +231,40 @@ describe('email verification and registration', () => {
   it('requires password confirmation and both required consents without consuming valid registration', async () => {
     const session = await guest(), registration = await verifiedRegistration(session);
     const good = { registrationToken: registration.registrationToken, password: PASSWORD, passwordConfirm: PASSWORD,
-      name: '가상 회원', termsAccepted: true, privacyAccepted: true };
+      name: '가상 회원', ...(await verifiedSignupPhone({ env, session, phone: '01012345678', origin: ORIGIN })), termsAccepted: true, privacyAccepted: true };
     for (const delta of [{ passwordConfirm: 'different' }, { password: '12345678', passwordConfirm: '12345678' },
       { termsAccepted: false }, { privacyAccepted: false }, { status: 'active' }, { memberCode: 'owned' }]) {
       expect((await send('/auth/signup', { method: 'POST', session, body: { ...good, ...delta } })).status).toBe(400);
     }
     expect(database.sqlite.prepare('SELECT consumed_at FROM site_registration_tokens').get().consumed_at).toBeNull();
     expect((await send('/auth/signup', { method: 'POST', session, body: good })).status).toBe(201);
+  });
+  it('requires a valid contact mobile without consuming email proof or creating a member on rejection', async () => {
+    const session = await guest(), registration = await verifiedRegistration(session);
+    const good = { registrationToken: registration.registrationToken, password: PASSWORD, passwordConfirm: PASSWORD,
+      name: '가상 회원', ...(await verifiedSignupPhone({ env, session, phone: '01012345678', origin: ORIGIN })), termsAccepted: true, privacyAccepted: true };
+    for (const phone of [undefined, null, '', '   ', 1012345678, '0212345678', '01112345678', '0101234567', '01012345678x', '+12025550123']) {
+      const rejected = await send('/auth/signup', { method: 'POST', session, body: { ...good, phone } });
+      expect(rejected.status).toBe(400);
+      expect((await rejected.json()).error).toContain('휴대폰 번호');
+      expect(database.sqlite.prepare('SELECT consumed_at FROM site_registration_tokens').get().consumed_at).toBeNull();
+      expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(0);
+    }
+    expect((await send('/auth/signup', { method: 'POST', session, body: good })).status).toBe(201);
+  });
+  it.each(['01012345678', '010-1234-5678', '+82 10-1234-5678'])('stores verified %s and atomically creates its email and phone login identities', async phone => {
+    const session = await guest(), registration = await verifiedRegistration(session);
+    const response = await send('/auth/signup', { method: 'POST', session, body: {
+      registrationToken: registration.registrationToken, password: PASSWORD, passwordConfirm: PASSWORD,
+      name: '가상 회원', phone, phoneRegistrationToken: (await verifiedSignupPhone({ env, session, phone, origin: ORIGIN })).phoneRegistrationToken, termsAccepted: true, privacyAccepted: true,
+    } });
+    expect(response.status).toBe(201);
+    const member = (await response.json()).member;
+    expect(member).toMatchObject({ email: EMAIL, phone: '01012345678', provider: 'email', profileComplete: true });
+    expect(database.sqlite.prepare('SELECT email,phone FROM site_members WHERE id=?').get(member.id))
+      .toEqual({ email: EMAIL, phone: '01012345678' });
+    expect(database.sqlite.prepare('SELECT provider,provider_subject FROM site_member_identities WHERE member_id=? ORDER BY provider').all(member.id))
+      .toEqual([{ provider: 'email', provider_subject: EMAIL }, { provider: 'phone', provider_subject: '+821012345678' }]);
   });
   it('caps OTP guesses, expiry, and email send frequency while keeping plaintext out of storage', async () => {
     const started = Date.parse('2026-10-15T03:00:00Z');
@@ -260,7 +288,7 @@ describe('email verification and registration', () => {
     await registered();
     const session = await guest(), registration = await verifiedRegistration(session);
     const response = await send('/auth/signup', { method: 'POST', session, body: { registrationToken: registration.registrationToken,
-      password: PASSWORD, passwordConfirm: PASSWORD, name: '다른 회원', termsAccepted: true, privacyAccepted: true } });
+      password: PASSWORD, passwordConfirm: PASSWORD, name: '다른 회원', ...(await verifiedSignupPhone({ env, session, origin: ORIGIN })), termsAccepted: true, privacyAccepted: true } });
     expect(response.status).toBe(409);
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(1);
   });
@@ -268,7 +296,7 @@ describe('email verification and registration', () => {
     const session = await guest(), registration = await verifiedRegistration(session);
     database.sqlite.exec("CREATE TRIGGER reject_member_session BEFORE INSERT ON site_sessions WHEN NEW.member_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture'); END;");
     const response = await send('/auth/signup', { method: 'POST', session, body: { registrationToken: registration.registrationToken,
-      password: PASSWORD, passwordConfirm: PASSWORD, name: '가상 회원', termsAccepted: true, privacyAccepted: true } });
+      password: PASSWORD, passwordConfirm: PASSWORD, name: '가상 회원', ...(await verifiedSignupPhone({ env, session, phone: '01012345678', origin: ORIGIN })), termsAccepted: true, privacyAccepted: true } });
     expect(response.status).toBe(503);
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(0);
     expect(database.sqlite.prepare('SELECT consumed_at FROM site_registration_tokens').get().consumed_at).toBeNull();
@@ -335,17 +363,17 @@ describe('login, member editing, logout and password recovery', () => {
   it('consumes a registration once under simultaneous signup and creates only one member', async () => {
     const session = await guest(), registration = await verifiedRegistration(session);
     const body = { registrationToken: registration.registrationToken, password: PASSWORD, passwordConfirm: PASSWORD,
-      name: '가상 회원', termsAccepted: true, privacyAccepted: true };
+      name: '가상 회원', ...(await verifiedSignupPhone({ env, session, phone: '01012345678', origin: ORIGIN })), termsAccepted: true, privacyAccepted: true };
     const responses = await Promise.all([send('/auth/signup', { method: 'POST', session, body }), send('/auth/signup', { method: 'POST', session, body })]);
     expect(responses.map(value => value.status).sort()).toEqual([201, 409]);
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(1);
   });
   it('allows only safe self profile fields and preserves provider, code, email and required consents', async () => {
     const member = await registered();
-    const response = await send('/me', { method: 'PUT', session: member, body: { phone: '01012345678', nickname: '수정 닉네임', marketingAccepted: true } });
+    const response = await send('/me', { method: 'PUT', session: member, body: { phone: member.member.phone, nickname: '수정 닉네임', marketingAccepted: true } });
     expect(response.status).toBe(200);
     const changed = (await response.json()).member;
-    expect(changed.phone).toBe('01012345678');
+    expect(changed.phone).toBe(member.member.phone);
     expect(changed.nickname).toBe('수정 닉네임');
     expect(changed.marketingAccepted).toBe(true);
     expect(changed.name).toBe('가상 회원');
@@ -424,13 +452,34 @@ function mockGoogle(token) {
     throw new Error('Unexpected network access');
   }));
 }
-function mockKakao(email = 'kakao@example.invalid') {
+function mockKakao(email = 'kakao@example.invalid', { verified = true, valid = true } = {}) {
   vi.stubGlobal('fetch', vi.fn(async url => {
     if (String(url) === 'https://kauth.kakao.com/oauth/token') return Response.json({ access_token: 'fixture-only-token' });
     if (String(url) === 'https://kapi.kakao.com/v2/user/me') return Response.json({ id: 123456789, kakao_account:
-      { email, is_email_verified: true, is_email_valid: true, profile: { nickname: '카카오 닉네임' } } });
+      { email, is_email_verified: verified, is_email_valid: valid, profile: { nickname: '카카오 닉네임' } } });
     throw new Error('Unexpected network access');
   }));
+}
+
+const signupRequired = (provider, next = '/account/') => `${ORIGIN}/login/?${new URLSearchParams({ error: 'social_signup_required', next, social: provider })}`;
+
+async function seedLegacySocial(provider, { status = 'active', email = null, complete = status === 'active' } = {}) {
+  const client = provider === 'google' ? (env.SITE_GOOGLE_CLIENT_ID ?? env.GAME_GOOGLE_CLIENT_ID) : (env.SITE_KAKAO_REST_KEY ?? env.GAME_KAKAO_REST_KEY);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(client));
+  const subject = `${base64url(new Uint8Array(digest))}:${provider === 'google' ? 'google-fixture-user' : '123456789'}`;
+  const id = crypto.randomUUID(), at = new Date().toISOString(), consent = complete ? at : null;
+  database.sqlite.prepare(`INSERT INTO site_members(id,status,email,name,member_code,customer_key,provider,provider_subject,
+    terms_accepted_at,privacy_accepted_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, status, email, complete ? '기존 회원' : '', `CODE-${id}`, `CUSTOMER-${id}`, provider, subject, consent, consent, at, at);
+  database.sqlite.prepare('INSERT INTO site_member_identities(provider,provider_subject,member_id,email,created_at) VALUES(?,?,?,?,?)')
+    .run(provider, subject, id, email, at);
+  return id;
+}
+
+async function sessionForLegacySocial(id) {
+  const session = await guest();
+  database.sqlite.prepare('UPDATE site_sessions SET member_id=? WHERE id=(SELECT id FROM site_sessions ORDER BY rowid DESC LIMIT 1)').run(id);
+  return { ...session, ...(await (await send('/session', { session })).json()) };
 }
 
 describe('server-bound social login', () => {
@@ -442,16 +491,14 @@ describe('server-bound social login', () => {
     expect(start.searchParams.get('client_id')).toBe(env.GAME_GOOGLE_CLIENT_ID);
     mockGoogle(await googleToken(start.searchParams.get('nonce')));
     const callback = await send(`/auth/google/callback?state=${start.searchParams.get('state')}&code=isolated-game-fallback`, { session });
-    expect(callback.headers.get('Location')).toBe(`${ORIGIN}/signup/complete/`);
+    expect(callback.headers.get('Location')).toBe(signupRequired('google'));
     const tokenBody = fetch.mock.calls.find(([url]) => String(url) === 'https://oauth2.googleapis.com/token')[1].body;
     expect(tokenBody.get('client_id')).toBe(env.GAME_GOOGLE_CLIENT_ID);
     expect(tokenBody.get('client_secret')).toBe(env.GAME_GOOGLE_CLIENT_SECRET);
-    const current = await (await send('/session', { session: { cookie: cookie(callback) } })).json();
-    expect(current.member.id).not.toBe(before.id);
-    expect(current.member).toMatchObject({ provider: 'google', profileComplete: false });
-    const site = database.sqlite.prepare('SELECT provider_subject FROM site_members').get();
-    expect(site.provider_subject).not.toBe(before.social_id);
-    expect(site.provider_subject.endsWith(`:${before.social_id}`)).toBe(true);
+    expect(callback.headers.get('Set-Cookie')).toBeNull();
+    expect((await (await send('/session', { session })).json()).member).toBeNull();
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(0);
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_member_identities').get().n).toBe(0);
     expect(database.sqlite.prepare('SELECT * FROM game_users').get()).toEqual(before);
   });
   it.each([
@@ -473,29 +520,32 @@ describe('server-bound social login', () => {
   it('uses the complete SITE Google app pair for authorization, exchange and identity verification', async () => {
     env.SITE_GOOGLE_CLIENT_ID = 'isolated-site-google-client';
     env.SITE_GOOGLE_CLIENT_SECRET = 'isolated-site-google-secret';
+    const id = await seedLegacySocial('google');
     const session = await guest();
     expect(session.capabilities.google).toBe(true);
     const start = new URL((await send('/auth/google/start', { session })).headers.get('Location'));
     expect(start.searchParams.get('client_id')).toBe(env.SITE_GOOGLE_CLIENT_ID);
     mockGoogle(await googleToken(start.searchParams.get('nonce'), { aud: env.SITE_GOOGLE_CLIENT_ID }));
     const callback = await send(`/auth/google/callback?state=${start.searchParams.get('state')}&code=isolated-site-app`, { session });
-    expect(callback.headers.get('Location')).toBe(`${ORIGIN}/signup/complete/`);
+    expect(callback.headers.get('Location')).toBe(`${ORIGIN}/account/`);
     const tokenBody = fetch.mock.calls.find(([url]) => String(url) === 'https://oauth2.googleapis.com/token')[1].body;
     expect(tokenBody.get('client_id')).toBe(env.SITE_GOOGLE_CLIENT_ID);
     expect(tokenBody.get('client_secret')).toBe(env.SITE_GOOGLE_CLIENT_SECRET);
     expect(tokenBody.get('client_secret')).not.toBe(env.GAME_GOOGLE_CLIENT_SECRET);
-    expect(database.sqlite.prepare('SELECT provider FROM site_members').get().provider).toBe('google');
+    expect((await (await send('/session', { session: { cookie: cookie(callback) } })).json()).member.id).toBe(id);
   });
   it.each([undefined, 'isolated-site-kakao-secret'])('keeps a SITE Kakao app with optional own secret %s separate from the GAME secret', async clientSecret => {
     env.SITE_KAKAO_REST_KEY = 'isolated-site-kakao-client';
     if (clientSecret !== undefined) env.SITE_KAKAO_CLIENT_SECRET = clientSecret;
+    const id = await seedLegacySocial('kakao');
     const session = await guest();
     expect(session.capabilities.kakao).toBe(true);
     const start = new URL((await send('/auth/kakao/start', { session })).headers.get('Location'));
     expect(start.searchParams.get('client_id')).toBe(env.SITE_KAKAO_REST_KEY);
     mockKakao();
     const callback = await send(`/auth/kakao/callback?state=${start.searchParams.get('state')}&code=isolated-site-app`, { session });
-    expect(callback.headers.get('Location')).toBe(`${ORIGIN}/signup/complete/`);
+    expect(callback.headers.get('Location')).toBe(`${ORIGIN}/account/`);
+    expect((await (await send('/session', { session: { cookie: cookie(callback) } })).json()).member.id).toBe(id);
     const tokenBody = fetch.mock.calls.find(([url]) => String(url) === 'https://kauth.kakao.com/oauth/token')[1].body;
     expect(tokenBody.get('client_id')).toBe(env.SITE_KAKAO_REST_KEY);
     expect(tokenBody.get('client_secret')).toBe(clientSecret ?? null);
@@ -514,7 +564,7 @@ describe('server-bound social login', () => {
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_oauth_states').get().n).toBe(0);
     expect(fetch).not.toHaveBeenCalled();
   });
-  it.each(['google', 'kakao'])('retains the personal return page through %s signup, repeat login and an already logged-in start', async provider => {
+  it.each(['google', 'kakao'])('retains the personal return page through %s signup guidance, legacy login and an already logged-in start', async provider => {
     const session = await guest(), returnTo = '/personal/';
     const startResponse = await send(`/auth/${provider}/start?returnTo=${encodeURIComponent('/personal')}`, { session });
     expect(startResponse.status).toBe(302);
@@ -522,21 +572,18 @@ describe('server-bound social login', () => {
     expect(database.sqlite.prepare('SELECT return_to FROM site_oauth_states').get().return_to).toBe(returnTo);
     if (provider === 'google') mockGoogle(await googleToken(start.searchParams.get('nonce'))); else mockKakao();
     const callback = await send(`/auth/${provider}/callback?state=${start.searchParams.get('state')}&code=isolated-personal-signup`, { session });
-    const completion = new URL(callback.headers.get('Location'));
-    expect(completion.pathname).toBe('/signup/complete/');
-    expect(completion.searchParams.get('returnTo')).toBe(returnTo);
-    const pending = { cookie: cookie(callback), ...(await (await send('/session', { session: { cookie: cookie(callback) } })).json()) };
-    const completed = await send('/auth/profile-complete', { method: 'POST', session: pending,
-      body: { name: '가상 소셜 회원', nickname: '', termsAccepted: true, privacyAccepted: true } });
-    expect(completed.status).toBe(200);
-    expect((await completed.json()).member.profileComplete).toBe(true);
-    await send('/auth/logout', { method: 'POST', session: pending });
+    expect(callback.headers.get('Location')).toBe(signupRequired(provider, returnTo));
+    expect(callback.headers.get('Set-Cookie')).toBeNull();
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(0);
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_member_identities').get().n).toBe(0);
+    const id = await seedLegacySocial(provider);
     const guestAgain = await guest();
     const restart = new URL((await send(`/auth/${provider}/start?returnTo=${encodeURIComponent(returnTo)}`, { session: guestAgain })).headers.get('Location'));
     if (provider === 'google') mockGoogle(await googleToken(restart.searchParams.get('nonce'))); else mockKakao();
     const signedIn = await send(`/auth/${provider}/callback?state=${restart.searchParams.get('state')}&code=isolated-personal-login`, { session: guestAgain });
     expect(signedIn.headers.get('Location')).toBe(`${ORIGIN}${returnTo}`);
     const current = { cookie: cookie(signedIn), ...(await (await send('/session', { session: { cookie: cookie(signedIn) } })).json()) };
+    expect(current.member).toMatchObject({ id, provider, profileComplete: true, email: null, phone: '' });
     const states = database.sqlite.prepare('SELECT COUNT(*) n FROM site_oauth_states').get().n, calls = fetch.mock.calls.length;
     const alreadyLoggedIn = await send(`/auth/${provider}/start?returnTo=${encodeURIComponent(returnTo)}`, { session: current });
     expect(alreadyLoggedIn.headers.get('Location')).toBe(`${ORIGIN}${returnTo}`);
@@ -544,7 +591,7 @@ describe('server-bound social login', () => {
     expect(fetch).toHaveBeenCalledTimes(calls);
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(1);
   });
-  it('normalizes only safe payment and review return paths and carries the validated payment return through social signup', async () => {
+  it('normalizes only safe payment and review return paths and carries the validated payment return through social signup guidance', async () => {
     const requestId = crypto.randomUUID(), resumeId = crypto.randomUUID(), targetId = crypto.randomUUID();
     expect(safeSiteReturnTo(`/pay?request=${requestId}&resume=${resumeId}`)).toBe(`/pay/?request=${requestId}&resume=${resumeId}`);
     expect(safeSiteReturnTo(`/pay/?request=${requestId}&retry=${resumeId}`)).toBe(`/pay/?request=${requestId}&retry=${resumeId}`);
@@ -554,6 +601,7 @@ describe('server-bound social login', () => {
     expect(safeSiteReturnTo('/account/#cart')).toBe('/account/#cart');
     expect(safeSiteReturnTo('/account/#reviews')).toBe('/account/#reviews');
     expect(safeSiteReturnTo('/account/#orders')).toBe('/account/#orders');
+    expect(safeSiteReturnTo('/account/#profile')).toBe('/account/#profile');
     expect(safeSiteReturnTo(`/checkout/?cart=${resumeId}`)).toBe(`/checkout/?cart=${resumeId}`);
     for (const value of [`/checkout/?cart=${resumeId}&cart=${resumeId}`, `/checkout/?cart=${resumeId}&product=one`, `/checkout/?cart=${resumeId}&amount=1`, `/checkout/?cart=${resumeId}#private`, '/checkout/?cart=invalid']) expect(safeSiteReturnTo(value)).toBeNull();
     for (const value of ['/account/#unexpected', '/account/?token=secret#cart', '/account/#cart&token=secret']) expect(safeSiteReturnTo(value)).toBeNull();
@@ -573,9 +621,7 @@ describe('server-bound social login', () => {
     expect(database.sqlite.prepare('SELECT return_to FROM site_oauth_states').get().return_to).toBe(`/pay/?request=${requestId}&resume=${resumeId}`);
     mockKakao();
     const callback = await send(`/auth/kakao/callback?state=${start.searchParams.get('state')}&code=fixture`, { session });
-    const complete = new URL(callback.headers.get('Location'));
-    expect(complete.pathname).toBe('/signup/complete/');
-    expect(complete.searchParams.get('returnTo')).toBe(`/pay/?request=${requestId}&resume=${resumeId}`);
+    expect(callback.headers.get('Location')).toBe(signupRequired('kakao', `/pay/?request=${requestId}&resume=${resumeId}`));
   });
   it('preserves only valid product quantities and coupon IDs in checkout login returns', () => {
     const couponId = crypto.randomUUID(), orderId = crypto.randomUUID();
@@ -595,7 +641,7 @@ describe('server-bound social login', () => {
       expect(safeSiteReturnTo(value)).toBeNull();
     }
   });
-  it.each(['google','kakao'])('retains product, quantity and coupon through %s OAuth state and profile completion', async provider => {
+  it.each(['google','kakao'])('retains product, quantity and coupon through %s signup guidance and existing-account login', async provider => {
     const session = await guest(), couponId = crypto.randomUUID();
     const returnTo = `/checkout/?product=daily-sentence&quantity=3&coupon=${couponId}`;
     const response = await send(`/auth/${provider}/start?returnTo=${encodeURIComponent(returnTo)}`, { session }); expect(response.status).toBe(302);
@@ -603,13 +649,9 @@ describe('server-bound social login', () => {
     expect(database.sqlite.prepare('SELECT return_to FROM site_oauth_states').get().return_to).toBe(returnTo);
     if (provider === 'google') mockGoogle(await googleToken(start.searchParams.get('nonce'))); else mockKakao();
     const callback = await send(`/auth/${provider}/callback?state=${start.searchParams.get('state')}&code=fixture-checkout`, { session });
-    expect(callback.status).toBe(302); const complete = new URL(callback.headers.get('Location'));
-    expect(complete.pathname).toBe('/signup/complete/'); expect(complete.searchParams.get('returnTo')).toBe(returnTo);
-    const current = await send('/session', { session: { cookie: cookie(callback) } });
-    const pending = { cookie: cookie(callback), ...(await current.json()) };
-    const completed = await send('/auth/profile-complete', { method: 'POST', session: pending,
-      body: { name: '쿠폰 구매자', nickname: '', termsAccepted: true, privacyAccepted: true } });
-    expect(completed.status).toBe(200); await send('/auth/logout', { method: 'POST', session: pending });
+    expect(callback.status).toBe(302);
+    expect(callback.headers.get('Location')).toBe(signupRequired(provider, returnTo));
+    await seedLegacySocial(provider);
     const guestAgain = await guest();
     const secondStart = new URL((await send(`/auth/${provider}/start?returnTo=${encodeURIComponent(returnTo)}`, { session: guestAgain })).headers.get('Location'));
     if (provider === 'google') mockGoogle(await googleToken(secondStart.searchParams.get('nonce'))); else mockKakao();
@@ -624,11 +666,13 @@ describe('server-bound social login', () => {
       const current = await send('/session', { session: { cookie: cookie(response) } });
       return { cookie: cookie(response), ...(await current.json()) };
     };
-    const first = await enter();
+    const firstId = await seedLegacySocial('kakao'), first = await enter();
+    expect(first.member.id).toBe(firstId);
     await send('/auth/logout', { method: 'POST', session: first });
     env.SITE_KAKAO_REST_KEY = 'different-isolated-kakao-app';
+    const secondId = await seedLegacySocial('kakao');
     const second = await enter();
-    expect(second.member.id).not.toBe(first.member.id);
+    expect(second.member.id).toBe(secondId);
     await send('/auth/logout', { method: 'POST', session: second });
     env.SITE_SESSION_SECRET = 'rotated-isolated-site-session-secret-32';
     const repeated = await enter();
@@ -638,23 +682,28 @@ describe('server-bound social login', () => {
     expect(new Set(rows.map(row => row.provider_subject)).size).toBe(2);
     expect(rows.every(row => row.provider_subject.endsWith(':123456789'))).toBe(true);
   });
-  it('verifies signed Google tokens, completes required profile and consents, then reuses only provider subject', async () => {
+  it('keeps a pending Google account recoverable only from its preexisting session', async () => {
+    const id = await seedLegacySocial('google', { status: 'pending', email: 'social@example.invalid' });
+    const pending = await sessionForLegacySocial(id);
     const session = await guest(), start = await send('/auth/google/start?returnTo=/account/', { session });
     const location = new URL(start.headers.get('Location'));
     expect(location.searchParams.get('redirect_uri')).toBe(`${ORIGIN}/api/site/auth/google/callback`);
     mockGoogle(await googleToken(location.searchParams.get('nonce')));
     const response = await send(`/auth/google/callback?state=${location.searchParams.get('state')}&code=fixture-code`, { session, origin: null });
     expect(response.status).toBe(302);
-    expect(response.headers.get('Location')).toBe(`${ORIGIN}/signup/complete/`);
-    const pendingResponse = await send('/session', { session: { cookie: cookie(response) } });
-    const pending = { cookie: cookie(response), ...(await pendingResponse.json()) };
+    expect(response.headers.get('Location')).toBe(signupRequired('google'));
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect((await (await send('/session', { session })).json()).member).toBeNull();
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_sessions WHERE member_id=?').get(id).n).toBe(1);
     expect(pending.member.provider).toBe('google');
     expect(pending.member.profileComplete).toBe(false);
     expect((await authorizeSiteMember(request('/me', { session: pending }), env)).status).toBe(409);
+    expect((await send('/auth/identities/kakao/link', { method: 'POST', session: pending, body: {} })).status).toBe(409);
     const complete = await send('/auth/profile-complete', { method: 'POST', session: pending, body:
-      { name: '가상 소셜 회원', nickname: '후기 닉네임', termsAccepted: true, privacyAccepted: true, marketingAccepted: false } });
+      { name: '가상 소셜 회원', ...(await verifiedSignupPhone({ env, session: pending, phone: '01012345678', origin: ORIGIN })), email: 'replacement@fixture.invalid', nickname: '후기 닉네임', termsAccepted: true, privacyAccepted: true, marketingAccepted: false } });
     expect(complete.status).toBe(200);
-    expect((await complete.json()).member).toMatchObject({ profileComplete: true, name: '가상 소셜 회원', nickname: '후기 닉네임' });
+    expect((await complete.json()).member).toMatchObject({ profileComplete: true, name: '가상 소셜 회원', phone: '01012345678', nickname: '후기 닉네임' });
+    expect(database.sqlite.prepare('SELECT email FROM site_members WHERE id=?').get(pending.member.id).email).toBe('social@example.invalid');
     const renamed = await send('/me', { method: 'PUT', session: pending, body: { name: '변경 소셜 이름', nickname: '변경 닉네임' } });
     expect(renamed.status).toBe(400);
     expect(await renamed.json()).toEqual({ error: '회원 이름은 변경할 수 없습니다.', code: 'member_name_immutable' });
@@ -667,6 +716,22 @@ describe('server-bound social login', () => {
     expect(reentered.headers.get('Location')).toBe(`${ORIGIN}/account/`);
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(1);
   });
+  it('requires both contacts to finish an existing pending social signup without creating a password identity', async () => {
+    const pending = await sessionForLegacySocial(await seedLegacySocial('kakao', { status: 'pending' }));
+    expect(pending.member.email).toBeNull();
+    const good = { name: '연락처 회원', ...(await verifiedSignupPhone({ env, session: pending, phone: '010-1234-5678', origin: ORIGIN })), email: ' CONTACT@EXAMPLE.INVALID ', termsAccepted: true, privacyAccepted: true };
+    for (const delta of [{ phone: undefined }, { phone: '' }, { phone: '0212345678' }, { email: undefined }, { email: '' }, { email: 'invalid' }]) {
+      expect((await send('/auth/profile-complete', { method: 'POST', session: pending, body: { ...good, ...delta } })).status).toBe(400);
+      expect(database.sqlite.prepare('SELECT status FROM site_members WHERE id=?').get(pending.member.id).status).toBe('pending');
+    }
+    const completed = await send('/auth/profile-complete', { method: 'POST', session: pending, body: good });
+    expect(completed.status).toBe(200);
+    expect((await completed.json()).member).toMatchObject({ email: 'contact@example.invalid', phone: '01012345678', profileComplete: true });
+    expect(database.sqlite.prepare('SELECT provider,email FROM site_member_identities WHERE member_id=? ORDER BY provider').all(pending.member.id))
+      .toEqual([{ provider: 'kakao', email: null }, { provider: 'phone', email: null }]);
+    expect((await login('contact@example.invalid')).response.status).toBe(401);
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(1);
+  });
   it('binds OAuth state to the browser, consumes it once and rejects arbitrary return URLs', async () => {
     const first = await guest(), second = await guest();
     for (const target of ['https://attacker.invalid', '//attacker.invalid', '/account/?next=x', '/api/site/admin', '/account/%2e%2e/']) {
@@ -677,33 +742,87 @@ describe('server-bound social login', () => {
     mockKakao();
     expect((await send(path, { session: second })).headers.get('Location')).toContain('social_login_failed');
     expect(database.sqlite.prepare('SELECT consumed_at FROM site_oauth_states').get().consumed_at).toBeNull();
-    expect((await send(path, { session: first })).headers.get('Location')).toBe(`${ORIGIN}/signup/complete/`);
+    expect((await send(path, { session: first })).headers.get('Location')).toBe(signupRequired('kakao'));
     expect((await send(path, { session: first })).headers.get('Location')).toContain('social_login_failed');
     expect(fetch).toHaveBeenCalledTimes(2);
   });
-  it('does not merge an existing email member with a different social provider', async () => {
-    const emailMember = await registered();
-    const session = await guest(), start = new URL((await send('/auth/kakao/start', { session })).headers.get('Location'));
-    mockKakao(EMAIL);
+  it('asks the verified email member to sign in before explicitly linking Kakao', async () => {
+    const emailMember = await registered(), session = await guest();
+    const start = new URL((await send('/auth/kakao/start', { session })).headers.get('Location'));
+    mockKakao(` ${EMAIL.toUpperCase()} `);
     const response = await send(`/auth/kakao/callback?state=${start.searchParams.get('state')}&code=fixture-code`, { session });
-    expect(response.headers.get('Location')).toBe(`${ORIGIN}/signup/complete/`);
-    expect(response.headers.get('Set-Cookie')).not.toBeNull();
-    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(2);
-    const social = database.sqlite.prepare("SELECT * FROM site_members WHERE provider='kakao'").get();
-    expect(social.id).not.toBe(emailMember.member.id);
-    expect(social.email).toBe(EMAIL);
-    expect(social.password_hash).toBeNull();
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe(signupRequired('kakao'));
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect((await (await send('/session', { session })).json()).member).toBeNull();
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(1);
+    expect(database.sqlite.prepare("SELECT COUNT(*) n FROM site_member_identities WHERE provider='kakao'").get().n).toBe(0);
+
     const passwordLogin = await login();
     expect(passwordLogin.session.member.id).toBe(emailMember.member.id);
+    const link = await identityStart(passwordLogin.session, 'kakao');
+    const connected = await send(`/auth/kakao/callback?state=${link.searchParams.get('state')}&code=fixture-link`, { session: passwordLogin.session });
+    expect(connected.headers.get('Location')).toBe(`${ORIGIN}/account/?loginMethod=connected#profile`);
+    expect(database.sqlite.prepare("SELECT member_id FROM site_member_identities WHERE provider='kakao'").get().member_id).toBe(emailMember.member.id);
+    const restart = new URL((await send('/auth/kakao/start?returnTo=%2Faccount%2F%23profile', { session })).headers.get('Location'));
+    mockKakao(null);
+    const entered = await send(`/auth/kakao/callback?state=${restart.searchParams.get('state')}&code=fixture-login`, { session });
+    expect(entered.headers.get('Location')).toBe(`${ORIGIN}/account/#profile`);
+    expect((await (await send('/session', { session: { cookie: cookie(entered) } })).json()).member.id).toBe(emailMember.member.id);
   });
-  it('allows separate email signup after social login but never promotes social email to password login', async () => {
+  it.each([
+    ['absent', null, {}],
+    ['unverified', EMAIL, { verified: false }],
+    ['invalid', EMAIL, { valid: false }],
+    ['verified', EMAIL, {}],
+  ])('requires completed signup and explicit connection when unlinked Kakao email is %s', async (_, email, verification) => {
+    const session = await guest();
+    const start = new URL((await send('/auth/kakao/start?returnTo=%2Freviews%2Fwrite%2F', { session })).headers.get('Location'));
+    mockKakao(email, verification);
+    const response = await send(`/auth/kakao/callback?state=${start.searchParams.get('state')}&code=fixture-code`, { session });
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe(signupRequired('kakao', '/reviews/write/'));
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(0);
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_member_identities').get().n).toBe(0);
+    expect((await (await send('/session', { session })).json()).member).toBeNull();
+  });
+  it('redirects the old Kakao signup link without starting OAuth and rejects invalid signup options', async () => {
+    const session = await guest();
+    const legacy = await send('/auth/kakao/start?signup=1&returnTo=%2Freviews%2Fwrite%2F');
+    expect(legacy.headers.get('Location')).toBe(signupRequired('kakao', '/reviews/write/'));
+    expect(legacy.headers.get('Set-Cookie')).toBeNull();
+    const invalid = ['/auth/google/start?signup=1', '/auth/kakao/start?signup=0', '/auth/kakao/start?signup=',
+      '/auth/kakao/start?signup=1&signup=1', '/auth/kakao/start?signup=1&other=1',
+      '/auth/kakao/start?returnTo=kakao-signup%3A%2Faccount%2F', '/auth/kakao/start?signup=1&returnTo=%2Fsignup%2F'];
+    for (const path of invalid) expect((await send(path, { session })).status).toBe(400);
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_oauth_states').get().n).toBe(0);
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_sessions').get().n).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('redirects an in-flight legacy Kakao signup state without making a new account or session', async () => {
     const session = await guest(), start = new URL((await send('/auth/kakao/start', { session })).headers.get('Location'));
-    mockKakao(EMAIL);
-    await send(`/auth/kakao/callback?state=${start.searchParams.get('state')}&code=fixture`, { session });
-    const social = database.sqlite.prepare("SELECT * FROM site_members WHERE provider='kakao'").get();
+    database.sqlite.prepare('UPDATE site_oauth_states SET return_to=?').run('kakao-signup:/reviews/write/');
+    const response = await send(`/auth/kakao/callback?state=${start.searchParams.get('state')}&code=fixture`, { session });
+    expect(response.headers.get('Location')).toBe(signupRequired('kakao', '/reviews/write/'));
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(0);
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_member_identities').get().n).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('requires a completed active profile even for a previously connected social identity', async () => {
+    await seedLegacySocial('kakao', { complete: false });
+    const session = await guest(), start = new URL((await send('/auth/kakao/start', { session })).headers.get('Location'));
+    mockKakao();
+    const response = await send(`/auth/kakao/callback?state=${start.searchParams.get('state')}&code=fixture`, { session });
+    expect(response.headers.get('Location')).toBe(signupRequired('kakao'));
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+  });
+  it('allows separate email signup for a legacy member address without promoting it to password login', async () => {
+    const socialId = await seedLegacySocial('kakao', { email: EMAIL });
     expect((await login()).response.status).toBe(401);
     const email = await registered();
-    expect(email.member.id).not.toBe(social.id);
+    expect(email.member.id).not.toBe(socialId);
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members WHERE email=?').get(EMAIL).n).toBe(2);
     expect((await login()).session.member.id).toBe(email.member.id);
     expect(database.sqlite.prepare("SELECT password_hash FROM site_members WHERE provider='kakao'").get().password_hash).toBeNull();
@@ -733,15 +852,7 @@ describe('server-bound social login', () => {
 });
 
 async function registeredSocial(provider = 'kakao', email = 'social-link@example.invalid') {
-  const session = await guest();
-  const start = new URL((await send(`/auth/${provider}/start`, { session })).headers.get('Location'));
-  if (provider === 'google') mockGoogle(await googleToken(start.searchParams.get('nonce'), { email })); else mockKakao(email);
-  const callback = await send(`/auth/${provider}/callback?state=${start.searchParams.get('state')}&code=fixture`, { session });
-  const pending = { cookie: cookie(callback), ...(await (await send('/session', { session: { cookie: cookie(callback) } })).json()) };
-  const completed = await send('/auth/profile-complete', { method: 'POST', session: pending,
-    body: { name: '연결 회원', termsAccepted: true, privacyAccepted: true } });
-  expect(completed.status).toBe(200);
-  return { ...pending, member: (await completed.json()).member };
+  return sessionForLegacySocial(await seedLegacySocial(provider, { email }));
 }
 async function identityStart(session, provider) {
   const response = await send(`/auth/identities/${provider}/link`, { method: 'POST', session, body: {} });
@@ -766,8 +877,9 @@ describe('canonical member login methods', () => {
     const member = await registered();
     const response = await send('/auth/identities', { session: member });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ identities: [{ provider: 'email', connected: true, email: EMAIL }],
-      availableProviders: { phone: false, email: true, google: true, kakao: true } });
+    expect(await response.json()).toEqual({ identities: [{ provider: 'email', connected: true, email: EMAIL },
+      { provider: 'phone', connected: true, email: null, phone: `010-****-${member.member.phone.slice(-4)}` }],
+      availableProviders: { phone: true, email: true, google: true, kakao: true } });
     expect((await send('/auth/identities')).status).toBe(401);
     const text = await (await send('/auth/identities', { session: member })).text();
     expect(text).not.toMatch(/provider_subject|password|csrf|token_hash|member_id/);
@@ -793,7 +905,7 @@ describe('canonical member login methods', () => {
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(1);
     expect(database.sqlite.prepare('SELECT * FROM site_members WHERE id=?').get(member.member.id)).toEqual(original);
     const identities = (await (await send('/auth/identities', { session: member })).json()).identities;
-    expect(identities.map(row => row.provider)).toEqual(['email', provider]);
+    expect(identities.map(row => row.provider)).toEqual(['email', provider, 'phone']);
     expect((await send(`/auth/identities/${provider}/link`, { method: 'POST', session: member, body: {} })).status).toBe(409);
     await send('/auth/logout', { method: 'POST', session: member });
     const anonymous = await guest(), loginStart = new URL((await send(`/auth/${provider}/start`, { session: anonymous })).headers.get('Location'));
@@ -894,12 +1006,13 @@ describe('canonical member login methods', () => {
     const member = await registeredSocial(), proof = await emailIdentityProof(member, 'link-only@example.invalid');
     database.sqlite.prepare('UPDATE site_sessions SET member_id=NULL WHERE member_id=?').run(member.member.id);
     const response = await send('/auth/signup', { method: 'POST', session: member,
-      body: { registrationToken: proof.registrationToken, password: PASSWORD, passwordConfirm: PASSWORD, name: '중복 금지', termsAccepted: true, privacyAccepted: true } });
+      body: { registrationToken: proof.registrationToken, password: PASSWORD, passwordConfirm: PASSWORD, name: '중복 금지',
+        ...(await verifiedSignupPhone({ env, session: member, origin: ORIGIN })), termsAccepted: true, privacyAccepted: true } });
     expect(response.status).toBe(409);
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(1);
   });
   it('refuses a verified email already owned by another canonical member without merging either account', async () => {
-    const owner = await registered(), social = await registeredSocial('kakao', EMAIL), proof = await emailIdentityProof(social, EMAIL);
+    const social = await registeredSocial('kakao', EMAIL), owner = await registered(), proof = await emailIdentityProof(social, EMAIL);
     const response = await send('/auth/identities/email/link', { method: 'POST', session: social,
       body: { registrationToken: proof.registrationToken, password: PASSWORD, passwordConfirm: PASSWORD } });
     expect(response.status).toBe(409);
@@ -927,7 +1040,7 @@ describe('canonical member login methods', () => {
     expect(response.status).toBe(200);
   });
   it('allows only one concurrent member to attach the same verified email credential', async () => {
-    const first = await registeredSocial('google'), second = await registeredSocial('kakao');
+    const first = await registeredSocial('google'), second = await registeredSocial('kakao', 'kakao-race@example.invalid');
     const email = 'concurrent-link@example.invalid';
     const one = await emailIdentityProof(first, email), two = await emailIdentityProof(second, email);
     const responses = await Promise.all([[first, one], [second, two]].map(([session, proof]) => send('/auth/identities/email/link', {
@@ -956,11 +1069,11 @@ describe('canonical member login methods', () => {
     expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_sessions WHERE member_id=? AND revoked_at IS NULL').get(member.member.id).n).toBe(0);
   });
   it('backfills legacy identity ownership idempotently without replacing an existing owner', async () => {
-    const member = await registered(), before = database.sqlite.prepare('SELECT * FROM site_member_identities').get();
+    const member = await registered(), before = database.sqlite.prepare('SELECT * FROM site_member_identities ORDER BY provider').all();
     const migration = readFileSync(new URL('../migrations/0026_site_member_identities.sql', import.meta.url), 'utf8');
     database.sqlite.exec(migration); database.sqlite.exec(migration);
-    expect(database.sqlite.prepare('SELECT * FROM site_member_identities').get()).toEqual(before);
-    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_member_identities').get().n).toBe(1);
+    expect(database.sqlite.prepare('SELECT * FROM site_member_identities ORDER BY provider').all()).toEqual(before);
+    expect(database.sqlite.prepare('SELECT COUNT(*) n FROM site_member_identities').get().n).toBe(2);
     expect((await login()).session.member.id).toBe(member.member.id);
   });
 });

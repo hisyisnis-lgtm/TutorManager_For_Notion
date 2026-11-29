@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, forwardRef } from 'react';
 import { toast } from 'sonner';
 import { useSearchParams } from 'react-router-dom';
-import { CaretLeftIcon, CaretRightIcon, CaretDownIcon, DownloadSimpleIcon, ImageIcon, StackIcon, ClockIcon, MapPinIcon } from '@phosphor-icons/react';
+import { CaretLeftIcon, CaretRightIcon, ImageIcon, StackIcon, CalendarBlankIcon } from '@phosphor-icons/react';
 import { Button } from '../components/shadcn/button';
 import {
   DropdownMenu,
@@ -18,13 +18,15 @@ import { CLASSES_DB, parseClass } from '../api/classes.js';
 import { parseLessonLog, isEmpty } from '../api/lessonLogs.js';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
+import EmptyState from '../components/ui/EmptyState.jsx';
+import { ABOVE_BOTTOM_NAV } from '../constants/styles.js';
 import LessonLogBody from '../components/lessonLogs/LessonLogBody.jsx';
+import StudentDetailAvatar from '../components/students/StudentDetailAvatar.jsx';
 import PullToRefresh from '../components/ui/PullToRefresh.jsx';
 import { stripEmoji } from '../utils/stringUtils.js';
 import {
-  PRIMARY,
   TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY,
-  BG_CARD, BORDER_SUBTLE, BORDER_NEUTRAL,
+  BG_CARD, BORDER_NEUTRAL,
 } from '../constants/theme.js';
 
 import { KST, formatDuration } from '../utils/dateUtils.js';
@@ -63,21 +65,17 @@ export default function TomorrowPrepPage({ dayOffset = 1 }) {
   const dayLabel = dayOffset === 0 ? '오늘' : '내일';
   const [searchParams] = useSearchParams();
   const focusStudentId = searchParams.get('student');
-  const { studentNameMap } = useData();
+  const { studentNameMap, students = [] } = useData();
   const [slides, setSlides] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
-  // 콜드 스타트(마스터 캐시 없음)로 직진하면 load 시점에 이름 맵이 비어 전부 '학생'으로
-  // 굳던 문제 — 맵이 늦게 도착해도 슬라이드 이름을 재해석해 갱신한다.
-  useEffect(() => {
-    setSlides((prev) => prev.map((s) => {
-      if (!s.studentId) return s;   // 학생없는 수업 — 이름은 수업명 그대로 둔다
-      const name = stripEmoji(studentNameMap[s.studentId] || '') || s.studentName;
-      return name === s.studentName ? s : { ...s, studentName: name };
-    }));
-  }, [studentNameMap]);
+  const withStudentName = slide => slide ? {
+    ...slide,
+    studentName: stripEmoji(studentNameMap[slide.studentId] || '') || slide.studentName,
+    studentGender: slide.studentId ? students.find(student => student.id === slide.studentId)?.gender : null,
+  } : null;
 
   // 홈의 '오늘 수업' 줄에서 `?student=`로 넘어오면 그 학생 카드에서 **시작**한다.
   // 이펙트에서 scrollTo로 점프하는 방식은 emblaApi 도착 타이밍에 따라 첫 카드가
@@ -304,8 +302,9 @@ export default function TomorrowPrepPage({ dayOffset = 1 }) {
     if (!node || downloading) return;
     setDownloading(true);
     try {
+      await waitForPrepAvatarMedia(node);
       const dataUrl = await domToPng(node, { scale: 2, backgroundColor: BG_CARD });
-      const slide = slides[index];
+      const slide = withStudentName(slides[index]);
       const dateTag = slide?.classes?.[0]?.datetime
         ? new Date(slide.classes[0].datetime).toLocaleDateString('en-CA', { timeZone: KST }).slice(5)
         : tomorrowStr.slice(5);
@@ -324,6 +323,7 @@ export default function TomorrowPrepPage({ dayOffset = 1 }) {
     if (!batchRef.current || downloading) return;
     setDownloading(true);
     try {
+      await waitForPrepAvatarMedia(batchRef.current);
       const dataUrl = await domToPng(batchRef.current, { scale: 2, backgroundColor: BG_CARD });
       triggerDownload(dataUrl, `${dayLabel}수업준비_${tomorrowStr.slice(5)}.png`);
       toast.success(`전체 ${slides.length}명 일지를 저장했어요`);
@@ -349,9 +349,7 @@ export default function TomorrowPrepPage({ dayOffset = 1 }) {
           <Button onClick={load}>다시 시도</Button>
         </div>
       ) : slides.length === 0 ? (
-        <p className="text-center" style={{ fontSize: 14, color: TEXT_TERTIARY, padding: '64px 0' }}>
-          {dayLabel} 예정된 수업이 없습니다.
-        </p>
+        <EmptyState icon={<CalendarBlankIcon size={18} weight="bold" />} title={`${dayLabel} 예정된 수업이 없어요`} description="수업 일정은 캘린더에서 확인할 수 있어요." />
       ) : (
         <>
           {/* Embla 캐러셀 — 드래그/스냅/끝 러버밴드.
@@ -363,9 +361,9 @@ export default function TomorrowPrepPage({ dayOffset = 1 }) {
             style={{
               flex: '1 1 0',
               minHeight: 0,
-              marginTop: 12,
+              marginTop: 0,
               // 하단 ◀1/N▶ 컨트롤(bottom 80+safe, 높이 ~64) + BottomNav 공간 확보.
-              marginBottom: 'calc(160px + env(safe-area-inset-bottom))',
+              marginBottom: 'calc(124px + env(safe-area-inset-bottom))',
             }}
           >
             <div style={{ display: 'flex', height: '100%' }}>
@@ -373,40 +371,13 @@ export default function TomorrowPrepPage({ dayOffset = 1 }) {
                 <div
                   key={s.key ?? s.studentId}
                   // 상하 여백(12px): 카드 그림자가 캐러셀 overflow-hidden에 잘리지 않도록 공간 확보.
-                  style={{ flex: '0 0 100%', minWidth: 0, boxSizing: 'border-box', padding: '12px 16px', height: '100%' }}
+                  style={{ flex: '0 0 100%', minWidth: 0, boxSizing: 'border-box', padding: '20px 20px 0', height: '100%' }}
                 >
                   <div style={{ position: 'relative', height: '100%' }}>
                     {/* 고정 헤더 + 스크롤 본문 카드 */}
-                    <FillLogCard slide={s} />
+                    <FillLogCard slide={withStudentName(s)} downloading={downloading} onDownloadOne={handleDownloadOne} onDownloadAll={handleDownloadAll} />
 
-                    {/* 이미지 저장 — 카드 우상단 (이 일지만 / 일괄 저장) */}
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild disabled={downloading}>
-                        <button
-                          type="button"
-                          aria-label="이미지 저장"
-                          style={{
-                            position: 'absolute', top: 14, right: 14, zIndex: 3,
-                            padding: 8, background: 'none', border: 'none',
-                            color: PRIMARY, cursor: 'pointer',
-                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                            opacity: downloading ? 0.5 : 1,
-                          }}
-                        >
-                          <DownloadSimpleIcon size={20} weight="bold" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem onSelect={handleDownloadOne}>
-                          <ImageIcon size={16} />
-                          이 일지만 저장
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onSelect={handleDownloadAll}>
-                          <StackIcon size={16} />
-                          일괄 저장
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
+
                   </div>
                 </div>
               ))}
@@ -428,7 +399,7 @@ export default function TomorrowPrepPage({ dayOffset = 1 }) {
           }}
         >
           {slides.map((s, i) => (
-            <LogCard key={s.key ?? s.studentId} ref={(el) => { cardRefs.current[i] = el; }} slide={s} />
+            <LogCard key={s.key ?? s.studentId} ref={(el) => { cardRefs.current[i] = el; }} slide={withStudentName(s)} />
           ))}
         </div>
       )}
@@ -438,9 +409,9 @@ export default function TomorrowPrepPage({ dayOffset = 1 }) {
         <div
           style={{
             position: 'fixed', left: 0, right: 0, zIndex: 45,
-            bottom: 'calc(80px + env(safe-area-inset-bottom))',
-            padding: '8px 40px',
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            bottom: ABOVE_BOTTOM_NAV,
+            padding: '0 20px',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 20,
             maxWidth: 512, margin: '0 auto',
             pointerEvents: 'none',
           }}
@@ -451,8 +422,8 @@ export default function TomorrowPrepPage({ dayOffset = 1 }) {
             disabled={!canPrev}
             aria-label="이전"
             style={{
-              width: 48, height: 48, background: 'none', border: 'none',
-              color: canPrev ? PRIMARY : BORDER_NEUTRAL,
+              width: 44, height: 44, background: BG_CARD, border: `1px solid ${BORDER_NEUTRAL}`, borderRadius: 12,
+              color: canPrev ? TEXT_PRIMARY : BORDER_NEUTRAL,
               cursor: canPrev ? 'pointer' : 'default', pointerEvents: 'auto',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
             }}
@@ -470,8 +441,8 @@ export default function TomorrowPrepPage({ dayOffset = 1 }) {
             disabled={!canNext}
             aria-label="다음"
             style={{
-              width: 48, height: 48, background: 'none', border: 'none',
-              color: canNext ? PRIMARY : BORDER_NEUTRAL,
+              width: 44, height: 44, background: BG_CARD, border: `1px solid ${BORDER_NEUTRAL}`, borderRadius: 12,
+              color: canNext ? TEXT_PRIMARY : BORDER_NEUTRAL,
               cursor: canNext ? 'pointer' : 'default', pointerEvents: 'auto',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
             }}
@@ -484,42 +455,42 @@ export default function TomorrowPrepPage({ dayOffset = 1 }) {
   );
 }
 
+/** 사진 조회와 실제 이미지 로드가 끝난 뒤 캡처한다. 준비 중인 사진을 기본 아이콘으로 저장하지 않는다. */
+export function waitForPrepAvatarMedia(node, timeout = 30000) {
+  const ready = () => !node.querySelector('[data-student-avatar-loading="true"]')
+    && Array.from(node.querySelectorAll('img')).every(image => image.complete);
+  if (ready()) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let settleTimer;
+    const finish = error => {
+      observer.disconnect();
+      clearTimeout(timer);
+      clearTimeout(settleTimer);
+      node.removeEventListener('load', check, true);
+      node.removeEventListener('error', check, true);
+      if (error) reject(error); else resolve();
+    };
+    // load/error의 React 상태 갱신까지 한 턴 기다려 실패한 사진 대신 fallback을 캡처한다.
+    const check = () => {
+      clearTimeout(settleTimer);
+      if (ready()) settleTimer = setTimeout(() => { if (ready()) finish(); }, 0);
+    };
+    const observer = new window.MutationObserver(check);
+    const timer = setTimeout(() => finish(new Error('프로필 사진을 불러오는 중이에요. 잠시 후 다시 저장해 주세요.')), timeout);
+    observer.observe(node, { attributes: true, childList: true, subtree: true });
+    node.addEventListener('load', check, true);
+    node.addEventListener('error', check, true);
+    check();
+  });
+}
+
 /** 카드 헤더 — 학생명 + 내일 수업 시간/장소 (구분선 포함). 화면/캡처 공용. */
 function LogCardHead({ slide }) {
-  return (
-    <div style={{ borderBottom: `1px solid ${BORDER_SUBTLE}`, paddingBottom: 14 }}>
-      <p style={{ fontSize: 20, fontWeight: 700, color: TEXT_PRIMARY, margin: 0, lineHeight: 1.2 }}>
-        {slide.studentName}
-      </p>
-      <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {slide.classes.map((c) => (
-          // 장소는 시간 **아랫줄** — 한 줄에 붙이면 "온라인 (Zoom/화상)"이 잘렸다(2026-08-31 지적).
-          // 아랫줄은 전폭을 쓰므로 잘릴 일이 없고, 말줄임은 극단 케이스 안전망으로만 남긴다.
-          <div key={c.id} style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'nowrap' }}>
-              <ClockIcon size={16} weight="fill" color={PRIMARY} style={{ flexShrink: 0 }} />
-              <span className="tabular-nums" style={{ fontSize: 15, fontWeight: 700, color: TEXT_PRIMARY, flexShrink: 0, whiteSpace: 'nowrap' }}>
-                {fmtTimeOnly(c.datetime)}{c.endTime && `~${fmtTimeOnly(c.endTime)}`}
-              </span>
-              {c.duration && (
-                <span className="tabular-nums" style={{ fontSize: 12, color: TEXT_TERTIARY, flexShrink: 0, whiteSpace: 'nowrap' }}>
-                  ({formatDuration(parseInt(c.duration))})
-                </span>
-              )}
-            </div>
-            {c.location && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                <MapPinIcon size={16} weight="fill" color={PRIMARY} style={{ flexShrink: 0 }} />
-                <span style={{ fontSize: 14, fontWeight: 600, color: TEXT_SECONDARY, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {stripEmoji(c.location)}
-                </span>
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+  return <div className="pb-4 text-center">
+    <StudentDetailAvatar studentId={slide.studentId} name={slide.studentName} gender={slide.studentGender} />
+    <h1 className="text-xl font-semibold leading-8">{slide.studentName}</h1>
+    <div className="mt-1 space-y-1">{slide.classes.map(cls => <p key={cls.id} className="text-sm leading-[22px] text-muted-foreground tabular-nums">{fmtTimeOnly(cls.datetime)}{cls.endTime && `–${fmtTimeOnly(cls.endTime)}`}{cls.duration && ` · ${formatDuration(parseInt(cls.duration))}`}{cls.location && ` · ${stripEmoji(cls.location)}`}</p>)}</div>
+  </div>;
 }
 
 /**
@@ -530,36 +501,13 @@ function LogCardHead({ slide }) {
 function LogCardBody({ slide }) {
   const log = slide.prevLog;
   const blank = !log || isEmpty(log);
-  if (blank) {
-    return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {slide.prevClassDate && (
-          <p className="tabular-nums" style={{ fontSize: 12, color: TEXT_TERTIARY, margin: 0 }}>
-            직전 수업: {fmtDateOnly(slide.prevClassDate)}
-          </p>
-        )}
-        <p style={{ fontSize: 14, color: TEXT_TERTIARY, textAlign: 'center', padding: '24px 0', margin: 0 }}>
-          {slide.prevClassDate
-            ? '직전 수업 일지가 아직 작성되지 않았어요.'
-            : slide.studentId
-            ? '직전 수업이 없습니다.'
-            /* 그룹수업·게스트 상담 — 학생이 연결돼 있지 않아 직전 일지를 찾을 상대가 없다 */
-            : '학생이 연결되지 않아 직전 일지를 찾을 수 없어요.'}
-        </p>
-      </div>
-    );
-  }
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {slide.prevClassDate && (
-        <p className="tabular-nums" style={{ fontSize: 12, color: TEXT_TERTIARY, margin: 0 }}>
-          직전 수업: {fmtDateOnly(slide.prevClassDate)}
-        </p>
-      )}
-      {/* 일지 상세(LessonLogDetailPage)와 같은 본문 — 마크업을 두 벌 두지 않는다 */}
-      <LessonLogBody log={log} />
+  return <section className={blank ? 'py-4' : 'rounded-xl bg-white p-4'}>
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+      <h2 className="text-[17px] font-semibold leading-6">직전 수업</h2>
+      {slide.prevClassDate && <p className="text-sm leading-[22px] text-muted-foreground tabular-nums">{fmtDateOnly(slide.prevClassDate)}</p>}
     </div>
-  );
+    {blank ? <p className="py-5 text-center text-sm leading-[22px] text-muted-foreground">{slide.prevClassDate ? '직전 수업 일지가 아직 작성되지 않았어요.' : slide.studentId ? '직전 수업이 없어요.' : '학생이 연결되지 않아 직전 일지를 찾을 수 없어요.'}</p> : <LessonLogBody log={log} />}
+  </section>;
 }
 
 /**
@@ -568,65 +516,20 @@ function LogCardBody({ slide }) {
  * iOS 네이티브 바운스로 끝에서 당겼다 돌아오는 느낌을 살린다.
  * 더 볼 내용이 있으면 하단에 페이드 + ⌄ 스크롤 안내를 표시한다.
  */
-function FillLogCard({ slide }) {
-  const scrollRef = useRef(null);
-  const [hasMore, setHasMore] = useState(false);
-
-  const checkScroll = useCallback(() => {
-    const el = scrollRef.current;
-    setHasMore(!!el && el.scrollHeight - el.scrollTop - el.clientHeight > 8);
-  }, []);
-
-  useEffect(() => { checkScroll(); }, [checkScroll, slide]);
-
-  return (
-    <div
-      style={{
-        height: '100%', display: 'flex', flexDirection: 'column', position: 'relative',
-        background: BG_CARD, borderRadius: 12, boxShadow: 'var(--shadow-card)', overflow: 'hidden',
-      }}
-    >
-      {/* 고정 헤더 (배경 있음 — 본문이 뒤로 스크롤돼도 겹치지 않음) */}
-      <div style={{ flexShrink: 0, background: BG_CARD, padding: '24px 24px 0' }}>
-        <LogCardHead slide={slide} />
-      </div>
-
-      {/* 네이티브 세로 스크롤 본문 — iOS 바운스(당겼다 돌아옴) 활용.
-          contain은 주지 않아 바운스를 살리고, 페이지 전파는 전역 body contain + 고정 뷰포트가 차단. */}
-      <div
-        ref={scrollRef}
-        onScroll={checkScroll}
-        className="hide-scrollbar"
-        style={{
-          flex: 1, minHeight: 0, overflowY: 'auto',
-          WebkitOverflowScrolling: 'touch',
-          padding: '16px 24px 24px',
-        }}
-      >
-        <LogCardBody slide={slide} />
-      </div>
-
-      {/* 하단 스크롤 안내 — 더 볼 내용이 있을 때만 */}
-      {hasMore && (
-        <div
-          aria-hidden="true"
-          style={{
-            position: 'absolute', left: 0, right: 0, bottom: 0, height: 60,
-            borderRadius: '0 0 12px 12px',
-            background: `linear-gradient(to bottom, rgba(255,255,255,0), ${BG_CARD} 65%)`,
-            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-end',
-            gap: 1, paddingBottom: 6, pointerEvents: 'none',
-          }}
-        >
-          <span style={{ fontSize: 11, fontWeight: 600, color: TEXT_TERTIARY, lineHeight: 1 }}>더보기</span>
-          <CaretDownIcon
-            size={16} weight="bold" color={TEXT_TERTIARY}
-            style={{ animation: 'tprep-scroll-hint 1.4s ease-in-out infinite' }}
-          />
-        </div>
-      )}
+function FillLogCard({ slide, downloading, onDownloadOne, onDownloadAll }) {
+  return <div className="flex h-full min-h-0 flex-col">
+    <LogCardHead slide={slide} />
+    <div className="min-h-0 flex-1 overflow-y-auto pb-6" style={{ WebkitOverflowScrolling: 'touch' }}>
+      <LogCardBody slide={slide} />
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild disabled={downloading}><Button variant="outline" block size="lg" className="mt-4">이미지 저장</Button></DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={onDownloadOne}><ImageIcon size={18} weight="bold" />이 일지만 저장</DropdownMenuItem>
+          <DropdownMenuItem onSelect={onDownloadAll}><StackIcon size={18} weight="bold" />일괄 저장</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
-  );
+  </div>;
 }
 
 /** off-screen 캡처용 카드 — 전체 내용을 한 장으로 (스크롤 없음). */

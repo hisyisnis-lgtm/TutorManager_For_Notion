@@ -1,4 +1,3 @@
-import { invalidateStudentReads } from './studentRequest.js';
 import { WORKER_URL } from '../config.js';
 import { getToken, handleTeacherAuthExpiry } from './authUtils.js';
 import { getAuthRevision, subscribeAuthChanges } from './authState.js';
@@ -7,14 +6,17 @@ import { getAuthRevision, subscribeAuthChanges } from './authState.js';
 // Notion API는 통합 토큰당 평균 초당 ~3회 제한이 있다. 강사앱은 화면 진입 시
 // 여러 쿼리를 동시에 쏘고(DataContext 3개 병렬, queryAll 페이지네이션,
 // TomorrowPrepPage의 학생 수만큼 병렬 조회 등) 버스트로 한도를 넘겨 429를 받았다.
-// 모든 Notion 호출이 notionFetch 한 곳을 거치므로, 여기서 평균 발송 속도를 한도
-// 아래로 페이싱하면 어느 화면에서 몇 개를 쏘든 429가 원천적으로 발생하지 않는다.
+// 모든 Notion 호출을 notionFetch에서 페이싱한다. 다른 세션과 공유하는 분당 예산도
+// 있으므로 429를 받으면 Retry-After 동안 이 앱의 후속 요청까지 함께 멈춘다.
 //
 // 토큰버킷: 용량만큼은 즉시 통과(평소 ≤3개 화면은 지연 0), 소진되면 ~REFILL마다
 // 1개씩 충전되는 속도로 페이싱. 워커측 Retry-After backoff는 다른 세션·자동알림
 // 스크립트와 토큰을 공유해 생기는 충돌을 막는 사후 방어선으로 그대로 둔다.
 const BUCKET_CAPACITY = 3;
 const REFILL_INTERVAL_MS = 350; // ≈ 2.8 req/s — Notion 평균 3/s 한도 아래 안전마진
+const INLINE_RETRY_LIMIT_MS = 5000;
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+const MAX_ERROR_BODY_BYTES = 8192;
 
 // 단일 요청이 이보다 오래 매달리면 중단한다. 네트워크가 끊기거나 Notion이 연결을
 // 물고 놓지 않을 때 스피너가 몇 분씩 도는 것을 막는 안전망. 워커측 429 backoff가
@@ -24,6 +26,7 @@ const REQUEST_TIMEOUT_MS = 25000;
 
 let tokens = BUCKET_CAPACITY;
 let lastRefill = Date.now();
+let cooldownUntil = 0;
 const waiters = [];
 let pumpTimer = null;
 
@@ -37,11 +40,17 @@ function refillTokens() {
 }
 
 function pump() {
+  if (pumpTimer !== null) clearTimeout(pumpTimer);
   pumpTimer = null;
   refillTokens();
+  const cooldownMs = cooldownUntil - Date.now();
+  if (cooldownMs > 0) {
+    if (waiters.length > 0) pumpTimer = setTimeout(pump, Math.min(cooldownMs, MAX_TIMER_DELAY_MS));
+    return;
+  }
   while (tokens >= 1 && waiters.length > 0) {
     tokens -= 1;
-    waiters.shift()(); // resolve()
+    waiters.shift().resolve();
   }
   if (waiters.length > 0 && pumpTimer === null) {
     const wait = Math.max(0, REFILL_INTERVAL_MS - (Date.now() - lastRefill)) + 1;
@@ -49,10 +58,65 @@ function pump() {
   }
 }
 
+function applyCooldown(waitMs) {
+  cooldownUntil = Math.max(cooldownUntil, Date.now() + waitMs);
+  if (cooldownUntil - Date.now() > INLINE_RETRY_LIMIT_MS) {
+    // 다른 요청이 제한을 연장하면 이미 대기 중인 자동 재시도도 오래 매달리지 않는다.
+    for (let index = 0; index < waiters.length;) {
+      if (waiters[index].automaticRetry) waiters.splice(index, 1)[0].reject(rateLimitError());
+      else index += 1;
+    }
+  }
+  // 대기 중인 요청만 타이머를 유지한다. 다음 요청도 acquireToken에서 이 시각을 확인한다.
+  pump();
+}
+
+function rateLimitError() {
+  const error = new Error('요청이 많아 잠시 후 다시 시도해 주세요.');
+  error.status = 429;
+  error.retryAfter = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
+  return error;
+}
+
+async function readRateLimitData(res) {
+  const reader = res.body?.getReader();
+  if (!reader) return null;
+  const decoder = new globalThis.TextDecoder();
+  let bytes = 0, text = '', timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    reader.cancel().catch(() => {});
+  }, INLINE_RETRY_LIMIT_MS);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_ERROR_BODY_BYTES) {
+        reader.cancel().catch(() => {});
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    if (timedOut) return null;
+    const data = JSON.parse(text + decoder.decode());
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock();
+  }
+}
+
 /** 토큰 1개를 확보할 때까지 대기 (FIFO). 토큰이 있으면 즉시 resolve. */
-function acquireToken() {
-  return new Promise((resolve) => {
-    waiters.push(resolve);
+function acquireToken(automaticRetry = false) {
+  return new Promise((resolve, reject) => {
+    if (automaticRetry && cooldownUntil - Date.now() > INLINE_RETRY_LIMIT_MS) {
+      reject(rateLimitError());
+      return;
+    }
+    waiters.push({ resolve, reject, automaticRetry });
     pump();
   });
 }
@@ -65,7 +129,6 @@ let readGeneration = 0;
 const captureNotionAuth = () => ({ bearer: getToken(), revision: getAuthRevision() });
 
 function invalidatePendingReads() {
-  invalidateStudentReads();
   readGeneration += 1;
   pendingReads.clear();
 }
@@ -101,7 +164,12 @@ function notionFetch(method, path, body, auth = captureNotionAuth(), generation 
 
 async function performNotionFetch(method, path, bodyText, attempt, auth, readOnly) {
   const { bearer, revision } = auth;
-  await acquireToken();
+  try {
+    await acquireToken(attempt > 0);
+  } catch (error) {
+    assertCurrentAuth(auth);
+    throw error;
+  }
   assertCurrentAuth({ bearer, revision });
 
   // 타임아웃: 요청이 REQUEST_TIMEOUT_MS를 넘기면 abort. 쓰기(POST/PATCH)는 서버에
@@ -127,19 +195,29 @@ async function performNotionFetch(method, path, bodyText, attempt, auth, readOnl
   } finally {
     clearTimeout(timer);
   }
-  assertCurrentAuth(auth);
-
-  // Notion rate limit(429): 워커가 이미 Retry-After backoff 재시도를 하지만, 그래도
-  // 드물게 올라오면 읽기만 한 번 더 backoff 재시도한다. 쓰기는 자동 재시도하지 않는다.
-  if (readOnly && res.status === 429 && attempt < 2) {
+  // Retry-After는 분당 예산 초기화까지 5초보다 길 수 있다. 전체 값을 큐에 반영하고
+  // 짧은 읽기만 최대 2회 재시도한다. 쓰기와 긴 대기는 즉시 오류로 안내한다.
+  if (res.status === 429) {
     const retryAfter = Number(res.headers.get('Retry-After'));
-    const waitMs = Math.min(
-      (Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 2 ** attempt) * 1000,
-      5000,
-    );
-    await new Promise((r) => setTimeout(r, waitMs));
-    return performNotionFetch(method, path, bodyText, attempt + 1, auth, readOnly);
+    const waitMs = Math.ceil((Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 2 ** attempt) * 1000);
+    applyCooldown(waitMs);
+    assertCurrentAuth(auth);
+    // 오류 메타데이터만 한 번, 최대 8KB 읽는다. 제한된 연결은 기다려도 복구되지 않는다.
+    const data = await readRateLimitData(res);
+    assertCurrentAuth(auth);
+    if (data?.retryable === false || data?.additional_data?.rate_limit_reason === 'public_api_request_blocked') {
+      const error = new Error('Notion API 접근이 제한되었어요. 관리자에게 문의해 주세요.');
+      error.status = 429;
+      error.retryable = false;
+      throw error;
+    }
+    const cooldownMs = cooldownUntil - Date.now();
+    if (data && readOnly && attempt < 2 && cooldownMs <= INLINE_RETRY_LIMIT_MS) {
+      return performNotionFetch(method, path, bodyText, attempt + 1, auth, readOnly);
+    }
+    throw rateLimitError();
   }
+  assertCurrentAuth(auth);
 
   if (res.status === 401) {
     handleTeacherAuthExpiry(bearer);
@@ -153,7 +231,9 @@ async function performNotionFetch(method, path, bodyText, attempt, auth, readOnl
 
   if (!res.ok) {
     const message = data?.message || data?.error || `HTTP ${res.status}`;
-    throw new Error(`Notion API 오류: ${message}`);
+    const error = new Error(`Notion API 오류: ${message}`);
+    error.status = res.status;
+    throw error;
   }
 
   return data;
@@ -206,6 +286,11 @@ export async function queryPage(databaseId, filter, sorts, cursor, pageSize = 30
 
 export async function getPage(pageId) {
   return notionFetch('GET', `/v1/pages/${pageId}`);
+}
+
+/** Read-only schema inspection for features that require prepared ledger formulas. */
+export async function getDatabase(databaseId) {
+  return notionFetch('GET', `/v1/databases/${databaseId}`);
 }
 
 export async function createPage(databaseId, properties) {

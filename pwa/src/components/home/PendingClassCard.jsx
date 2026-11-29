@@ -4,19 +4,15 @@ import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 
 import { CheckIcon } from '@phosphor-icons/react';
+import { Button } from '../shadcn/button';
 import { createLessonLog, fetchLogsByClassIds } from '../../api/lessonLogs.js';
 import { invalidateCache } from '../../hooks/useCachedResource.js';
 import { formatTime,
   KST } from '../../utils/dateUtils.js';
-import { PRIMARY,
-  TEXT_PRIMARY,
-  TEXT_SECONDARY,
-  TEXT_TERTIARY,
-  GRAY_100,
-  TEXT_INACTIVE } from '../../constants/theme.js';
+import { TEXT_PRIMARY, TEXT_SECONDARY } from '../../constants/theme.js';
 
 // hwRequired=false(비VIP·학생 없는 수업)면 숙제 버튼을 아예 내지 않는다 — 눌러봐야 출제 폼에서 막히는 막다른 길이었다.
-export default function PendingClassCard({ cls, studentName, hwDone, hwRequired = true }) {
+export default function PendingClassCard({ cls, studentName, hwDone, hwRequired = true, compact = false }) {
   const navigate = useNavigate();
   const [creatingLog, setCreatingLog] = useState(false);
 
@@ -77,78 +73,34 @@ export default function PendingClassCard({ cls, studentName, hwDone, hwRequired 
     }
   };
 
-  // 아직 안 한 일(숙제 부여·일지 작성) — **흰 면 + 테두리**로 카드 위에 얹힌 버튼처럼 세운다.
-  // 회색 면은 카드 배경에 가라앉아 '이미 끝난 것'으로 읽힌다(2026-08-27 지적).
-  // ⛔ 연한 브랜드 면(PRIMARY_BG)으로 채우지 말 것(design_system §18-1) — 강조는 글자색으로.
-  const activeBtn = {
-    flex: 1, height: 40, borderRadius: 10,
-    background: '#fff', color: PRIMARY,
-    fontSize: 13, fontWeight: 600,
-    display: 'flex', alignItems: 'center', justifyContent: 'center',
-    border: 'none', boxShadow: 'var(--shadow-border)', cursor: 'pointer',
-    transition: 'background-color 150ms ease-out',
-  };
-  const doneBtn = {
-    flex: 1, height: 40, borderRadius: 10,
-    background: GRAY_100, color: TEXT_INACTIVE,
-    fontSize: 13, fontWeight: 600,
-    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4,
-    border: 'none', cursor: 'default',
-  };
-  // 이미 일지가 있어 '고치러 가는' 버튼 — 할 일이 아니라 회색 면에 가라앉힌다.
-  // 위 doneBtn('숙제 부여 완료')과 같은 층이다.
-  const editBtn = {
-    flex: 1, height: 40, borderRadius: 10,
-    background: GRAY_100, color: TEXT_SECONDARY,
-    fontSize: 13, fontWeight: 600,
-    display: 'flex', alignItems: 'center', justifyContent: 'center',
-    border: 'none', cursor: 'pointer',
-  };
+  const timeLabel = timeStr + (endTimeStr ? '–' + endTimeStr : '');
+
+  if (compact) {
+    const needsLog = !logDone;
+    return (
+      <div className="flex min-h-16 items-center gap-3 py-2">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[15px] font-semibold leading-[22px]" style={{ color: TEXT_PRIMARY }}>{studentName || cls.title || '학생 미정'}</p>
+          <p className="mt-1 text-xs leading-[18px] tabular-nums" style={{ color: TEXT_SECONDARY }}>{timeLabel}</p>
+        </div>
+        <Button variant="secondary" className="min-h-11 shrink-0 text-sm font-semibold" onClick={needsLog ? handleLogClick : handleHwClick} disabled={creatingLog}>
+          {creatingLog ? '생성 중…' : needsLog ? '일지 작성' : '숙제 부여'}
+        </Button>
+      </div>
+    );
+  }
 
   return (
-    <div
-      style={{
-        borderRadius: 16, background: '#fff', boxShadow: 'var(--shadow-border)',
-        padding: '14px 16px',
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <p style={{ fontSize: 14, fontWeight: 600, color: TEXT_PRIMARY, margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {studentName || cls.title || '학생 미정'}
-          </p>
-          <p style={{ fontSize: 12, color: TEXT_TERTIARY, margin: '2px 0 0' }} className="tabular-nums">
-            {timeStr}{endTimeStr && `–${endTimeStr}`} 수업 완료
-          </p>
-        </div>
-        {/* ⛔ '완료'(직접 치우기) 버튼은 없앴다(2026-08-27).
-            이 목록은 **오늘 수업만** 조회해서 자정이 지나면 저절로 사라지고,
-            숙제 부여·일지 작성이 둘 다 끝나도 즉시 사라진다. 치울 길은 전체 목록 화면의 '모두 완료'에 남아 있다. */}
+    <div className="py-4">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <p className="min-w-0 flex-1 text-base font-semibold" style={{ color: TEXT_PRIMARY }}>{studentName || cls.title || '학생 미정'}</p>
+        <p className="shrink-0 text-sm tabular-nums" style={{ color: TEXT_SECONDARY }}>{timeLabel}</p>
       </div>
-      <div style={{ display: 'flex', gap: 8 }}>
-        {hwRequired && (
-        <button
-          onClick={handleHwClick}
-          disabled={hwDone}
-          className={hwDone ? '' : 'transition-[background-color] duration-150 ease-out'}
-          style={hwDone ? doneBtn : activeBtn}
-        >
-          {hwDone && (
-            <span style={{ display: 'inline-flex', animation: 'badge-in 300ms var(--ease-out) both' }}>
-              <CheckIcon size={16} weight="bold" />
-            </span>
-          )}
-          {hwDone ? '숙제 부여 완료' : '숙제 부여'}
-        </button>
-        )}
-        <button
-          onClick={handleLogClick}
-          disabled={creatingLog}
-          className={creatingLog ? '' : 'transition-[background-color] duration-150 ease-out'}
-          style={logDone ? editBtn : { ...activeBtn, opacity: creatingLog ? 0.5 : 1 }}
-        >
-          {creatingLog ? '생성 중...' : logDone ? '일지 수정' : '일지 작성'}
-        </button>
+      <div className="flex items-center gap-2.5">
+        {hwRequired && (hwDone ? (
+          <span className="flex min-h-11 flex-1 items-center justify-center gap-1.5 text-sm" style={{ color: TEXT_SECONDARY }}><CheckIcon size={16} weight="bold" />숙제 부여 완료</span>
+        ) : <Button variant="secondary" className="flex-1" onClick={handleHwClick}>숙제 부여</Button>)}
+        <Button variant="secondary" className="flex-1" onClick={handleLogClick} loading={creatingLog}>{logDone ? '일지 수정' : '일지 작성'}</Button>
       </div>
     </div>
   );

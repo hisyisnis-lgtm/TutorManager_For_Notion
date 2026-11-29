@@ -30,11 +30,6 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage.jsx'));
 const ReviewsManagePage = lazy(() => import('./pages/ReviewsManagePage.jsx'));
 const NoticesPage = lazy(() => import('./pages/NoticesPage.jsx'));
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage.jsx'));
-const PersonalEntryPage = lazy(() => import('./pages/PersonalEntryPage.jsx'));
-const PersonalPage = lazy(() => import('./pages/PersonalPage.jsx'));
-const PersonalHomeworkDetailPage = lazy(() => import('./pages/PersonalHomeworkDetailPage.jsx'));
-const PersonalNoticeDetailPage = lazy(() => import('./pages/PersonalNoticeDetailPage.jsx'));
-const PandaPage = lazy(() => import('./pages/PandaPage.jsx'));
 // 성조게임은 앱에서 가장 큰 코드 덩어리 — lazy 분리로 게임 진입 시에만 로드.
 // (게임 단독 앱 빌드(main.game.jsx)는 별도 엔트리라 여기 lazy와 무관하게 정적 import 유지)
 const ToneGamePage = lazy(() => import('./pages/ToneGamePage.jsx'));
@@ -58,10 +53,12 @@ const AuthenticatedConsentPage = lazy(() => import('./pages/ConsentPage.jsx').th
 
 const GroupClassPage = lazy(() => import('./pages/GroupClassPage.jsx'));
 import InAppBrowserWarning from './components/ui/InAppBrowserWarning.jsx';
-import DynamicStudentManifest from './components/DynamicStudentManifest.jsx';
-import StudentAuthGate from './components/StudentAuthGate.jsx';
+import LegacyStudentGameAuthGate, { LegacyStudentGameManifest } from './components/LegacyStudentGameAuthGate.jsx';
 import LoadingSpinner from './components/ui/LoadingSpinner.jsx';
 import { isPublicHashRoute } from './utils/publicHashRoute.js';
+import { isLegacyStudentGamePath, normalizeStudentAppEntry, redirectStudentAppEntry, studentAppRedirectTarget } from './utils/studentAppPaths.js';
+import { captureLegacyStudentHint, STUDENT_HANDOFF_PATH } from './utils/studentHandoffState.js';
+const OldStudentSessionTransfer = lazy(() => import('./components/OldStudentSessionTransfer.jsx'));
 
 // 앱 초기 로드 / SW 업데이트 중 스플래시 — 시안 "로딩 — 편집본"(755:7, 2026-08-08):
 //   브랜드 레드 전면 + 흰 로고(248×36, y378) + "잠시만 기다려 주세요..." 14/20 (y431 → 간격 17).
@@ -104,7 +101,25 @@ function ScrollToTop() {
 // 직행하므로 여기에도 게이트가 없으면 OTP를 우회할 수 있다.
 function GatedStudentRoute({ children }) {
   const { studentToken } = useParams();
-  return <StudentAuthGate token={studentToken}>{children}</StudentAuthGate>;
+  return <LegacyStudentGameAuthGate token={studentToken}>{children}</LegacyStudentGameAuthGate>;
+}
+
+function LegacyStudentGameAlias() {
+  const { studentToken } = useParams();
+  const { search, hash } = useLocation();
+  return <Navigate to={`/personal/${encodeURIComponent(studentToken)}/game/tone${search}${hash}`} replace />;
+}
+
+// 구 학사앱에서는 학생 화면을 별도로 제공하지 않고 정본 학생앱으로 이동한다.
+function StudentEntryRedirect({ target }) {
+  useEffect(() => { redirectStudentAppEntry(window, { development: import.meta.env.DEV }); }, [target]);
+  return <SplashScreen />;
+}
+
+// 같은 문서에서 옛 해시 링크로 이동한 경우도 동일한 진입 정책을 사용한다.
+function StudentRouteRedirect() {
+  const { pathname } = useLocation();
+  return <StudentEntryRedirect key={pathname} target={studentAppRedirectTarget(window.location)} />;
 }
 
 // 현재 hash가 공개 페이지인지 확인 (로그인 불필요)
@@ -112,95 +127,49 @@ function isPublicBookingRoute() {
   return isPublicHashRoute(window.location.hash, import.meta.env.DEV);
 }
 
-// PWA standalone에서 root hash로 진입 + 강사 미인증 + 저장된 학생 토큰이 있으면 학생 페이지로 자동 이동.
-// manifest.start_url이 '/' 고정이라 그대로 두면 강사 LoginPage가 뜨는 문제를 우회.
-// useEffect 대신 모듈 로드 시점(첫 렌더 전)에 동기적으로 실행해 isPublicBookingRoute() 첫 호출이
-// 갱신된 hash를 보도록 한다. 강사는 PWA로 학생 페이지를 미리보지 않으므로 isTeacher 체크로 강사 PWA 흐름은 보호.
 if (typeof window !== 'undefined') {
   try {
-    // -2) group-class 공개 페이지를 path 형식(# 없이)으로 들어온 경우 hash 라우트로 보정.
-    //     이 페이지는 HashRouter 기반이라 `/group-class`(또는 옛 `/bootcamp`)로 직접 진입하면
-    //     라우터가 경로를 못 잡고 #/intro(홈)로 튕긴다 → 해시 형식으로 강제 변환.
-    //     (정상 공유 링크는 `/#/group-class`. # 없이 공유·입력된 경우 대비.)
-    const gcPath = window.location.pathname.replace(/\/+$/, '');
-    if ((gcPath === '/group-class' || gcPath === '/bootcamp') && !window.location.hash) {
+    captureLegacyStudentHint();
+    const studentEntry = window.location.pathname === STUDENT_HANDOFF_PATH || normalizeStudentAppEntry();
+    const pathname = window.location.pathname.replace(/\/+$/, '');
+    if ((pathname === '/group-class' || pathname === '/bootcamp') && !window.location.hash) {
       window.location.replace('/#/group-class');
-      throw new Error('redirecting');
-    }
-
-    // -1) 옛 hash 형식 학생 URL(`#/personal/{token}`)을 path 형식으로 자동 redirect.
-    //     강사가 옛 PWA 버전에서 공유한 URL을 학생이 클릭하면 hash가 붙어있는데,
-    //     iOS Safari "홈 화면에 추가"는 hash를 잘라내므로 path 형식으로 강제 변환해야 한다.
-    const oldHashMatch = window.location.hash.match(/^#\/personal\/([^/?#]+)/);
-    if (oldHashMatch && !window.location.pathname.startsWith('/personal/')) {
-      const oldHashToken = decodeURIComponent(oldHashMatch[1]);
-      if (oldHashToken && oldHashToken !== 'undefined' && oldHashToken.length >= 4) {
-        // location.replace로 history 항목을 덮어써 뒤로 가기가 hash URL로 돌아가지 않게.
-        const childPath = window.location.hash.slice(oldHashMatch[0].length).split(/[?#]/)[0];
-        window.location.replace(`/personal/${encodeURIComponent(oldHashToken)}${childPath}`);
-        // replace 후엔 페이지가 즉시 다시 로드되므로 IIFE를 명시적으로 종료.
-        throw new Error('redirecting');
+    } else if (!studentEntry) {
+      const hash = window.location.hash;
+      const isRootHash = !hash || hash === '#/' || hash === '#';
+      const isTeacher = !!localStorage.getItem('auth_token') || !!localStorage.getItem('teacher_device');
+      const isPathPublicRoute = /^\/(?:personal|student|game)(?:\/|$)/.test(window.location.pathname);
+      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+      const wasStudentInstall = !!localStorage.getItem('personal_student_token');
+      localStorage.removeItem('personal_student_token');
+      if (isRootHash && !isTeacher && !isPathPublicRoute) {
+        window.history.replaceState(null, '', isStandalone && wasStudentInstall ? '/personal/' : '#/intro');
       }
     }
-
-    // 0) Path-based 학생 URL 진입 시 토큰만 localStorage에 저장하고 URL은 path 그대로 유지.
-    //    iOS Safari PWA "홈 화면에 추가"는 path만 보존하고 hash·query는 잘라내므로 절대 hash로 변환하지 않는다.
-    //    App() 컴포넌트가 학생 path 진입을 감지하면 BrowserRouter로 학생 라우트만 렌더한다.
-    const pathMatch = window.location.pathname.match(/^\/(personal|student)\/([^/?#]+)/);
-    if (pathMatch) {
-      const pathToken = decodeURIComponent(pathMatch[2]);
-      if (pathToken && pathToken !== 'undefined' && pathToken.length >= 4) {
-        localStorage.setItem('personal_student_token', pathToken);
-      }
-    }
-    const hash = window.location.hash;
-
-    // 1) 학생 라우트(`#/personal/{token}` 또는 그 하위)로 진입한 경우 토큰을 localStorage에 저장.
-    //    학생은 보통 카카오톡으로 받은 토큰 URL을 바로 클릭하므로 PersonalEntryPage를 거치지 않아
-    //    토큰이 저장될 기회가 없다. 이 단계가 PWA 설치 후 자동 redirect의 전제 조건.
-    const personalMatch = hash.match(/^#\/personal\/([^/?#]+)/);
-    if (personalMatch) {
-      const token = decodeURIComponent(personalMatch[1]);
-      // 'undefined' 같은 잘못된 값 또는 너무 짧은 값은 제외 (예약 코드는 12자 대문자+숫자)
-      if (token && token !== 'undefined' && token.length >= 4) {
-        localStorage.setItem('personal_student_token', token);
-      }
-    }
-
-    // 2) standalone + root hash + 강사 미인증 + 저장된 학생 토큰 → 학생 페이지로 redirect.
-    //    teacher_device 플래그가 있으면(이 디바이스에서 강사 로그인을 한 적이 있으면)
-    //    토큰이 만료·삭제됐더라도 강사앱 루트 진입을 학생 페이지로 튕기지 않는다.
-    //    학생앱 아이콘은 path 기반(`/personal/{token}`)으로 진입하므로 이 분기와 무관 — 영향 없음.
-    const isStandalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      window.navigator.standalone === true;
-    const isRootHash = !hash || hash === '#/' || hash === '#';
-    const isTeacher = !!localStorage.getItem('auth_token') || !!localStorage.getItem('teacher_device');
-    // path 기반 공개 라우트(학생 /personal·/student, 게스트 게임 /game)는 hash가 비어도 "루트 진입"이 아니다.
-    // → standalone→personal·root→intro redirect 대상에서 제외(안 그러면 /game/tone 게스트 진입이 #/intro로 튕김).
-    const isPathPublicRoute = /^\/(personal|student|game)\//.test(window.location.pathname);
-    if (isStandalone && isRootHash && !isTeacher && !isPathPublicRoute) {
-      const savedToken = localStorage.getItem('personal_student_token');
-      if (savedToken) {
-        // history.replaceState로 hash를 미리 바꿈 — popstate/hashchange를 발생시키지 않으므로
-        // 이후 React가 첫 렌더할 때 isPublicBookingRoute()가 새 hash를 동기적으로 본다.
-        window.history.replaceState(null, '', `#/personal/${encodeURIComponent(savedToken)}`);
-      }
-    }
-
-    // 3) 일반 방문자(강사·학생 아님)가 루트 도메인으로 진입하면 인트로(소개) 페이지로 보낸다.
-    //    검색엔진(구글·네이버) 결과의 루트 링크를 클릭한 잠재 수강생이 강사 로그인 화면 대신
-    //    서비스 소개를 보게 하기 위함. teacher_device 플래그가 있는 강사 기기는 제외해
-    //    기존 루트→로그인/홈 흐름을 그대로 유지하고, 새 기기의 강사는 #/login으로 로그인한다.
-    //    #/login·#/intro 등 명시적 hash 진입은 isRootHash가 false라 영향받지 않는다.
-    //    학생 토큰이 저장돼 있으면(standalone 분기에서 처리) intro로 보내지 않는다.
-    if (isRootHash && !isTeacher && !localStorage.getItem('personal_student_token') && !isPathPublicRoute) {
-      window.history.replaceState(null, '', '#/intro');
-    }
-  } catch {}
+  } catch { /* 저장소·브라우저 기능이 제한되어도 현재 경로를 렌더한다. */ }
 }
 
+function subscribeBrowserNavigation(onChange) {
+  window.addEventListener('hashchange', onChange);
+  window.addEventListener('popstate', onChange);
+  return () => {
+    window.removeEventListener('hashchange', onChange);
+    window.removeEventListener('popstate', onChange);
+  };
+}
+const browserNavigationSnapshot = () => window.location.href;
+
 export default function App() {
+  // 첫 렌더 뒤 강사 로그인 화면에 머물러 있어도 학생 링크 이동을 감지한다.
+  useSyncExternalStore(subscribeBrowserNavigation, browserNavigationSnapshot, () => '');
+  if (window.location.pathname === STUDENT_HANDOFF_PATH) return <Suspense fallback={<SplashScreen />}><OldStudentSessionTransfer /></Suspense>;
+  captureLegacyStudentHint();
+  const target = studentAppRedirectTarget(window.location);
+  if (target) return <StudentEntryRedirect target={target} />;
+  return <TeacherApp />;
+}
+
+function TeacherApp() {
   const authed = useTeacherAuth();
   const authRevision = useSyncExternalStore(subscribeAuthChanges, getAuthRevision, () => 0);
 
@@ -241,42 +210,24 @@ export default function App() {
   // 등록은 화면 표시와 병렬로 진행한다. 실제 업데이트 중에만 스플래시를 표시한다.
   if (needRefresh && !isOnFormPage()) return <SplashScreen updating />;
 
-  // Path-based 학생 라우트 — BrowserRouter로 학생 라우트만 렌더.
-  // iOS Safari PWA "홈 화면에 추가" 시 URL의 path는 보존되므로 path 기반 라우팅이 안전.
-  // hash 기반 강사 라우트와 공존하기 위해 이 분기에서만 BrowserRouter 사용.
-  // `/game/*`(게스트 독립 진입)도 path 기반으로 같은 BrowserRouter 블록에서 렌더 — 학생 토큰 없이 게임만.
-  const studentPathMatch = window.location.pathname.match(/^\/(personal|student|game)(?:\/([^/?#]+))?(?:\/|$)/);
-  if (studentPathMatch) {
-    // 옛 호환 `/student/{token}`은 `/personal/{token}`로 자동 redirect
-    if (studentPathMatch[1] === 'student') {
-      const token = studentPathMatch[2];
-      window.history.replaceState(null, '', `/personal/${token}${window.location.search}${window.location.hash}`);
-    }
-    return (
-        <>
-        <Toaster position="top-center" />
-        <InAppBrowserWarning />
-        {/* iOS에서는 manifest를 DOM에서 제거해 "홈 화면에 추가" 시 현재 path를 PWA URL로 박는다. */}
-        <DynamicStudentManifest />
-        <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-          <ScrollToTop />
-          <Suspense fallback={<LoadingSpinner />}>
+  // 독립 성조게임은 운영 경로·인증·렌더링을 유지한다.
+  if (window.location.pathname.startsWith('/game/') || isLegacyStudentGamePath(window.location.pathname)) {
+    return <>
+      <Toaster position="top-center" />
+      <InAppBrowserWarning />
+      <LegacyStudentGameManifest />
+      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <ScrollToTop />
+        <Suspense fallback={<LoadingSpinner />}>
           <Routes>
-            <Route path="/personal" element={<PersonalEntryPage />} />
-            <Route path="/personal/:studentToken" element={<GatedStudentRoute><PersonalPage /></GatedStudentRoute>} />
-            <Route path="/personal/:studentToken/homework/:hwId" element={<GatedStudentRoute><PersonalHomeworkDetailPage /></GatedStudentRoute>} />
-            <Route path="/personal/:studentToken/consent" element={<GatedStudentRoute><AuthenticatedConsentPage /></GatedStudentRoute>} />
-            <Route path="/personal/:studentToken/notice/:noticeId" element={<GatedStudentRoute><PersonalNoticeDetailPage /></GatedStudentRoute>} />
-            <Route path="/personal/:studentToken/panda" element={<GatedStudentRoute><PandaPage /></GatedStudentRoute>} />
-            <Route path="/personal/:studentToken/game/tone" element={<GatedStudentRoute><Suspense fallback={<SplashScreen />}><ToneGamePage /></Suspense></GatedStudentRoute>} />
-            {/* 게스트 독립 진입 (학생 토큰 없음) — 채널 유입 깔때기. ToneGamePage가 토큰 부재를 게스트로 처리 */}
             <Route path="/game/tone" element={<Suspense fallback={<SplashScreen />}><ToneGamePage /></Suspense>} />
+            <Route path="/personal/:studentToken/game/tone" element={<GatedStudentRoute><Suspense fallback={<SplashScreen />}><ToneGamePage /></Suspense></GatedStudentRoute>} />
+            <Route path="/student/:studentToken/game/tone" element={<LegacyStudentGameAlias />} />
           </Routes>
-          </Suspense>
-          <FreshnessIndicator />
-        </BrowserRouter>
-        </>
-    );
+        </Suspense>
+        <FreshnessIndicator />
+      </BrowserRouter>
+    </>;
   }
 
   // 공개 예약 페이지는 로그인 없이 접근
@@ -289,7 +240,7 @@ export default function App() {
         <InAppBrowserWarning />
         {/* 학생 페이지에서 "홈 화면에 추가" 시 manifest.start_url에 학생 토큰을 박아넣어
             iOS PWA의 localStorage 격리 문제를 우회 — PWA 진입 시 학생 페이지로 직접 진입. */}
-        <DynamicStudentManifest />
+        <LegacyStudentGameManifest />
         <HashRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
           <ScrollToTop />
           <Suspense fallback={<LoadingSpinner />}>
@@ -304,13 +255,10 @@ export default function App() {
             <Route path="/bootcamp" element={<Navigate to="/group-class" replace />} />
             {/* 학생 자가예약 화면 폐기 (2026-06-10) — 옛 /book* 링크는 인트로로 보냄 */}
             <Route path="/book/*" element={<Navigate to="/intro" replace />} />
-            <Route path="/personal" element={<PersonalEntryPage />} />
-            <Route path="/personal/:studentToken" element={<GatedStudentRoute><PersonalPage /></GatedStudentRoute>} />
-            <Route path="/personal/:studentToken/homework/:hwId" element={<GatedStudentRoute><PersonalHomeworkDetailPage /></GatedStudentRoute>} />
-            <Route path="/personal/:studentToken/consent" element={<GatedStudentRoute><AuthenticatedConsentPage /></GatedStudentRoute>} />
-            <Route path="/personal/:studentToken/notice/:noticeId" element={<GatedStudentRoute><PersonalNoticeDetailPage /></GatedStudentRoute>} />
-            <Route path="/personal/:studentToken/panda" element={<GatedStudentRoute><PandaPage /></GatedStudentRoute>} />
             <Route path="/personal/:studentToken/game/tone" element={<GatedStudentRoute><Suspense fallback={<SplashScreen />}><ToneGamePage /></Suspense></GatedStudentRoute>} />
+            <Route path="/student/:studentToken/game/tone" element={<LegacyStudentGameAlias />} />
+            <Route path="/personal/*" element={<StudentRouteRedirect />} />
+            <Route path="/student/*" element={<StudentRouteRedirect />} />
             {PandaTestPage && <Route path="/panda-test" element={<Suspense fallback={null}><PandaTestPage /></Suspense>} />}
           </Routes>
           </Suspense>

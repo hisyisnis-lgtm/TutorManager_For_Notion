@@ -1,8 +1,7 @@
 import SearchInput from '../ui/SearchInput.jsx';
 import SelectField from '../ui/SelectField.jsx';
-import { PRIMARY,
-  TEXT_SECONDARY,
-  GRAY_300 } from '../../constants/theme.js';
+import { TEXT_PRIMARY, BG_SECTION_ALT, BG_CARD,
+  TEXT_SECONDARY } from '../../constants/theme.js';
 
 /**
  * HomeworkFilterBar — 숙제 검색 + 월별/상태별 필터
@@ -32,7 +31,6 @@ export default function HomeworkFilterBar({
   hideStatus = false,
   pillMode = false,
   showSearchType = false }) {
-  const currentYear = new Date().getFullYear();
 
   const monthOptions = [
     { value: '', label: '전체 기간' },
@@ -62,17 +60,18 @@ export default function HomeworkFilterBar({
           className="flex-1"
         />
         {showSearchType && onSearchTypeChange && (
-          <div style={{ display: 'flex', boxShadow: 'var(--shadow-border)', borderRadius: 10, overflow: 'hidden', flexShrink: 0 }}>
+          <div role="group" aria-label="검색 범위" style={{ display: 'flex', borderRadius: 12, overflow: 'hidden', flexShrink: 0 }}>
             {[{ value: 'title', label: '제목' }, { value: 'content', label: '내용' }].map(({ value, label }) => (
               <button
                 key={value}
                 type="button"
                 onClick={() => onSearchTypeChange(value)}
+                aria-pressed={searchType === value}
                 style={{
-                  height: 40, padding: '0 12px', border: 'none', cursor: 'pointer',
-                  fontSize: 12, fontWeight: searchType === value ? 700 : 400,
-                  background: searchType === value ? PRIMARY : '#fff',
-                  color: searchType === value ? '#fff' : TEXT_SECONDARY,
+                  height: 48, padding: '0 12px', border: 'none', cursor: 'pointer',
+                  fontSize: 14, fontWeight: searchType === value ? 600 : 400,
+                  background: searchType === value ? BG_SECTION_ALT : 'transparent',
+                  color: searchType === value ? TEXT_PRIMARY : TEXT_SECONDARY,
                   transition: 'background 150ms ease-out, color 150ms ease-out',
                   WebkitTapHighlightColor: 'transparent' }}
               >
@@ -86,27 +85,27 @@ export default function HomeworkFilterBar({
       {/* 월 필터 — pill 칩 모드 */}
       {pillMode && availableMonths.length >= 1 && (
         <div style={{
-          display: 'flex', gap: 6, overflowX: 'auto',
-          scrollbarWidth: 'none', msOverflowStyle: 'none', paddingBottom: 2 }}>
+          display: 'flex', gap: 4, overflowX: 'auto', background: BG_SECTION_ALT, borderRadius: 12,
+          scrollbarWidth: 'none', msOverflowStyle: 'none', padding: 4 }}>
           {['', ...availableMonths].map((m) => {
             const isActive = filterMonth === m;
             let label = '전체';
             if (m) {
-              const [y, mo] = m.split('-').map(Number);
-              label = y === currentYear ? `${mo}월` : `${y}년 ${mo}월`;
+              label = m.replace('-', '.');
             }
             return (
               <button
                 key={m}
                 type="button"
                 onClick={() => onMonthChange(m)}
+                aria-pressed={isActive}
                 className=""
                 style={{
                   flexShrink: 0,
-                  height: 32, padding: '0 14px', borderRadius: 980,
-                  border: isActive ? 'none' : `1px solid ${GRAY_300}`,
-                  background: isActive ? PRIMARY : '#fff',
-                  color: isActive ? '#fff' : TEXT_SECONDARY,
+                  minHeight: 44, padding: '0 14px', borderRadius: 8,
+                  border: 'none',
+                  background: isActive ? BG_CARD : 'transparent',
+                  color: isActive ? TEXT_PRIMARY : TEXT_SECONDARY,
                   fontSize: 13, fontWeight: isActive ? 600 : 400,
                   cursor: 'pointer',
                   WebkitTapHighlightColor: 'transparent',

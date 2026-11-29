@@ -8,12 +8,12 @@ vi.mock('./notionClient.js', () => ({ queryPage: vi.fn(), queryAll: vi.fn(), cre
 
 describe('잔여 시간 원장 속성 조회', () => {
   const row = (id, effective, studentIds = ['student']) => ({ id, properties: {
-    '학생': { relation: studentIds.map(studentId => ({ id: studentId })) }, '유효 시간 회차': { formula: { number: effective } },
+    '학생': { relation: studentIds.map(studentId => ({ id: studentId })) }, '유효 시간 회차': { formula: { number: effective } }, '시간 회차': { number: effective },
   } });
   beforeEach(() => vi.mocked(queryAll).mockReset());
 
   it('기본 학생 결제 조회는 원장 속성만으로 제한하지 않는다', async () => {
-    const full = { ...row('full', 3), properties: { ...row('full', 3).properties, '시간당 단가': { rollup: { number: 50000 } }, '실제 결제 금액': { number: 200000 } } };
+    const full = { ...row('full', 3), properties: { ...row('full', 3).properties, '결제 당시 단가': { number: 50000 }, '실제 결제 금액': { number: 200000 } } };
     vi.mocked(queryAll).mockResolvedValueOnce([full]);
     expect(await fetchAllPayments('student')).toEqual([full]);
     expect(queryAll).toHaveBeenCalledWith(PAYMENTS_DB, { property: '학생', relation: { contains: 'student' } }, [{ property: '결제일', direction: 'descending' }], undefined);
@@ -26,10 +26,10 @@ describe('잔여 시간 원장 속성 조회', () => {
     vi.mocked(queryAll).mockResolvedValueOnce(pages);
     const received = await fetchAllPayments(undefined, { ledgerOnly: true });
     expect(received).toEqual(pages);
-    expect(queryAll).toHaveBeenCalledWith(PAYMENTS_DB, undefined, [{ property: '결제일', direction: 'descending' }], { filterProperties: ['k%3EA%3E', '%7C~~v'] });
+    expect(queryAll).toHaveBeenCalledWith(PAYMENTS_DB, undefined, [{ property: '결제일', direction: 'descending' }], { filterProperties: ['k%3EA%3E', '%7C~~v', 'CmmQ'] });
     const parsed = received.map(parsePayment);
     expect(remainingSessionsOf({ usedSessions: 2 }, parsed)).toBe(148);
-    expect(parsed[0]).toMatchObject({ studentIds: ['student'], effectiveSessions: 0, actualAmount: 0 });
+    expect(parsed[0]).toMatchObject({ studentIds: ['student'], effectiveSessions: 0, actualAmount: 0, websiteOrderItemId: '' });
   });
 
   it('결제가 없거나 학생이 없는 그룹결제의 0회차도 정상 원장으로 허용한다', async () => {
@@ -129,6 +129,32 @@ describe('환불 환산 — 진행분 정가 차감 (Notion 유효 시간 회차
     expect(refundSessions({ sessionCount: 10, actualAmount: 500000, refundAmount: 0, unitPrice: 50000 })).toBe(0);
     expect(refundSessions({})).toBe(0);
     expect(refundSessions()).toBe(0);
+  });
+});
+
+describe('홈페이지 결제 스냅샷', () => {
+  it('현재 수업 단가·할인 관계가 바뀌어도 결제 당시 값으로 환불 시간을 계산한다', () => {
+    const parsed = parsePayment({ id: 'online-payment', properties: {
+      '웹 주문 항목 ID': { rich_text: [{ plain_text: 'web-order-item' }] },
+      '결제 출처': { select: { name: '홈페이지' } },
+      '결제 당시 단가': { number: 50000 }, '결제 당시 할인율': { number: 0 },
+      '시간당 단가': { rollup: { number: 100000 } }, '적용 할인율(%)': { rollup: { number: 50 } },
+      '시간 회차': { number: 4 }, '실제 결제 금액': { number: 200000 }, '환불 금액': { number: 50000 },
+    } });
+    expect(parsed.unitPrice).toBe(50000);
+    expect(parsed.discountRate).toBe(0);
+    expect(parsed.websiteOrderItemId).toBe('web-order-item');
+    expect(parsed.paymentSource).toBe('홈페이지');
+    expect(effectiveSessionsAfterRefund(parsed)).toBe(3);
+  });
+
+  it('스냅샷이 없는 오프라인 기록은 기존 관계 값을 유지한다', () => {
+    const parsed = parsePayment({ id: 'offline-payment', properties: {
+      '시간당 단가': { rollup: { number: 50000 } }, '적용 할인율(%)': { rollup: { number: 10 } },
+    } });
+    expect(parsed.unitPrice).toBe(50000);
+    expect(parsed.discountRate).toBe(10);
+    expect(parsed.websiteOrderItemId).toBe('');
   });
 });
 

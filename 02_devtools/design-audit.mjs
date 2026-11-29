@@ -40,7 +40,7 @@ const ALLOW = [
   { rule: 'color-literal', match: /constants[\\/]/, why: '토큰 정의·데이터 파일(성조 색 등)이 리터럴의 출처 그 자체' },
   { rule: 'color-literal', match: /components[\\/]ui[\\/]Badge\.jsx$/, why: 'Tailwind 클래스→토큰 매핑 계층. 이 파일이 매핑표다' },
   { rule: 'color-literal', match: /pages[\\/](PricingPage|PrivacyPage|ConsentPage|LandingPage)\.jsx$/, why: '공개·법정 고지 페이지. §4가 인정한 그라데이션 래퍼 예외 포함' },
-  { rule: 'color-literal', match: /DynamicStudentManifest\.jsx$/, why: 'PWA manifest에 박는 theme_color — CSS가 아니라 매니페스트 값' },
+  { rule: 'color-literal', match: /(?:DynamicStudentManifest|LegacyStudentGameAuthGate)\.jsx$/, why: 'PWA manifest의 theme_color·background_color 값. 구 게임 매니페스트를 그대로 보존한다.' },
   { rule: 'weight-500', match: /pages[\\/](PricingPage|LandingPage|GroupClassPage)\.jsx$/, why: '공개 페이지는 자체 타이포 스케일(§1 랜딩 규칙)' },
   { rule: 'color-literal', match: /PandaTestPage\.jsx$/, why: '개발 전용 테스트 화면 — 사용자에게 노출되지 않는다' },
   { rule: 'thick-color-border', match: /components[\\/]public[\\/]PublicHeader\.jsx$/, why: '활성 탭 밑줄 인디케이터(2px). 깊이용 보더가 아니라 상태 표시' },

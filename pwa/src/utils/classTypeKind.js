@@ -4,6 +4,12 @@
 
 export const isOnlineGroupTitle = (title) => !!title?.includes('온라인그룹수업');
 
+export const isSpecialClassType = (classType) => classType?.classType === '특강';
+
+/** 수업 시간 충전과 예약에 노출하지 않는 일회성 결제 항목 종류. */
+export const ONE_OFF_CLASS_KINDS = ['특강', '교재·자료', '행사', '기타'];
+export const isOneOffClassType = (classType) => ONE_OFF_CLASS_KINDS.includes(classType?.classType);
+
 export const isFreeConsultTitle = (title) => !!title?.includes('무료상담');
 
 // 고정 가격 상품 — 1인 단가가 총액 기준으로 저장되는 유형

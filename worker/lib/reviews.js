@@ -1,14 +1,22 @@
 import { z } from 'zod';
 import { base64url, signTypedToken, verifyTypedToken } from './auth.js';
 import { rateLimitCheck } from './securityStore.js';
+import { NotionPageIdSchema } from './schemas.js';
+import {
+  photoIdsSchema, prepareReviewPhotos, readReviewSubmission, REVIEW_PHOTO_ID,
+  ReviewPhotoError, serveReviewPhoto, storeReviewPhotos,
+} from './reviewPhotos.js';
 
 const encoder = new TextEncoder();
 const segmenter = new Intl.Segmenter('ko', { granularity: 'grapheme' });
 const REVIEW_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const REVIEW_PATH = /^\/reviews\/([^/]+)(?:\/(auth|manage))?$/;
+const REVIEW_PHOTO_PATH = /^\/reviews\/([^/]+)\/(?:(manage)\/)?photos\/([^/]+)$/;
 const ITERATIONS = 100_000; // Conservative native Worker KDF cost; an independent secret peppers the verifier.
 const SESSION_SECONDS = 15 * 60;
 const RETRY_SECONDS = 24 * 60 * 60;
 const PAGE_SIZE = 20;
+const HOME_PAGE_SIZE = 12;
 const textLength = value => Array.from(segmenter.segment(value)).length;
 const textField = (min, max, label, trim = true) => (trim ? z.string().trim() : z.string())
   .refine(value => textLength(value) >= min && textLength(value) <= max, `${label}: ${min}~${max}자로 입력해주세요.`);
@@ -21,15 +29,17 @@ const contentShape = {
   body: textField(20, 2000, '후기'),
   rating: z.number().int().min(1).max(5).nullable().optional(),
   targetId: z.string().uuid().nullable().optional(),
+  photoIds: photoIdsSchema,
 };
 const passwordSchema = textField(8, 64, '비밀번호', false);
 const versionSchema = z.number().int().positive().safe();
 const createSchema = z.object({ ...contentShape, password: passwordSchema,
   idempotencyKey: z.string().uuid() }).strict();
 const editSchema = z.object({ ...contentShape, version: versionSchema }).strict();
+const editPhotosSchema = z.object({ version: versionSchema, photoIds: photoIdsSchema.unwrap() }).strict();
 const deleteSchema = z.object({ version: versionSchema }).strict();
 const authSchema = z.object({ password: passwordSchema }).strict();
-const moderateSchema = z.object({ action: z.enum(['approve', 'reject', 'hide', 'restore']), version: versionSchema,
+const moderateSchema = z.object({ action: z.enum(['approve', 'reject', 'hide', 'restore', 'verify_student', 'unverify_student']), version: versionSchema,
   reason: textField(0, 500, '처리 사유').optional().default(''), allowRestore: z.boolean().optional().default(false) }).strict()
   .refine(value => !['reject', 'hide', 'restore'].includes(value.action) || textLength(value.reason) >= 2,
     '반려·숨김·복원 사유를 2자 이상 입력해주세요.');
@@ -43,8 +53,10 @@ export function normalizeReviewTitle(content) {
 
 export function isGuestReviewPath(path) {
   if (path === '/reviews') return true;
-  const match = path.match(/^\/reviews\/([^/]+)(?:\/(auth|manage))?$/);
-  return !!match && REVIEW_ID.test(match[1]);
+  const photo = path.match(REVIEW_PHOTO_PATH);
+  if (photo) return REVIEW_ID.test(photo[1]) && REVIEW_PHOTO_ID.test(photo[3]);
+  const review = path.match(REVIEW_PATH);
+  return !!review && REVIEW_ID.test(review[1]);
 }
 
 function json(cors, value, status = 200, extraHeaders = {}) {
@@ -56,6 +68,12 @@ const bearer = request => request.headers.get('Authorization')?.match(/^Bearer (
 async function readBody(request, schema, cors) {
   const parsed = schema.safeParse(await request.json().catch(() => null));
   return parsed.success ? { value: parsed.data } : { error: fail(cors, 400, parsed.error.issues[0]?.message || '입력값을 확인해주세요.') };
+}
+
+async function readSubmission(request, schema, cors) {
+  const { data, files } = await readReviewSubmission(request);
+  const parsed = schema.safeParse(data);
+  return parsed.success ? { value: parsed.data, files } : { error: fail(cors, 400, parsed.error.issues[0]?.message || '입력값을 확인해주세요.') };
 }
 
 async function secretKey(secret, domain, usages) {
@@ -104,6 +122,7 @@ function reviewFacts(row, content, published = false) {
     targetName: typeof content.targetName === 'string' ? content.targetName : null,
     // Neither submitted text nor client-supplied metadata can assert a purchase.
     purchaseConfirmed: row[`${prefix}_purchase_verified`] === true,
+    studentVerified: row.student_verified === 1 || row.student_link_verified === true,
   };
 }
 export function maskReviewAuthorName(value) {
@@ -122,14 +141,23 @@ function publicDto(row) {
   return { ...content, nickname, publishedAt: row.published_at, updatedAt: row.approved_at };
 }
 
-async function loadPublicReviewAuthorNames(db, rows) {
+export async function loadReviewAuthorFacts(db, rows) {
   const ids = [...new Set(rows.map(row => row.member_id).filter(Boolean))];
   // The legacy guest-only schema has neither member_id nor site_members.
   if (!ids.length) return rows;
-  const result = await db.prepare(`SELECT id,name FROM site_members WHERE id IN (${ids.map((_, index) => `?${index + 1}`).join(',')})`)
+  const result = await db.prepare(`SELECT m.id, m.name, l.student_id, l.verified_at
+    FROM site_members m
+    LEFT JOIN site_student_links l ON l.member_id=m.id AND m.status='active' AND l.verified_by='teacher'
+      AND NOT EXISTS (SELECT 1 FROM site_student_links other WHERE other.member_id!=m.id
+        AND lower(replace(other.student_id,'-',''))=lower(replace(l.student_id,'-','')))
+    WHERE m.id IN (${ids.map((_, index) => `?${index + 1}`).join(',')})`)
     .bind(...ids).all();
-  const names = new Map((result.results || []).map(row => [row.id, row.name]));
-  return rows.map(row => ({ ...row, public_author_name: names.get(row.member_id) || '' }));
+  const authors = new Map((result.results || []).map(row => [row.id, row]));
+  return rows.map(row => {
+    const author = authors.get(row.member_id);
+    return { ...row, public_author_name: author?.name || '',
+      student_link_verified: NotionPageIdSchema.safeParse(author?.student_id).success && Number.isFinite(Date.parse(author.verified_at)) };
+  });
 }
 function privateDto(row) {
   return { ...contentDto(row), status: row.status, version: row.version,
@@ -142,6 +170,9 @@ function privateDto(row) {
       ? { ...JSON.parse(row.published_content), ...reviewFacts(row, JSON.parse(row.published_content), true) } : null,
   };
 }
+const adminDto = row => ({ ...privateDto(row),
+  studentVerifiedManually: row.student_verified === 1, studentVerifiedByLink: row.student_link_verified === true,
+});
 const receiptDto = row => ({ id: row.id, status: row.status, version: row.version,
   pendingVersion: row.pending_version, publishedVersion: row.published_version, updatedAt: row.updated_at });
 const getRow = (db, id) => db.prepare('SELECT * FROM reviews WHERE id=?1').bind(id).first();
@@ -164,7 +195,10 @@ export async function loadReviewPurchaseFacts(db, env, rows) {
     return { ...row, latest_purchase_verified: verified('latest'), published_purchase_verified: verified('published') };
   });
 }
-const verifiedPrivateDto = async (db, env, row) => privateDto((await loadReviewPurchaseFacts(db, env, [row]))[0]);
+const verifiedPrivateDto = async (db, env, row) => {
+  const withPurchase = await loadReviewPurchaseFacts(db, env, [row]);
+  return privateDto((await loadReviewAuthorFacts(db, withPurchase))[0]);
+};
 
 function cursorValue(raw, cors, ratingSort = false) {
   if (!raw) return { value: null };
@@ -206,7 +240,10 @@ async function listReviews(db, env, url, cors, admin = false) {
   if (cursor.error) return cursor.error;
   const status = url.searchParams.get('status') || 'pending';
   if (admin && !['pending', 'published', 'rejected', 'hidden'].includes(status)) return fail(cors, 400, '검수 상태를 확인해주세요.');
-  if ([...url.searchParams.keys()].some(key => !['cursor', ...(admin ? ['status'] : [])].includes(key))) return fail(cors, 400, '조회 조건을 확인해주세요.');
+  const queryKeys = [...url.searchParams.keys()];
+  const home = !admin && url.searchParams.has('home');
+  if (queryKeys.some(key => !['cursor', ...(admin ? ['status'] : ['home'])].includes(key))
+    || home && (url.searchParams.get('home') !== '1' || queryKeys.length !== 1)) return fail(cors, 400, '조회 조건을 확인해주세요.');
   const dateColumn = admin ? 'updated_at' : 'published_at';
   const conditions = admin ? (status === 'pending' ? "pending_version IS NOT NULL AND status != 'deleted'" : 'status=?1')
     : "status='published' AND published_content IS NOT NULL";
@@ -231,10 +268,19 @@ async function listReviews(db, env, url, cors, admin = false) {
   }
   const select = admin ? '*' : `*, ${ratingExpression} AS public_sort_rating`;
   const order = `${admin ? '' : 'public_sort_rating DESC, '}${dateColumn} DESC, id DESC`;
-  const result = await db.prepare(`SELECT ${select} FROM reviews WHERE ${conditions}${position} ORDER BY ${order} LIMIT ${PAGE_SIZE + 1}`).bind(...params).all();
+  // Sample IDs across the full approved pool before loading the bounded set of review bodies.
+  const query = home ? `SELECT * FROM reviews WHERE id IN (
+    SELECT id FROM reviews WHERE ${conditions} AND ${ratingExpression}=5 ORDER BY RANDOM() LIMIT ${HOME_PAGE_SIZE}
+  ) ORDER BY RANDOM()` : `SELECT ${select} FROM reviews WHERE ${conditions}${position} ORDER BY ${order} LIMIT ${PAGE_SIZE + 1}`;
+  const result = await db.prepare(query).bind(...params).all();
   const verifiedRows = await loadReviewPurchaseFacts(db, env, result.results || []);
-  const rows = admin ? verifiedRows : await loadPublicReviewAuthorNames(db, verifiedRows);
-  const value = { reviews: rows.slice(0, PAGE_SIZE).map(admin ? privateDto : publicDto), nextCursor: nextCursor(rows, dateColumn, !admin) };
+  const rows = await loadReviewAuthorFacts(db, verifiedRows);
+  const value = { reviews: rows.slice(0, home ? HOME_PAGE_SIZE : PAGE_SIZE).map(admin ? adminDto : publicDto),
+    nextCursor: home ? null : nextCursor(rows, dateColumn, !admin) };
+  if (home) {
+    const total = await db.prepare(`SELECT COUNT(*) AS total FROM reviews WHERE ${conditions}`).first();
+    value.totalReviews = Number(total.total);
+  }
   if (admin) {
     value.counts = await db.prepare(`SELECT
       SUM(CASE WHEN pending_version IS NOT NULL THEN 1 ELSE 0 END) AS pending,
@@ -255,15 +301,17 @@ async function listReviews(db, env, url, cors, admin = false) {
 }
 
 async function createReview(request, env, db, cors, ip) {
-  const body = await readBody(request, createSchema, cors);
+  const body = await readSubmission(request, createSchema, cors);
   if (body.error) return body.error;
-  const { password, idempotencyKey, ...submitted } = body.value;
+  const { password, idempotencyKey, photoIds, ...submitted } = body.value;
   const content = normalizeReviewTitle(submitted);
   if (env.SITE_SESSION_SECRET && content.rating == null) return fail(cors, 400, '별점을 선택해주세요.');
   const hasFacts = content.rating !== undefined || content.targetId !== undefined;
   const keyHash = await keyedHash(env.REVIEW_PASSWORD_SECRET, 'idempotency-key', idempotencyKey);
+  const photos = await prepareReviewPhotos({ photoIds, files: body.files });
+  const fingerprintContent = photos.fingerprint?.length ? { ...content, photoIds: photos.fingerprint } : content;
   // Never create a fast password verifier inside the retry fingerprint.
-  const requestHash = await keyedHash(env.REVIEW_PASSWORD_SECRET, 'submission-payload', JSON.stringify(content));
+  const requestHash = await keyedHash(env.REVIEW_PASSWORD_SECRET, 'submission-payload', JSON.stringify(fingerprintContent));
   const existing = await db.prepare('SELECT * FROM reviews WHERE idempotency_key_hash=?1').bind(keyHash).first();
   const retryResult = async row => {
     if (row.request_hash !== requestHash) return fail(cors, 409, '같은 제출 식별값에 다른 내용이 있습니다. 새 작성으로 제출해주세요.');
@@ -288,6 +336,8 @@ async function createReview(request, env, db, cors, ip) {
   if (limited) return limited;
   const credential = await hashReviewPassword(password, env.REVIEW_PASSWORD_SECRET);
   const id = crypto.randomUUID();
+  const storedPhotos = await storeReviewPhotos(env, id, photos);
+  if (storedPhotos !== undefined) content.photoIds = storedPhotos;
   const now = new Date().toISOString();
   const row = await db.prepare(`INSERT INTO reviews (id, password_salt, password_hash, password_iterations, latest_content,
     pending_version, created_at, updated_at, idempotency_key_hash, request_hash, request_expires_at
@@ -301,14 +351,19 @@ async function createReview(request, env, db, cors, ip) {
 
 export const listAdminReviews = (db, env, url, cors = {}) => listReviews(db, env, url, cors, true);
 
+async function adminReviewResponse(db, env, row, cors) {
+  const withPurchase = await loadReviewPurchaseFacts(db, env, [row]);
+  const review = adminDto((await loadReviewAuthorFacts(db, withPurchase))[0]);
+  const logs = await db.prepare(`SELECT version,content_version AS contentVersion,action,reason,actor,created_at AS createdAt
+    FROM review_moderation_log WHERE review_id=?1 AND version<=?2 ORDER BY id DESC LIMIT 20`).bind(row.id, row.version).all();
+  review.moderationHistory = logs.results || [];
+  return json(cors, { review });
+}
+
 export async function getAdminReview(db, env, id, cors = {}) {
   const row = await getRow(db, id);
   if (!row || row.status === 'deleted') return fail(cors, 404, '후기를 찾을 수 없습니다.');
-  const review = await verifiedPrivateDto(db, env, row);
-  const logs = await db.prepare(`SELECT version,content_version AS contentVersion,action,reason,actor,created_at AS createdAt
-    FROM review_moderation_log WHERE review_id=?1 ORDER BY id DESC LIMIT 20`).bind(id).all();
-  review.moderationHistory = logs.results || [];
-  return json(cors, { review });
+  return adminReviewResponse(db, env, row, cors);
 }
 
 export async function moderateReview(request, env, db, id, cors = {}, { authorize } = {}) {
@@ -327,11 +382,15 @@ export async function moderateReview(request, env, db, id, cors = {}, { authoriz
     reject: "status=CASE WHEN status='hidden' THEN 'hidden' WHEN published_content IS NOT NULL THEN 'published' ELSE 'rejected' END, pending_version=NULL, moderation_reason=?5",
     hide: "status='hidden', moderation_reason=?5, hidden_reason=?5, restore_allowed=?6",
     restore: "status='published', moderation_reason=NULL, hidden_reason=NULL, restore_allowed=0",
+    verify_student: 'student_verified=1',
+    unverify_student: 'student_verified=0',
   };
   const gates = {
     approve: 'pending_version IS NOT NULL', reject: 'pending_version IS NOT NULL',
     hide: "status='published' AND published_content IS NOT NULL",
     restore: "status='hidden' AND published_content IS NOT NULL AND restore_allowed=1 AND pending_version IS NULL",
+    verify_student: 'student_verified=0',
+    unverify_student: 'student_verified=1',
   };
   const params = [id, version, now, action, reason];
   if (action === 'hide') params.push(allowRestore ? 1 : 0);
@@ -341,7 +400,49 @@ export async function moderateReview(request, env, db, id, cors = {}, { authoriz
   return row ? await getAdminReview(db, env, id, cors) : conflict(db, id, cors);
 }
 
-export async function handleReviewRoutes(request, env, cors, { authorizeTeacher }) {
+export async function editAdminReviewPhotos(request, env, db, id, cors, authorize) {
+  const body = await readSubmission(request, editPhotosSchema, cors);
+  if (body.error) return body.error;
+  const { version, photoIds } = body.value;
+  const current = await getRow(db, id);
+  if (!current || current.status === 'deleted' || current.version !== version) return conflict(db, id, cors);
+  const content = JSON.parse(current.latest_content);
+  const photos = await prepareReviewPhotos({ photoIds, files: body.files }, content);
+
+  const reauthorize = async () => {
+    const denied = await authorize(request, env, cors);
+    return denied === null ? null : denied instanceof Response ? denied : fail(cors, 401, '관리자 로그인이 필요합니다.');
+  };
+  const denied = await reauthorize();
+  if (denied) return denied;
+
+  const existing = content.photoIds || [];
+  if (!body.files.length && photoIds.length === existing.length && photoIds.every((id, index) => id === existing[index])) {
+    const latest = await getRow(db, id);
+    return latest?.version === version && latest.status !== 'deleted'
+      ? adminReviewResponse(db, env, latest, cors) : conflict(db, id, cors);
+  }
+  content.photoIds = await storeReviewPhotos(env, id, photos);
+  if (body.files.length) {
+    const uploadDenial = await reauthorize();
+    if (uploadDenial) return uploadDenial;
+  }
+
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE reviews SET latest_content=?3,version=version+1,pending_version=version+1,
+      status=CASE WHEN status='hidden' THEN 'hidden' WHEN published_content IS NOT NULL THEN 'published' ELSE 'pending' END,
+      moderation_reason=CASE WHEN status='hidden' THEN moderation_reason ELSE NULL END,updated_at=?4,
+      last_action='edit_photos',last_actor='teacher',last_reason=NULL
+      WHERE id=?1 AND version=?2 AND status!='deleted' RETURNING *`)
+      .bind(id, version, JSON.stringify(content), new Date().toISOString()),
+    db.prepare(`INSERT INTO review_moderation_log(review_id,version,content_version,action,reason,actor,created_at)
+      SELECT id,version,pending_version,last_action,last_reason,last_actor,updated_at FROM reviews
+      WHERE id=?1 AND changes()>0`).bind(id),
+  ]);
+  return updated.results[0] ? adminReviewResponse(db, env, updated.results[0], cors) : conflict(db, id, cors);
+}
+
+export async function handleReviewRoutes(request, env, cors, { authorizeTeacher, allowThumbnail = false }) {
   const url = new URL(request.url);
   const path = url.pathname;
   const ip = request.headers.get('CF-Connecting-IP') || '0.0.0.0';
@@ -352,10 +453,19 @@ export async function handleReviewRoutes(request, env, cors, { authorizeTeacher 
     if (limited) return limited;
     if (path === '/reviews/admin' || path.startsWith('/reviews/admin/')) {
       const denied = await authorizeTeacher(request, env, cors);
-      if (denied) return denied;
+      if (denied !== null) return denied instanceof Response ? denied : fail(cors, 401, '관리자 로그인이 필요합니다.');
       if (path === '/reviews/admin') return request.method === 'GET' ? await listAdminReviews(db, env, url, cors) : fail(cors, 405, '지원하지 않는 요청입니다.');
-      const match = path.match(/^\/reviews\/admin\/([^/]+)\/moderate$/);
+      const photo = path.match(/^\/reviews\/admin\/([^/]+)\/photos\/([^/]+)$/);
+      if (photo && REVIEW_ID.test(photo[1]) && REVIEW_PHOTO_ID.test(photo[2])) {
+        return request.method === 'GET'
+          ? await serveReviewPhoto(env, await getRow(db, photo[1]), photo[2], { cors })
+          : fail(cors, 405, '지원하지 않는 요청입니다.');
+      }
+      const match = path.match(/^\/reviews\/admin\/([^/]+)\/(moderate|photos)$/);
       if (!match || !REVIEW_ID.test(match[1])) return fail(cors, 404, '후기를 찾을 수 없습니다.');
+      if (match[2] === 'photos') return request.method === 'PUT'
+        ? await editAdminReviewPhotos(request, env, db, match[1], cors, authorizeTeacher)
+        : fail(cors, 405, '지원하지 않는 요청입니다.');
       return request.method === 'POST' ? await moderateReview(request, env, db, match[1], cors) : fail(cors, 405, '지원하지 않는 요청입니다.');
     }
     if (path === '/reviews') {
@@ -363,7 +473,22 @@ export async function handleReviewRoutes(request, env, cors, { authorizeTeacher 
       if (request.method === 'POST') return await createReview(request, env, db, cors, ip);
       return fail(cors, 405, '지원하지 않는 요청입니다.');
     }
-    const match = path.match(/^\/reviews\/([^/]+)(?:\/(auth|manage))?$/);
+    const photo = path.match(REVIEW_PHOTO_PATH);
+    if (photo) {
+      const [, id, owner, photoId] = photo;
+      if (!REVIEW_ID.test(id) || !REVIEW_PHOTO_ID.test(photoId)) return fail(cors, 404, '후기를 찾을 수 없습니다.');
+      if (request.method !== 'GET') return fail(cors, 405, '지원하지 않는 요청입니다.');
+      if (owner) {
+        const denied = await ownerAccess(request, env, id, cors);
+        if (denied) return denied;
+      }
+      const row = await getRow(db, id);
+      if (owner && row?.member_id) return fail(cors, 401, '회원으로 로그인한 후 후기를 관리해주세요.');
+      return await serveReviewPhoto(env, row, photoId, {
+        publishedOnly: !owner, thumbnail: !owner && allowThumbnail && url.search === '?variant=thumbnail', cors,
+      });
+    }
+    const match = path.match(REVIEW_PATH);
     if (!match || !REVIEW_ID.test(match[1])) return fail(cors, 404, '후기를 찾을 수 없습니다.');
     const [, id, operation] = match;
     if (operation === 'auth') {
@@ -387,7 +512,7 @@ export async function handleReviewRoutes(request, env, cors, { authorizeTeacher 
       const row = await db.prepare("SELECT * FROM reviews WHERE id=?1 AND status='published' AND published_content IS NOT NULL").bind(id).first();
       if (!row) return fail(cors, 404, '현재 공개된 후기를 찾을 수 없습니다.');
       const verifiedRows = await loadReviewPurchaseFacts(db, env, [row]);
-      return json(cors, { review: publicDto((await loadPublicReviewAuthorNames(db, verifiedRows))[0]) });
+      return json(cors, { review: publicDto((await loadReviewAuthorFacts(db, verifiedRows))[0]) });
     }
     if ((operation === 'manage' && request.method !== 'GET') || (!operation && !['PUT', 'DELETE'].includes(request.method))) return fail(cors, 405, '지원하지 않는 요청입니다.');
     const denied = await ownerAccess(request, env, id, cors);
@@ -399,9 +524,10 @@ export async function handleReviewRoutes(request, env, cors, { authorizeTeacher 
       return row && row.status !== 'deleted' ? json(cors, { review: await verifiedPrivateDto(db, env, row) }) : fail(cors, 404, '후기를 찾을 수 없습니다.');
     }
     if (request.method === 'PUT') {
-      const body = await readBody(request, editSchema, cors);
+      const body = await readSubmission(request, editSchema, cors);
       if (body.error) return body.error;
-      const { version, ...input } = body.value;
+      const { version, photoIds, ...input } = body.value;
+      if (!current || current.status === 'deleted' || version !== current.version) return await conflict(db, id, cors);
       const submitted = normalizeReviewTitle(input);
       const hasFacts = current && 'latest_rating' in current;
       const currentContent = current?.latest_content ? JSON.parse(current.latest_content) : {};
@@ -418,6 +544,9 @@ export async function handleReviewRoutes(request, env, cors, { authorizeTeacher 
       } else if (hasFacts) content.targetName = null;
       const limitedEdit = await enforceRate(request, env, cors, `reviews:edit:${id}`, 20, 3600);
       if (limitedEdit) return limitedEdit;
+      const photos = await prepareReviewPhotos({ photoIds, files: body.files }, currentContent);
+      const storedPhotos = await storeReviewPhotos(env, id, photos);
+      if (storedPhotos !== undefined) content.photoIds = storedPhotos;
       const row = await db.prepare(`UPDATE reviews SET latest_content=?3, version=version+1, pending_version=version+1,
         status=CASE WHEN status='hidden' THEN 'hidden' WHEN published_content IS NOT NULL THEN 'published' ELSE 'pending' END,
         moderation_reason=CASE WHEN status='hidden' THEN moderation_reason ELSE NULL END, updated_at=?4,
@@ -436,7 +565,8 @@ export async function handleReviewRoutes(request, env, cors, { authorizeTeacher 
       ${current && 'member_id' in current ? ',member_id=NULL,latest_rating=NULL,published_rating=NULL,latest_target_id=NULL,published_target_id=NULL,latest_purchase_item_id=NULL,published_purchase_item_id=NULL' : ''}
       WHERE id=?1 AND version=?2 AND status != 'deleted' RETURNING id`).bind(id, body.value.version, new Date().toISOString()).first();
     return row ? json(cors, { ok: true }) : await conflict(db, id, cors);
-  } catch {
+  } catch (error) {
+    if (error instanceof ReviewPhotoError) return fail(cors, error.status, error.message);
     // SQL errors can contain source text: never relay or log exception details.
     console.error('[reviews] service unavailable');
     return fail(cors, 503, '후기 서비스를 잠시 사용할 수 없습니다. 다시 시도해주세요.');

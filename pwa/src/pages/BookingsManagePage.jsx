@@ -3,17 +3,14 @@ import { toast } from 'sonner';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import { fetchBlockedDates, createBlockedDate, deleteBlockedDate } from '../api/bookingApi.js';
 import { useCachedResource } from '../hooks/useCachedResource.js';
-import { WarningCircleIcon } from '@phosphor-icons/react';
-import { Alert, AlertDescription } from '../components/shadcn/alert';
 import { Button } from '../components/shadcn/button';
-import { Card, CardContent } from '../components/shadcn/card';
 import { Input } from '../components/shadcn/input';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import EmptyState from '../components/ui/EmptyState.jsx';
 import ErrorMessage from '../components/ui/ErrorMessage.jsx';
 import ConfirmDialog from '../components/ui/ConfirmDialog.jsx';
 import { ProhibitIcon } from '@phosphor-icons/react';
-import { BORDER_NEUTRAL } from '../constants/theme.js';
+import InlineTabs from '../components/ui/InlineTabs.jsx';
 
 const WEEK_DAYS = ['월', '화', '수', '목', '금', '토', '일'];
 
@@ -119,231 +116,60 @@ export default function BookingsManagePage() {
     ? form.days.length > 0
     : !!form.start;
 
-  return (
-    <div>
-      <PageHeader title="휴무·불가 시간" />
-
-      <div className="flex items-center justify-between px-4 pt-4 pb-3">
-        <span className="text-sm text-gray-500">{blocked.length}개 등록됨</span>
-        <Button
-          variant="link"
-          onClick={() => { setShowForm(v => !v); setFormError(null); if (showForm) resetForm(); }}
-          className="h-auto p-0"
-        >
-          {showForm ? '닫기' : '+ 추가'}
-        </Button>
+  return <div>
+    <PageHeader title="휴무·불가 시간" action={showForm ? <Button variant="ghost" onClick={() => { setShowForm(false); setFormError(null); resetForm(); }}>닫기</Button> : undefined} />
+    {!showForm && <div className="flex items-center justify-between px-5 pt-4 pb-3">
+      <span className="text-sm text-muted-foreground">{blocked.length}개 등록됨</span>
+      <Button variant="ghost" className="text-sm" onClick={() => { setShowForm(v => !v); setFormError(null); if (showForm) resetForm(); }}>{showForm ? '닫기' : '+ 추가'}</Button>
+    </div>}
+    {showForm && <form onSubmit={handleSave}>
+      <InlineTabs className="mb-5" tabs={['일회성', '반복'].map(value => ({ value, label: value }))} value={form.type}
+        onChange={type => setForm(f => ({ ...f, type, days: [], start: '', end: '' }))} ariaLabel="휴무 유형" />
+      <div className="space-y-5 px-5 pb-6">
+        {form.type === '반복' && <fieldset className="space-y-2">
+          <legend className="mb-2 text-base font-semibold leading-[26px]">반복 요일</legend>
+          <div className="flex flex-wrap gap-1">{WEEK_DAYS.map(day => <button type="button" key={day} onClick={() => toggleDay(day)}
+            aria-pressed={form.days.includes(day)} className={`h-11 w-11 rounded-xl border text-sm transition-[background-color,border-color] ${form.days.includes(day) ? 'border-foreground bg-muted font-semibold text-foreground' : 'border-input bg-card text-muted-foreground'}`}>{day}</button>)}</div>
+        </fieldset>}
+        <label className="block space-y-2 text-base font-semibold leading-[26px]">{form.type === '반복' ? '시작일 (선택)' : '날짜 *'}
+          <Input type="date" required={form.type === '일회성'} value={form.start} aria-label={form.type === '반복' ? '시작일' : '날짜'}
+            onChange={event => setForm(f => ({ ...f, start: event.target.value }))} className="h-12 text-base font-normal" />
+        </label>
+        <label className="block space-y-2 text-base font-semibold leading-[26px]">{form.type === '반복' ? '종료일 (선택)' : '종료일 · 범위 시'}
+          <Input type="date" value={form.end} min={form.start} aria-label="종료일" onChange={event => setForm(f => ({ ...f, end: event.target.value }))} className="h-12 text-base font-normal" />
+        </label>
+        <fieldset className="space-y-2" aria-label="차단 시간">
+          <div className="flex items-start justify-between gap-3"><div>
+            <p className="text-base font-semibold leading-[26px]">차단 시간</p>
+            <p className="mt-1 text-sm font-normal leading-[22px] text-muted-foreground">선택 안 하면 하루 전체 차단</p>
+          </div>{form.blockedTimes.length > 0 && <Button variant="ghost" className="shrink-0" onClick={() => setForm(f => ({ ...f, blockedTimes: [] }))}>전체 해제</Button>}</div>
+          <div className="grid grid-cols-4 gap-2 min-[390px]:grid-cols-5">{TIME_SLOTS.map(time => <button type="button" key={time} onClick={() => toggleTime(time)}
+            aria-pressed={form.blockedTimes.includes(time)} className={`min-h-11 rounded-xl border px-2 text-sm tabular-nums transition-[background-color,border-color] ${form.blockedTimes.includes(time) ? 'border-foreground bg-muted font-semibold text-foreground' : 'border-input bg-card text-muted-foreground'}`}>{time}</button>)}</div>
+        </fieldset>
+        <label className="block space-y-2 text-base font-semibold leading-[26px]">메모 (선택)
+          <Input value={form.memo} onChange={event => setForm(f => ({ ...f, memo: event.target.value }))} placeholder="예: 추석 연휴" className="h-12 text-base font-normal" />
+        </label>
+        {formError && <p role="alert" className="text-sm leading-[22px] text-destructive">{formError}</p>}
+        <Button block type="submit" size="lg" loading={saving} disabled={saving || !isFormValid} className="text-base">{saving ? '저장 중...' : '저장'}</Button>
       </div>
-
-      {/* 추가 폼 */}
-      {showForm && (
-        <form onSubmit={handleSave}>
-          <Card className="mx-4 mb-3 rounded-2xl">
-            <CardContent className="p-6">
-            {/* 유형 선택 */}
-            <div className="flex gap-2" style={{ marginBottom: 12 }}>
-              {['일회성', '반복'].map(t => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => setForm(f => ({ ...f, type: t, days: [], start: '', end: '' }))}
-                  className={`flex-1 py-3 rounded-xl text-sm font-semibold border transition-[background-color,color,border-color] duration-150 ease-out ${
-                    form.type === t ? 'bg-brand-600 text-white border-brand-600' : 'bg-white text-gray-600 border-gray-200'
-                  }`}
-                >
-                  {t}
-                </button>
-              ))}
-            </div>
-
-            {/* 반복: 요일 선택 */}
-            {form.type === '반복' && (
-              <div style={{ marginBottom: 12 }}>
-                <p className="text-xs text-gray-500 mb-2">반복 요일</p>
-                <div className="flex gap-1.5 flex-wrap">
-                  {WEEK_DAYS.map(day => (
-                    <button
-                      key={day}
-                      type="button"
-                      onClick={() => toggleDay(day)}
-                      className={`h-11 w-11 rounded-full text-sm font-semibold border transition-[background-color,color,border-color] duration-150 ease-out ${
-                        form.days.includes(day)
-                          ? 'bg-brand-600 text-white border-brand-600'
-                          : 'bg-white text-gray-600 border-gray-200'
-                      }`}
-                    >
-                      {day}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* 반복: 기간 제한 (선택) */}
-            {form.type === '반복' && (
-              <div className="grid grid-cols-2 gap-2" style={{ marginBottom: 12 }}>
-                <div>
-                  <label className="block text-xs text-gray-500 mb-1">시작일 (선택)</label>
-                  <input
-                    type="date"
-                    value={form.start}
-                    onChange={e => setForm(f => ({ ...f, start: e.target.value }))}
-                    className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-gray-500 mb-1">종료일 (선택)</label>
-                  <input
-                    type="date"
-                    value={form.end}
-                    min={form.start}
-                    onChange={e => setForm(f => ({ ...f, end: e.target.value }))}
-                    className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* 일회성: 날짜 선택 */}
-            {form.type === '일회성' && (
-              <div className="grid grid-cols-2 gap-2" style={{ marginBottom: 12 }}>
-                <div>
-                  <label className="block text-xs text-gray-500 mb-1">날짜</label>
-                  <input
-                    type="date"
-                    required
-                    value={form.start}
-                    onChange={e => setForm(f => ({ ...f, start: e.target.value }))}
-                    className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-gray-500 mb-1">종료일 (범위 시)</label>
-                  <input
-                    type="date"
-                    value={form.end}
-                    min={form.start}
-                    onChange={e => setForm(f => ({ ...f, end: e.target.value }))}
-                    className="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* 차단 시간 슬롯 선택 (선택) */}
-            <div style={{ marginBottom: 12 }}>
-              <div className="flex items-center justify-between mb-2">
-                <p className="text-xs text-gray-500">
-                  차단 시간 <span className="text-gray-500">(선택 안 하면 하루 전체 차단)</span>
-                </p>
-                {form.blockedTimes.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setForm(f => ({ ...f, blockedTimes: [] }))}
-                    className="text-xs text-gray-400 active:text-red-500 transition-[color] duration-150 ease-out"
-                  >
-                    전체 해제
-                  </button>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {TIME_SLOTS.map(t => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => toggleTime(t)}
-                    className={`px-2.5 py-2.5 rounded-lg text-xs font-semibold tabular-nums border transition-[background-color,color,border-color] duration-150 ease-out ${
-                      form.blockedTimes.includes(t)
-                        ? 'bg-red-500 text-white border-red-500'
-                        : 'bg-white text-gray-600 border-gray-200 hover:border-red-300'
-                    }`}
-                  >
-                    {t}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* 메모 */}
-            <div style={{ marginBottom: 12 }}>
-              <label className="block text-xs text-gray-500 mb-1">메모 (선택)</label>
-              <Input
-                value={form.memo}
-                onChange={e => setForm(f => ({ ...f, memo: e.target.value }))}
-                placeholder="예: 추석 연휴"
-              />
-            </div>
-
-            {formError && (
-              <Alert variant="destructive" className="mb-3">
-                <WarningCircleIcon size={16} weight="fill" aria-hidden />
-                <AlertDescription>{formError}</AlertDescription>
-              </Alert>
-            )}
-
-            <Button
-              block
-              type="submit"
-              disabled={saving || !isFormValid}
-            >
-              {saving ? '저장 중...' : '저장'}
-            </Button>
-            </CardContent>
-          </Card>
-        </form>
-      )}
-
-      {loading && <LoadingSpinner />}
-      {error && <ErrorMessage message={error} onRetry={blockedRes.refresh} />}
-      {!loading && !error && blocked.length === 0 && (
-        <EmptyState icon={<ProhibitIcon size={44} weight="thin" style={{ color: BORDER_NEUTRAL }} />} title="등록된 휴무·불가 시간이 없습니다" />
-      )}
-
-      <div className="px-4 pb-24 space-y-2 mt-1">
-        {blocked.map(item => (
-          <Card key={item.id} className="rounded-2xl">
-            <CardContent className="p-6">
-            <div className="flex items-center gap-3">
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className={`text-xs px-2 py-0.5 rounded-full font-semibold ${
-                    item.type === '반복' ? 'bg-brand-50 text-brand-600' : 'bg-gray-100 text-gray-600'
-                  }`}>
-                    {item.type}
-                  </span>
-                  {item.blockedTimes?.length > 0 && (
-                    <span className="text-xs px-2 py-0.5 rounded-full font-semibold bg-gray-100 text-gray-600">
-                      시간 차단
-                    </span>
-                  )}
-                </div>
-                <div className="font-semibold text-gray-800 text-sm">{formatBlockedLabel(item)}</div>
-                {item.memo && item.memo !== formatBlockedLabel(item) && (
-                  <div className="text-xs text-gray-500 mt-0.5">{item.memo}</div>
-                )}
-              </div>
-              <Button
-                variant="destructiveOutline"
-                onClick={() => setConfirmItem(item)}
-                disabled={deletingId === item.id}
-                className="shrink-0"
-              >
-                {deletingId === item.id ? '삭제 중...' : '삭제'}
-              </Button>
-            </div>
-            </CardContent>
-          </Card>
-        ))}
+    </form>}
+    {!showForm && loading && <LoadingSpinner />}
+    {!showForm && error && <ErrorMessage message={error} onRetry={blockedRes.refresh} />}
+    {!showForm && !loading && !error && blocked.length === 0 && <EmptyState icon={<ProhibitIcon />} title="등록된 휴무·불가 시간이 없습니다" />}
+    {!showForm && <div className="space-y-3 px-5 pb-6">{blocked.map(item => <article key={item.id} className="rounded-xl bg-card p-4">
+      <div className="mb-2 flex flex-wrap gap-2">
+        <span className="rounded-md bg-muted px-2 py-1 text-xs font-semibold text-muted-foreground">{item.type}</span>
+        {item.blockedTimes?.length > 0 && <span className="rounded-md bg-muted px-2 py-1 text-xs font-semibold text-muted-foreground">시간 차단</span>}
       </div>
-
-      {confirmItem && (
-        <ConfirmDialog
-          title="이 휴무·불가 시간을 삭제하시겠습니까?"
-          message={`"${confirmItem.memo || formatBlockedLabel(confirmItem)}" 항목이 삭제됩니다.`}
-          onConfirm={handleDelete}
-          onCancel={() => setConfirmItem(null)}
-          loading={deletingId === confirmItem.id}
-        />
-      )}
-    </div>
-  );
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="break-words text-base font-semibold leading-[26px]">{formatBlockedLabel(item)}</p>
+          {item.memo && item.memo !== formatBlockedLabel(item) && <p className="mt-1 break-words text-sm leading-[22px] text-muted-foreground">{item.memo}</p>}
+        </div>
+        <Button variant="ghost" onClick={() => setConfirmItem(item)} disabled={deletingId === item.id} className="shrink-0">{deletingId === item.id ? '삭제 중...' : '삭제'}</Button>
+      </div>
+    </article>)}</div>}
+    {confirmItem && <ConfirmDialog title="이 휴무·불가 시간을 삭제하시겠습니까?" message={`"${confirmItem.memo || formatBlockedLabel(confirmItem)}" 항목이 삭제됩니다.`}
+      onConfirm={handleDelete} onCancel={() => setConfirmItem(null)} loading={deletingId === confirmItem.id} />}
+  </div>;
 }

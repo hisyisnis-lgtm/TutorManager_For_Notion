@@ -92,3 +92,35 @@ it('preserves malformed stored data for recovery instead of overwriting it', asy
   expect((await save({ xp: 1 })).status).toBe(409);
   expect(database.sqlite.prepare('SELECT game_data FROM game_users WHERE id=?').get(USER).game_data).toBe('{broken');
 });
+
+describe('incoming game progress validation does not destroy stored records', () => {
+  it('rejects invalid new values at the API without changing the prior snapshot', async () => {
+    const original = { xp: 4500, frz: 2, streak: { lastDate: '2024-02-29', current: 6, longest: 9 } };
+    expect((await save(original)).status).toBe(200);
+    const previous = database.sqlite.prepare('SELECT game_data,last_seen_at FROM game_users WHERE id=?').get(USER);
+    for (const invalid of [
+      { frz: 3 }, { streak: { lastDate: '2026-02-31', current: 1, longest: 1 } },
+      { streak: { lastDate: '2026-11-25', current: 10, longest: 9 } },
+    ]) expect((await save(invalid)).status).toBe(400);
+    expect(database.sqlite.prepare('SELECT game_data,last_seen_at FROM game_users WHERE id=?').get(USER)).toEqual(previous);
+  });
+
+  it('validates direct repository calls before any write', async () => {
+    await expect(updateGameData(database.db, USER, { frz: 3 })).rejects.toMatchObject({ status: 400 });
+    expect((await getGameUserById(database.db, USER)).gameData).toEqual({});
+  });
+
+  it('keeps legacy out-of-range data readable until an explicit valid save repairs that field', async () => {
+    const legacy = { xp: 9000, frz: 100, best: { 'tone-easy': { bestScore: 1800 } } };
+    const serialized = JSON.stringify(legacy);
+    database.sqlite.prepare('UPDATE game_users SET game_data=? WHERE id=?').run(serialized, USER);
+    expect((await getGameUserById(database.db, USER)).gameData).toEqual(legacy);
+    expect((await save({ frz: 100 })).status).toBe(400);
+    expect(database.sqlite.prepare('SELECT game_data FROM game_users WHERE id=?').get(USER).game_data).toBe(serialized);
+    expect((await save({ onboardingDone: true })).status).toBe(200);
+    expect((await getGameUserById(database.db, USER)).gameData.frz).toBe(100);
+    const repaired = await save({ frz: 2 });
+    expect(repaired.status).toBe(200);
+    expect((await repaired.json()).gameData).toEqual({ ...legacy, frz: 2, onboardingDone: true });
+  });
+});

@@ -2,7 +2,9 @@
 // 새 공개 라우트 추가 시 여기에 schema 정의 후 validation.js 헬퍼로 검증.
 
 import { z } from 'zod';
+import { withInputLimits } from './inputLimits.js';
 import { MAX_HOMEWORK_FILES } from './upload.js';
+import { GAME_FREEZE_CAP, isCalendarDay } from './gameProgressValidation.js';
 
 // ===== 공통 =====
 
@@ -43,11 +45,11 @@ export const ConsultSchema = z.object({
   ),
   // 선택 필드는 nullish() — 클라이언트가 빈값을 null로 보내는 패턴(LandingPage.jsx)을 그대로 수용.
   kakaoId: z.string().max(50).nullish(),
-  level: z.enum(VALID_LEVELS, { errorMap: () => ({ message: '잘못된 수준 값입니다' }) }).nullish(),
-  preferredDays: z.array(z.enum(VALID_DAYS, { errorMap: () => ({ message: '잘못된 요일 값입니다' }) })).nullish(),
-  preferredTime: z.enum(VALID_TIMES, { errorMap: () => ({ message: '잘못된 시간대 값입니다' }) }).nullish(),
-  concerns: z.array(z.enum(VALID_CONCERNS, { errorMap: () => ({ message: '잘못된 고민 값입니다' }) })).nullish(),
-  reasons: z.array(z.enum(VALID_REASONS, { errorMap: () => ({ message: '잘못된 이유 값입니다' }) })).nullish(),
+  level: z.enum(VALID_LEVELS, { error: '잘못된 수준 값입니다' }).nullish(),
+  preferredDays: z.array(z.enum(VALID_DAYS, { error: '잘못된 요일 값입니다' })).max(VALID_DAYS.length).nullish(),
+  preferredTime: z.enum(VALID_TIMES, { error: '잘못된 시간대 값입니다' }).nullish(),
+  concerns: z.array(z.enum(VALID_CONCERNS, { error: '잘못된 고민 값입니다' })).max(VALID_CONCERNS.length).nullish(),
+  reasons: z.array(z.enum(VALID_REASONS, { error: '잘못된 이유 값입니다' })).max(VALID_REASONS.length).nullish(),
   reasonOther: z.string().max(200).nullish(),
   message: z.string().max(500, '상담 내용은 500자 이내로 입력해주세요').nullish(),
 }).strip(); // 알 수 없는 필드는 조용히 제거
@@ -73,14 +75,15 @@ export const StudentAuthVerifySchema = z.object({
 
 // ===== /homework/student/:token/:id/submit (학생 숙제 제출) =====
 
-export const HomeworkSubmitSchema = z.object({
+export const HomeworkSubmitSchema = withInputLimits(z.object({
   files: z.array(z.object({
     fileUploadId: z.string().min(1, 'fileUploadId는 필수입니다'),
     fileName: z.string().min(1).max(255, '파일명은 255자 이내'),
     uploadReceipt: z.string().min(1, '업로드 확인 정보가 필요합니다').max(2048),
   })).max(MAX_HOMEWORK_FILES, `파일은 최대 ${MAX_HOMEWORK_FILES}개까지 제출할 수 있어요`).optional(),
   deleteFileNames: z.array(z.string().max(255)).max(50).optional(),
-}).strip();
+}).strip(), { maxDepth: 4, maxArrayLength: 50, maxObjectKeys: 16, maxNodes: 256,
+  fieldLimits: { files: MAX_HOMEWORK_FILES, deleteFileNames: 50 } });
 
 // ===== Query/Path 파라미터 =====
 
@@ -105,7 +108,7 @@ const GameCounterSchema = z.number().finite().int().min(0).max(1_000_000_000);
 
 export const GameEventSchema = z.object({
   e: z.enum(['enter', 'run_start', 'run_end', 'exam_end', 'onboarding_done', 'cta_play_link', 'login_success'], {
-    errorMap: () => ({ message: '알 수 없는 이벤트입니다' }),
+    error: '알 수 없는 이벤트입니다',
   }),
   m: z.enum([...GAME_MODES, ...GAME_STAGES, ...GAME_CHANNELS]).nullish(),
   src: z.enum(['web', 'standalone', 'twa', 'ios']).nullish(),
@@ -133,26 +136,42 @@ const GameBestSchema = z.object({
   playCount: GameCounterSchema.optional(),
   updatedAt: z.number().finite().int().min(0).max(8_640_000_000_000_000).optional(),
 }).strict();
-export const GameDataSchema = z.object({
+const GAME_DATA_LIMITS = { maxDepth: 6, maxArrayLength: 100, maxObjectKeys: 32, maxNodes: 32768,
+  fieldLimits: { words: 4096, best: 9, tone: 5, stg: GAME_STAGES.length, ach: 100 } };
+export const GameDataSchema = withInputLimits(z.object({
   onboardingDone: z.boolean().optional(), // 튜토리얼 시작/건너뛰기 선택 완료 — true는 되돌리지 않음
-  best: z.record(z.enum(['tone', 'tone-easy', 'tone-normal', 'tone-hard', 'tone-endless', 'tone-drama', 'tone-cooking', 'tone-travel', 'tone-slang']), GameBestSchema).optional(),
+  best: z.partialRecord(z.enum(['tone', 'tone-easy', 'tone-normal', 'tone-hard', 'tone-endless', 'tone-drama', 'tone-cooking', 'tone-travel', 'tone-slang']), GameBestSchema).optional(),
   words: z.record(GameWordKeySchema, GameWordEntrySchema).optional(),
   mc: GameCounterSchema.optional(),
-  tone: z.record(z.enum(['0', '1', '2', '3', '4']), GameToneEntrySchema).optional(),
+  tone: z.partialRecord(z.enum(['0', '1', '2', '3', '4']), GameToneEntrySchema).optional(),
   tier: z.number().int().min(0).max(20).optional(), // 과거 귀 등급도 보존
   xp: z.number().finite().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   rk: z.number().int().min(0).max(2).optional(),
   ach: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,39}$/)).max(100).optional(),
   rm: GameCounterSchema.optional(),
   frz: GameCounterSchema.optional(),
-  stg: z.record(z.enum(GAME_STAGES), GameCounterSchema).optional(),
+  stg: z.partialRecord(z.enum(GAME_STAGES), GameCounterSchema).optional(),
   bp: z.number().int().min(0).max(2).optional(),
   streak: z.object({
     lastDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     current: GameCounterSchema,
     longest: GameCounterSchema,
   }).strict().optional(),
-}).strict();
+}).strict(), GAME_DATA_LIMITS);
+
+// Keep the stored-data schema above compatible with older snapshots. New writes
+// must respect the current game rules; an explicit valid save can repair an old
+// out-of-range value without deleting or silently truncating the stored record.
+export const IncomingGameDataSchema = GameDataSchema.superRefine((value, context) => {
+  const reject = (path, message) => context.addIssue({ code: z.ZodIssueCode.custom, path, message });
+  if (value.frz !== undefined && value.frz > GAME_FREEZE_CAP) {
+    reject(['frz'], '스트릭 보호권은 최대 2장까지 보관할 수 있습니다.');
+  }
+  if (value.streak) {
+    if (!isCalendarDay(value.streak.lastDate)) reject(['streak', 'lastDate'], '실제 날짜를 입력해주세요.');
+    if (value.streak.current > value.streak.longest) reject(['streak', 'current'], '현재 연속 학습일은 최장 기록을 넘을 수 없습니다.');
+  }
+});
 
 /**
  * PUT /game/me 의 nickname(선택) — 소셜 로그인 직후 사용자가 직접 입력하는 자유 텍스트.

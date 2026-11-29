@@ -7,7 +7,7 @@ const ORIGIN = 'https://tiantianchinese.com', PHONE = '01012345678';
 let local, env;
 const ctx = { waitUntil() {} };
 beforeEach(() => {
-  local = siteD1(); local.sqlite.exec('BEGIN IMMEDIATE'); local.sqlite.exec(readFileSync(new URL('../migrations/0028_site_phone_auth.sql', import.meta.url), 'utf8')); local.sqlite.exec('COMMIT');
+  local = siteD1({ memberGender: false }); local.sqlite.exec('BEGIN IMMEDIATE'); local.sqlite.exec(readFileSync(new URL('../migrations/0028_site_phone_auth.sql', import.meta.url), 'utf8')); local.sqlite.exec('COMMIT'); local.sqlite.exec(readFileSync(new URL('../migrations/0038_site_member_gender.sql', import.meta.url), 'utf8'));
   env = { GAME_DB: local.db, SITE_SESSION_SECRET: 'synthetic-phone-session-secret-at-least-32', SITE_PHONE_ENABLED: 'true',
     SOLAPI_API_KEY: 'synthetic-solapi-key', SOLAPI_API_SECRET: 'synthetic-solapi-secret', SOLAPI_SENDER: '01000000000' };
   vi.spyOn(console, 'log').mockImplementation(() => {}); vi.spyOn(console, 'error').mockImplementation(() => {});

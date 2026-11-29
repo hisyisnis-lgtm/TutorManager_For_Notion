@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '../components/shadcn/button';
-import { Card, CardContent } from '../components/shadcn/card';
 import { useCachedResource } from '../hooks/useCachedResource.js';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
@@ -11,7 +10,7 @@ import EmptyState from '../components/ui/EmptyState.jsx';
 import PullToRefresh from '../components/ui/PullToRefresh.jsx';
 import SectionHeading from '../components/ui/SectionHeading.jsx';
 import ConfirmDialog from '../components/ui/ConfirmDialog.jsx';
-import { STATUS_ERROR_TEXT, STATUS_INFO_DARK, TEXT_TERTIARY, GRAY_100, STATUS_INFO_BG, STATUS_ERROR_BG, STATUS_PURPLE_BG, STATUS_PURPLE_TEXT, STATUS_GOLD_BG, STATUS_GOLD_TEXT, BORDER_NEUTRAL, STATUS_SUCCESS_BG, STATUS_SUCCESS_DARK } from '../constants/theme.js';
+import { TEXT_TERTIARY } from '../constants/theme.js';
 import { queryAll } from '../api/notionClient.js';
 import { CONSULT_DB } from '../constants.js';
 import { parseConsult, acknowledgeConsult, closeConsult } from '../api/consults.js';
@@ -22,83 +21,31 @@ import { ClipboardTextIcon } from '@phosphor-icons/react';
 function formatKST(iso) {
   if (!iso) return '';
   try {
-    return new Intl.DateTimeFormat('ko-KR', {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('ko-KR', {
       timeZone: KST,
       year: 'numeric', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit', hour12: false,
-    }).format(new Date(iso));
+    }).formatToParts(new Date(iso)).map(({ type, value }) => [type, value]));
+    return `${parts.year}.${parts.month}.${parts.day} ${parts.hour}:${parts.minute}`;
   } catch { return ''; }
 }
 
-const STATUS_STYLE = {
-  '신청됨': { bg: STATUS_ERROR_BG, color: STATUS_ERROR_TEXT },
-  '확인됨': { bg: STATUS_PURPLE_BG, color: STATUS_PURPLE_TEXT },
-  '연락중': { bg: STATUS_GOLD_BG, color: STATUS_GOLD_TEXT },
-  '확정':   { bg: STATUS_INFO_BG, color: STATUS_INFO_DARK },
-  '완료':   { bg: GRAY_100, color: TEXT_TERTIARY },
-  '불발':   { bg: GRAY_100, color: TEXT_TERTIARY },
-};
-
-// 상담 카드. 상태 전환은 두 가지뿐이다 — '확인하기'(신청됨→확인됨), '불발 처리'(열린 상담 닫기).
-// '완료'는 버튼이 없다: 학생을 등록하면 전화번호로 자동 연결되며 완료로 바뀐다(api/consults.js).
-function ConsultCard({ consult: c, studentName, onConfirm, onClose, busy }) {
-  const style = STATUS_STYLE[c.status] ?? STATUS_STYLE['완료'];
+function ConsultCard({ consult: c, studentName, onConfirm, onClose, busy, primary }) {
   const isPending = c.status === '신청됨';
   const isOpen = !c.studentId && ['확인됨', '연락중', '확정'].includes(c.status);
-  const faded = !!c.studentId || c.status === '완료' || c.status === '불발';
-
-  return (
-    <Card className="rounded-2xl" style={{ opacity: faded ? 0.7 : 1 }}>
-      <CardContent className="p-4">
-      <div className="flex items-start justify-between gap-2 mb-2">
-        <div className="min-w-0">
-          <span className="text-base font-semibold text-gray-900">{c.name}</span>
-          <span className="ml-2 text-sm text-gray-500">{c.phone}</span>
-        </div>
-        <div className="flex items-center gap-1 shrink-0">
-          {c.studentId && (
-            <Link
-              to={`/students/${c.studentId}`}
-              className="text-xs font-semibold px-2 py-0.5 rounded-full"
-              style={{ backgroundColor: STATUS_SUCCESS_BG, color: STATUS_SUCCESS_DARK, textDecoration: 'none' }}
-            >
-              학생 연결됨{studentName ? ` · ${studentName}` : ''}
-            </Link>
-          )}
-          <span
-            className="text-xs font-semibold px-2 py-0.5 rounded-full"
-            style={{ backgroundColor: style.bg, color: style.color }}
-          >
-            {c.status}
-          </span>
-        </div>
+  const subtitle = [c.level, c.days.length ? `희망 요일 ${c.days.join('·')}` : '', c.time, formatKST(c.appliedAt)].filter(Boolean).join(' · ');
+  return <article className="rounded-xl bg-card px-3 pb-3 pt-3">
+    <div className="flex items-start gap-3">
+      <div className="min-w-0 flex-1"><p className="break-words text-base font-semibold leading-[26px]">{c.name}{c.phone ? ` · ${c.phone}` : ''}</p>
+        {subtitle && <p className="mt-0.5 break-words text-sm leading-[22px] text-muted-foreground">{subtitle}</p>}
       </div>
-
-      <div className="space-y-0.5 text-sm text-gray-600">
-        {c.level && <p><span className="text-gray-400">수준</span><span className="ml-1.5">{c.level}</span></p>}
-        {c.days.length > 0 && <p><span className="text-gray-400">희망 요일</span><span className="ml-1.5">{c.days.join(', ')}</span></p>}
-        {c.time && <p><span className="text-gray-400">희망 시간</span><span className="ml-1.5">{c.time}</span></p>}
-        {c.content && (
-          <p className="text-xs text-gray-500 leading-relaxed whitespace-pre-wrap pt-1">{c.content}</p>
-        )}
-      </div>
-
-      <div className="flex items-center justify-between mt-3 pt-2 border-t border-gray-100">
-        <span className="text-xs text-gray-400 tabular-nums">{formatKST(c.appliedAt)}</span>
-        {isPending && (
-          <Button size="sm" loading={busy} onClick={() => onConfirm(c.id)} className="min-w-16">
-            확인하기
-          </Button>
-        )}
-        {isOpen && (
-          <Button size="sm" variant="ghost" loading={busy} onClick={() => onClose(c)} className="text-gray-500">
-            불발 처리
-          </Button>
-        )}
-      </div>
-      </CardContent>
-    </Card>
-  );
+      <span className="shrink-0 rounded-md bg-muted px-2 py-1 text-xs font-semibold leading-[18px] text-muted-foreground">{c.status}</span>
+    </div>
+    {c.content && <div className="mt-3 space-y-1.5"><h3 className="text-base font-semibold leading-[26px]">상담 내용</h3><p className="whitespace-pre-wrap break-words text-base leading-[26px]">{c.content}</p></div>}
+    {c.studentId && <Link to={`/students/${c.studentId}`} className="mt-2 flex min-h-11 items-center justify-between gap-3 text-sm font-semibold text-foreground"><span>학생 연결됨{studentName ? ` · ${studentName}` : ''}</span><img src={`${import.meta.env.BASE_URL}icons/app/chevron-right.svg`} width={24} height={24} alt="" aria-hidden="true" /></Link>}
+    {isPending && <Button loading={busy} onClick={() => onConfirm(c.id)} variant={primary ? 'default' : 'secondary'} block size="lg" className="mt-3 text-base">확인하기</Button>}
+    {isOpen && <Button loading={busy} variant="outline" onClick={() => onClose(c)} block size="lg" className="mt-3 text-base">불발 처리</Button>}
+  </article>;
 }
 
 const RECENT_DAYS = 30;
@@ -146,9 +93,9 @@ export default function ConsultManagePage() {
 
   const section = (title, list, extraClass = '') => list.length > 0 && (
     <section className={extraClass}>
-      <SectionHeading style={{ marginBottom: 12 }}>{title}</SectionHeading>
+      <SectionHeading style={{ marginBottom: 12, fontSize: 20, lineHeight: '32px' }}>{title}</SectionHeading>
       <ul className="space-y-3">
-        {list.map((c) => (
+        {list.map((c, index) => (
           <li key={c.id}>
             <ConsultCard
               consult={c}
@@ -156,6 +103,7 @@ export default function ConsultManagePage() {
               onConfirm={handleConfirm}
               onClose={setClosing}
               busy={busyId === c.id}
+              primary={c.status === '신청됨' && index === 0}
             />
           </li>
         ))}
@@ -166,16 +114,16 @@ export default function ConsultManagePage() {
   return (
     <PullToRefresh onRefresh={consultsRes.refresh}>
       <PageHeader title="무료상담 신청" back />
-      <div className="px-4 pt-4 pb-24">
+      <div className="px-5 pt-5 pb-8">
         {loading || (consultsRes.refreshing && consultsRes.data === undefined) ? (
           <LoadingSpinner />
         ) : consultsRes.error ? (
           <ErrorMessage message={consultsRes.error} onRetry={consultsRes.refresh} />
         ) : consults.length === 0 ? (
-          <EmptyState icon={<ClipboardTextIcon size={44} weight="thin" style={{ color: BORDER_NEUTRAL }} />} title="아직 무료상담 신청이 없습니다" />
+          <EmptyState icon={<ClipboardTextIcon />} title="아직 무료상담 신청이 없습니다" />
         ) : (
           <>
-            {section(<>미확인&nbsp;<span className="tabular-nums" style={{ color: STATUS_ERROR_TEXT }}>{pending.length}</span>건</>, pending)}
+            {section(<>미확인&nbsp;<span className="tabular-nums text-foreground">{pending.length}</span>건</>, pending)}
             {section(<>진행 중&nbsp;<span className="tabular-nums">{open.length}</span>건</>, open, pending.length > 0 ? 'mt-6' : '')}
             {section(`최근 ${RECENT_DAYS}일 마감`, closed, (pending.length + open.length) > 0 ? 'mt-6' : '')}
             <p className="text-xs mt-6 text-center" style={{ color: TEXT_TERTIARY }}>

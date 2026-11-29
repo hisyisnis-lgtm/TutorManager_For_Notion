@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import SearchInput from '../components/ui/SearchInput.jsx';
 import { useCachedResource } from '../hooks/useCachedResource.js';
-import { UsersThreeIcon, CaretDownIcon, ChatCircleDotsIcon, WarningCircleIcon, MinusCircleIcon } from '@phosphor-icons/react';
-import { Card, CardContent } from '../components/shadcn/card';
+import { UsersThreeIcon, CaretDownIcon, CaretRightIcon, ChatCircleDotsIcon, WarningCircleIcon, MinusCircleIcon } from '@phosphor-icons/react';
+import { Button } from '../components/shadcn/button';
+import AppIcon from '../components/ui/AppIcon.jsx';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import Badge from '../components/ui/Badge.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
@@ -16,8 +17,7 @@ import { useData } from '../context/DataContext.jsx';
 import { queryAll } from '../api/notionClient.js';
 import { HOMEWORK_DB, parseHomework } from '../api/homework.js';
 import {
-  TEXT_TERTIARY, TEXT_INACTIVE, STATUS_ERROR_TEXT, STATUS_INFO_DARK, BORDER_NEUTRAL } from '../constants/theme.js';
-import { SECTION_HEADING } from '../constants/styles.js';
+  TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY, TEXT_INACTIVE, STATUS_ERROR_TEXT, STATUS_INFO_DARK, BORDER_NEUTRAL } from '../constants/theme.js';
 
 // 칩 필터(전체·피드백 대기·미제출·완료·없음)는 없앴다(2026-08-27).
 // 진행 중 숙제가 5건뿐이라 '피드백 대기'는 눌러도 빈 화면이었고, 목록이 이미
@@ -116,9 +116,9 @@ export default function HomeworkManagePage() {
 
   return (
     <PullToRefresh onRefresh={handleRefresh}>
-      <PageHeader title="숙제 관리" back />
+      <PageHeader title="숙제 관리" back action={<Button asChild variant="ghost" size="icon" aria-label="설정"><Link to="/settings"><AppIcon name="settings" size={24} tone="muted" /></Link></Button>} />
 
-      <div className="px-4 pt-3 pb-2">
+      <div className="px-5 pt-5 pb-2">
         <SearchInput
           placeholder="이름으로 검색"
           value={search}
@@ -148,8 +148,8 @@ export default function HomeworkManagePage() {
             />
           ) : (
             // 하단 여유는 전역 .page-container pb-24가 담당
-            <div className="px-4" style={{ paddingTop: 20 }}>
-              {groups.map(({ key, Icon, color, alwaysOpen, items }) => {
+            <div className="px-5" style={{ paddingTop: 20 }}>
+              {groups.map(({ key, alwaysOpen, items }) => {
                 if (!items.length) return null;   // 피드백 대기 0건이면 섹션 자체를 안 그린다
                 // 검색 중에는 전부 펼친다 — 접힌 섹션에 결과가 숨으면 안 된다.
                 const forced = alwaysOpen || searching;
@@ -167,8 +167,7 @@ export default function HomeworkManagePage() {
                         cursor: forced ? 'default' : 'pointer', WebkitTapHighlightColor: 'transparent',
                       }}
                     >
-                      <Icon size={20} weight="fill" color={color} style={{ flexShrink: 0 }} />
-                      <span style={{ ...SECTION_HEADING, display: 'inline', marginBottom: 0 }}>{key}</span>
+                      <span style={{ fontSize: 18, lineHeight: '28px', fontWeight: 600, color: TEXT_PRIMARY }}>{key}</span>
                       {!forced && (
                         <CaretDownIcon
                           size={16}
@@ -216,12 +215,10 @@ function HomeworkStudentCard({ student, count }) {
     <li>
       <Link
         to={`/students/${student.id}/homework`}
-        className="block tap-wrap"
+        className="relative block rounded-xl bg-white px-4 py-3 pr-10"
       >
-        <Card className="card-tap rounded-2xl">
-          <CardContent className="p-4">
           <div className="flex items-start justify-between mb-2">
-            <span className="text-base font-bold text-gray-900">{student.name}</span>
+            <span className="text-base font-semibold text-gray-900">{student.name}</span>
             {showStatus && <Badge label={stripEmoji(student.status)} bg={bg} text={text} />}
           </div>
           <div className="flex gap-4 text-sm">
@@ -229,7 +226,7 @@ function HomeworkStudentCard({ student, count }) {
               <HomeworkCount
                 label="피드백 대기"
                 n={count.submitted}
-                color={STATUS_INFO_DARK}
+                color={TEXT_SECONDARY}
                 elapsed={elapsedLabel(count.oldestSubmitted)}
               />
             )}
@@ -237,7 +234,7 @@ function HomeworkStudentCard({ student, count }) {
               <HomeworkCount
                 label="미제출"
                 n={count.pending}
-                color={STATUS_ERROR_TEXT}
+                color={TEXT_SECONDARY}
                 elapsed={elapsedLabel(count.oldestPending)}
               />
             )}
@@ -247,8 +244,7 @@ function HomeworkStudentCard({ student, count }) {
               </div>
             )}
           </div>
-          </CardContent>
-        </Card>
+          <CaretRightIcon size={18} weight="bold" className="absolute right-4 top-4 text-gray-500" />
       </Link>
     </li>
   );

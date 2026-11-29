@@ -1,7 +1,5 @@
-import { studentPagePath } from '../../utils/studentAppPaths.js';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Card, CardContent } from '@/components/shadcn/card';
 import { CaretRightIcon, SpeakerHighIcon } from '@phosphor-icons/react';
 import { useCachedResource } from '../../hooks/useCachedResource.js';
 import { fetchMyHomework, parseHomework } from '../../api/homework.js';
@@ -12,14 +10,14 @@ import ErrorMessage from '../../components/ui/ErrorMessage.jsx';
 import EmptyState from '../../components/ui/EmptyState.jsx';
 import { formatDateDot } from '../../utils/dateUtils.js';
 import { FOOTNOTE } from '../../constants/styles.js';
-import { TEXT_PRIMARY, TEXT_DISABLED, BORDER_NEUTRAL } from '../../constants/theme.js';
+import { TEXT_PRIMARY, TEXT_SECONDARY, BG_SECTION_ALT, BORDER_NEUTRAL } from '../../constants/theme.js';
 
 // ===== 발음 보관함 =====
 // 학생이 이미 확인한 피드백 숙제를 다시 들춰보는 탭.
 // 보관함 판정(isFeedbackArchived)은 utils/homeworkViewed.js 단일 출처 — 로컬 기록과 서버
 // '피드백 확인일'을 함께 본다(기기를 바꿔도 확인 이력이 따라가도록).
 
-function ArchiveHwCard({ hw, studentToken }) {
+function ArchiveHwCard({ hw }) {
   const navigate = useNavigate();
   // 표시는 Notion 필드 기준 — 학생 첫 확인일(feedbackSeenDate) 우선, 없으면 강사 피드백일.
   // localStorage 의 viewedAt 은 마이그레이션·forceArchive 갱신으로 시점이 바뀔 수 있어 의미가 흐려져 사용 안 함.
@@ -31,29 +29,27 @@ function ArchiveHwCard({ hw, studentToken }) {
   ].filter(Boolean).join(' · ');
 
   return (
-    <Card className="overflow-hidden">
-      <CardContent className="p-0">
+
       <button
         type="button"
-        onClick={() => navigate(studentPagePath(studentToken, `homework/${hw.id}`),  { state: { tab: '보관함' } })}
+        onClick={() => navigate(`/personal/homework/${hw.id}`,  { state: { tab: '보관함' } })}
         className=""
         style={{
-          width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between",
-          padding: "14px 16px", border: "none", cursor: "pointer",
-          WebkitTapHighlightColor: "transparent", textAlign: "left", background: "none" }}
+          width: "100%", display: "flex", alignItems: "flex-start", justifyContent: "space-between",
+          padding: "12px 14px", borderRadius: 12, border: "none", cursor: "pointer",
+          WebkitTapHighlightColor: "transparent", textAlign: "left", background: BG_SECTION_ALT }}
       >
         <div style={{ flex: 1, minWidth: 0 }}>
-          <p style={{ fontSize: 14, fontWeight: 600, color: TEXT_PRIMARY, margin: "0 0 2px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <p style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, margin: "0 0 2px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {hw.title}
           </p>
           {metaStr && (
-            <p style={{ fontSize: 11, color: TEXT_DISABLED, margin: 0 }}>{metaStr}</p>
+            <p style={{ fontSize: 14, lineHeight: '22px', color: TEXT_SECONDARY, margin: 0 }}>{metaStr}</p>
           )}
         </div>
-        <CaretRightIcon size={16} color={TEXT_DISABLED} />
+        <CaretRightIcon size={16} weight="bold" color={TEXT_SECONDARY} className="mt-[5px] shrink-0" />
       </button>
-      </CardContent>
-    </Card>
+
   );
 }
 
@@ -91,7 +87,7 @@ export default function ArchiveTab({ studentToken }) {
   });
 
   if (loading) return <LoadingSpinner />;
-  if (error) return <ErrorMessage message={error} onRetry={hwRes.refresh} />;
+  if (error) return <ErrorMessage variant="page" message={error} onRetry={hwRes.refresh} />;
 
   if (archivedList.length === 0) {
     return (
@@ -104,7 +100,7 @@ export default function ArchiveTab({ studentToken }) {
   }
 
   return (
-    <div style={{ padding: '16px 16px 0' }}>
+    <div style={{ padding: '20px 20px 0' }}>
       <div style={{ marginBottom: 16 }}>
         <HomeworkFilterBar
           searchText={searchText}
@@ -120,9 +116,7 @@ export default function ArchiveTab({ studentToken }) {
       </div>
 
       {filteredList.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '32px 0', color: TEXT_DISABLED, fontSize: 13 }}>
-          검색 결과가 없어요
-        </div>
+        <EmptyState icon={<SpeakerHighIcon size={18} weight="bold" />} title="검색 결과가 없어요" description="검색어나 기간을 바꿔 보세요" />
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {filteredList.map((hw) => (

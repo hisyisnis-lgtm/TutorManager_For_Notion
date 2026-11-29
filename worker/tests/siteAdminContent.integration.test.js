@@ -19,7 +19,7 @@ async function created(input = article()) {
 }
 beforeEach(() => {
   local = siteD1();
-  for (const migration of ['0012_site_shop.sql','0013_site_shop_payssam.sql','0015_site_content.sql','0018_site_existing_content.sql']) local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
+  for (const migration of ['0012_site_shop.sql','0013_site_shop_payssam.sql','0015_site_content.sql','0018_site_existing_content.sql','0036_site_content_metrics.sql']) local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   local.sqlite.exec('DELETE FROM site_content');
   env = { GAME_DB: local.db, JWT_SECRET: 'synthetic-content-security-secret', SITE_SESSION_SECRET: 'synthetic-content-session-secret-32-characters' };
   vi.spyOn(console, 'error').mockImplementation(() => {});

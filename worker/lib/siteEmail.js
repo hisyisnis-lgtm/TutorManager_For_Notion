@@ -1,11 +1,25 @@
-// Cloudflare Email Sending builder API. There is deliberately no production fixture transport.
+// Transactional authentication mail only; no production fixture transport or automatic retry.
 // https://developers.cloudflare.com/email-service/api/send-emails/workers-api/
+// https://resend.com/docs/api-reference/emails/send-email
 const emailAddress = value => typeof value === 'string' && value.length <= 254 && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value);
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+const provider = env => env.SITE_EMAIL_PROVIDER === undefined ? 'cloudflare' : env.SITE_EMAIL_PROVIDER;
+const resendKey = value => typeof value === 'string' && /^[\x21-\x7e]{1,512}$/.test(value);
+const MAX_RECEIPT_BYTES = 8192;
+function logDeliveryFailure(stage, status) {
+  // Only fixed stages and an HTTP number: never attach the exception or provider body.
+  try {
+    console.warn('site_email_delivery_failed', { stage,
+      ...(Number.isInteger(status) && status >= 100 && status <= 599 && (status < 200 || status >= 300) ? { status } : {}) });
+  } catch { /* Diagnostics must not change the delivery error contract. */ }
+}
 
 export function siteEmailReady(env) {
+  if (!emailAddress(env.SITE_EMAIL_FROM)) return false;
+  if (provider(env) === 'resend') return resendKey(env.RESEND_API_KEY);
+  if (provider(env) !== 'cloudflare') return false;
   const binding = env.SITE_EMAIL || env.EMAIL;
-  return typeof binding?.send === 'function' && emailAddress(env.SITE_EMAIL_FROM);
+  return typeof binding?.send === 'function';
 }
 
 export function buildSiteEmail(env, to, { code, resetUrl } = {}) {
@@ -33,13 +47,67 @@ export function buildSiteEmail(env, to, { code, resetUrl } = {}) {
   return { to, from: { email: env.SITE_EMAIL_FROM, name: '하늘하늘중국어' }, subject, text, html };
 }
 
+async function resendReceipt(response, controller) {
+  const length = response.headers.get('Content-Length');
+  if (length && /^\d+$/.test(length) && Number(length) > MAX_RECEIPT_BYTES) {
+    controller.abort(); await response.body?.cancel(); throw new Error('site_email_delivery_failed');
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return {};
+  let size = 0; const parts = [];
+  try {
+    for (;;) {
+      const part = await reader.read(); if (part.done) break;
+      size += part.value.byteLength;
+      if (size > MAX_RECEIPT_BYTES) {
+        controller.abort(); await reader.cancel(); throw new Error('site_email_delivery_failed');
+      }
+      parts.push(part.value);
+    }
+  } finally { reader.releaseLock(); }
+  const bytes = new Uint8Array(size); let offset = 0;
+  for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
+  const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  return data && typeof data === 'object' && !Array.isArray(data) ? { messageId: data.id } : {};
+}
+
+async function sendResend(env, message) {
+  const controller = new AbortController();
+  let stage = 'network', status, timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 10000);
+  try {
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST', redirect: 'manual', cache: 'no-store', signal: controller.signal,
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: `${message.from.name} <${message.from.email}>`, to: [message.to],
+        subject: message.subject, text: message.text, html: message.html }),
+    });
+    status = response.status;
+    if (response.redirected || status >= 300 && status < 400) {
+      stage = 'redirect';
+      controller.abort(); await response.body?.cancel(); throw new Error('site_email_delivery_failed');
+    }
+    if (!response.ok) {
+      stage = 'provider_http';
+      controller.abort(); await response.body?.cancel(); throw new Error('site_email_delivery_failed');
+    }
+    stage = 'invalid_response';
+    return await resendReceipt(response, controller);
+  } catch {
+    logDeliveryFailure(timedOut ? 'timeout' : stage, status);
+    throw new Error('site_email_delivery_failed');
+  } finally { clearTimeout(timer); }
+}
+
 export async function sendSiteEmail(env, to, content) {
   if (!siteEmailReady(env)) throw new Error('site_email_unavailable');
-  const binding = env.SITE_EMAIL || env.EMAIL;
   const message = buildSiteEmail(env, to, content);
   // Never log the recipient, code, reset URL, provider response, or thrown provider error.
   let receipt;
-  try { receipt = await binding.send(message); }
+  try { receipt = provider(env) === 'resend' ? await sendResend(env, message) : await (env.SITE_EMAIL || env.EMAIL).send(message); }
   catch { throw new Error('site_email_delivery_failed'); }
-  if (typeof receipt?.messageId !== 'string' || !receipt.messageId.trim()) throw new Error('site_email_unconfirmed');
+  if (typeof receipt?.messageId !== 'string' || !receipt.messageId.trim()) {
+    if (provider(env) === 'resend') logDeliveryFailure('unconfirmed');
+    throw new Error('site_email_unconfirmed');
+  }
 }

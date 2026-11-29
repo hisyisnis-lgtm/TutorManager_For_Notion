@@ -40,9 +40,11 @@ describe('PendingClassCard — 숙제 버튼 노출', () => {
     expect(screen.getByRole('button', { name: '일지 작성' })).toBeTruthy();
   });
 
-  it('숙제 부여 완료 상태는 비활성 완료 버튼으로 표시된다', () => {
+  it('숙제 부여 완료 상태는 읽기 전용으로 표시하고 재부여 행동은 제공하지 않는다', () => {
     mount({ hwDone: true });
-    const btn = screen.getByRole('button', { name: /숙제 부여 완료/ });
-    expect(btn.disabled).toBe(true);
+    const complete = screen.getByText('숙제 부여 완료', { exact: true });
+    expect(complete).toBeTruthy();
+    expect(complete.closest('button, a, [role="button"], [role="link"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: /숙제 부여/ })).toBeNull();
   });
 });

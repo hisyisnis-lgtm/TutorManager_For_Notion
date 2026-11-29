@@ -13,42 +13,42 @@ function config(rows = []) {
 }
 const linked = { verified_by: 'teacher', verified_at: '2026-10-15T00:00:00Z', status: 'active', name: '합성',
   terms_accepted_at: '2026-10-15', privacy_accepted_at: '2026-10-15' };
-describe('student homework notification during the reviewed legacy rollout', () => {
-  it.each(['assign','feedback'])('uses the preserved approved legacy template for an unlinked %s student', async kind => {
-    const env = config();
+describe('approved homework templates shared by every student entry method', () => {
+  const cases = ['assign', 'feedback'].flatMap(kind => [false, true].flatMap(isLinked => ['true', 'false', undefined].flatMap(flag => [false, true]
+    .map(hasMemberTemplates => ({ kind, isLinked, flag, hasMemberTemplates })))));
+  it.each(cases)('uses the approved template: %j', async ({ kind, isLinked, flag, hasMemberTemplates }) => {
+    const env = config(isLinked ? [linked] : []);
+    if (flag === undefined) delete env.SITE_LEGACY_STUDENT_APP_ENABLED;
+    else env.SITE_LEGACY_STUDENT_APP_ENABLED = flag;
+    if (!hasMemberTemplates) { delete env.KAKAO_TPL_HW_ASSIGN_MEMBER; delete env.KAKAO_TPL_HW_FEEDBACK_MEMBER; }
     expect(await studentHomeworkNotification(env, { ...input, kind })).toEqual({ templateId: `old-${kind}`, variables: { '#{token}': input.token } });
-  });
-  it('keeps the default member-only contract without a rollout setting', async () => {
-    const env = config(); delete env.SITE_LEGACY_STUDENT_APP_ENABLED;
-    expect(await studentHomeworkNotification(env, input)).toEqual({ templateId: 'new-assign', variables: { '#{학생앱주소}': 'https://tiantianchinese.com/personal/' } });
     expect(env.GAME_DB.prepare).not.toHaveBeenCalled();
   });
-  it.each(['assign','feedback'])('uses the fixed member destination after verified linking for %s', async kind => {
-    const notice = await studentHomeworkNotification(config([linked]), { ...input, kind });
-    expect(notice).toEqual({ templateId: `new-${kind}`, variables: { '#{학생앱주소}': 'https://tiantianchinese.com/personal/' } });
-    expect(JSON.stringify(notice)).not.toContain(input.token);
+  it.each([undefined, 'https://example.invalid', 'http://tiantian-chinese.pages.dev', 'https://tiantian-chinese.pages.dev/path'])('does not use origin setting %s to change the approved fixed button', async origin => {
+    const env = config([linked]); env.SITE_LEGACY_STUDENT_APP_ORIGIN = origin; env.SITE_ORIGIN = 'https://example.invalid';
+    expect(await studentHomeworkNotification(env, input)).toEqual({ templateId: 'old-assign', variables: { '#{token}': input.token } });
   });
-  it('does not fall back to a code when the member template is missing', async () => {
-    const env = config([linked]); delete env.KAKAO_TPL_HW_ASSIGN_MEMBER;
-    expect(await studentHomeworkNotification(env, input)).toEqual({ templateId: undefined, variables: { '#{학생앱주소}': 'https://tiantianchinese.com/personal/' } });
+  it.each([undefined, null, '', 'abcdef123456', 'ABCDEF12345', 'ABCDEF1234567', 'ABCDE/123456', 123456789012])('rejects invalid or missing token %j for both templates', async token => {
+    for (const kind of ['assign', 'feedback']) await expect(studentHomeworkNotification(config([linked]), { ...input, token, kind })).rejects.toThrow('student_notice_token_unavailable');
   });
-  it.each([{}, { verified_by: 'other' }, { verified_at: 'invalid' }, { status: 'suspended' }, { name: '' }, { terms_accepted_at: null }])('rejects an unverified or unavailable owner without using legacy: %j', async change => {
-    const row = Object.keys(change).length ? { ...linked, ...change } : {};
-    await expect(studentHomeworkNotification(config([row]), input)).rejects.toThrow('student_notice_link_unavailable');
+  it.each(['assign', 'feedback'])('rejects missing or empty approved %s ID even when a MEMBER ID exists', async kind => {
+    const key = kind === 'assign' ? 'KAKAO_TPL_HW_ASSIGN' : 'KAKAO_TPL_HW_FEEDBACK';
+    for (const value of [undefined, null, '', '   ', 123]) {
+      const env = config([linked]); env[key] = value;
+      await expect(studentHomeworkNotification(env, { ...input, kind })).rejects.toThrow('student_notice_template_unavailable');
+      expect(env.GAME_DB.prepare).not.toHaveBeenCalled();
+    }
   });
-  it('rejects an ambiguous owner', async () => {
-    await expect(studentHomeworkNotification(config([linked, linked]), input)).rejects.toThrow('student_notice_link_unavailable');
+  it('needs only the selected approved ID, without D1, member settings or studentId', async () => {
+    expect(await studentHomeworkNotification({ KAKAO_TPL_HW_FEEDBACK: 'old-feedback' }, { token: input.token, kind: 'feedback' }))
+      .toEqual({ templateId: 'old-feedback', variables: { '#{token}': input.token } });
   });
-  it.each([undefined, 'https://example.invalid', 'http://tiantian-chinese.pages.dev', 'https://tiantian-chinese.pages.dev/path'])('rejects unapproved legacy origin %s', async origin => {
-    const env = config(); env.SITE_LEGACY_STUDENT_APP_ORIGIN = origin;
-    await expect(studentHomeworkNotification(env, input)).rejects.toThrow('student_notice_legacy_unavailable');
-  });
-  it('rejects an invalid legacy code', async () => {
-    await expect(studentHomeworkNotification(config(), { ...input, token: '' })).rejects.toThrow();
-  });
-  it('fails closed on a database exception or malformed result', async () => {
-    await expect(studentHomeworkNotification(config(null), input)).rejects.toThrow();
+  it('does not query an unavailable member database', async () => {
     const env = config(); env.GAME_DB.prepare.mockImplementation(() => { throw new Error('unavailable'); });
-    await expect(studentHomeworkNotification(env, input)).rejects.toThrow('unavailable');
+    expect(await studentHomeworkNotification(env, input)).toEqual({ templateId: 'old-assign', variables: { '#{token}': input.token } });
+    expect(env.GAME_DB.prepare).not.toHaveBeenCalled();
+  });
+  it('rejects an unsupported notification kind', async () => {
+    await expect(studentHomeworkNotification(config(), { ...input, kind: 'other' })).rejects.toThrow('invalid_homework_notice');
   });
 });

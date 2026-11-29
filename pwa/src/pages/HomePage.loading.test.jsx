@@ -37,6 +37,21 @@ afterEach(() => {
 });
 
 describe('강사 홈 단계별 로딩', () => {
+  it('오늘 수업이 다섯 개여도 모든 수업 행에서 해당 수업 상세로 들어간다', async () => {
+    queryPage.mockImplementation(async (database, _filter, _sorts, _cursor, pageSize) => ({
+      results: database === 'classes' && pageSize === 20 ? Array.from({ length: 5 }, (_, index) => ({
+        id: `class-${index}`, studentIds: ['student'], duration: '60',
+        datetime: new Date(Date.now() + (index - 2) * 3600000).toISOString(),
+        endTime: new Date(Date.now() + (index - 1) * 3600000).toISOString(), homeworkIds: [],
+      })) : [],
+    }));
+    attachLogInfo.mockImplementation(async classes => classes);
+    render(<MemoryRouter><HomePage /></MemoryRouter>);
+    const rows = await screen.findAllByRole('link', { name: /가상 학생/ });
+    expect(rows).toHaveLength(5);
+    rows.forEach((row, index) => expect(row.getAttribute('href')).toBe(`/classes/class-${index}`));
+  });
+
   it('잔여 시간만 먼저 도착해도 예정 수업을 확인하기 전에 결제 경고를 만들지 않는다', async () => {
     let respondUpcoming;
     fixture.remaining = { student: 0 };
@@ -54,7 +69,7 @@ describe('강사 홈 단계별 로딩', () => {
     attachLogInfo.mockImplementation(() => new Promise(resolve => { respondLogs = resolve; }));
     render(<MemoryRouter><HomePage /></MemoryRouter>);
     expect(await screen.findByText('가상 학생')).toBeTruthy();
-    expect(screen.getByText('1개')).toBeTruthy();
+    expect(screen.getByText('1/1개 종료')).toBeTruthy();
     expect(screen.queryByText('확인된 마무리 카드')).toBeNull();
     expect(screen.queryByText('결제 안내 필요')).toBeNull();
     expect(queryPage.mock.calls[0][0]).toBe('classes');

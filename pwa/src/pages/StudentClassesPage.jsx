@@ -1,14 +1,17 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { toast } from 'sonner';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Button } from '../components/shadcn/button';
-import { CalendarBlankIcon, CalendarPlusIcon } from '@phosphor-icons/react';
+import { CalendarBlankIcon, PlusIcon } from '@phosphor-icons/react';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import ErrorMessage from '../components/ui/ErrorMessage.jsx';
 import EmptyState from '../components/ui/EmptyState.jsx';
 import ConfirmDialog from '../components/ui/ConfirmDialog.jsx';
 import ClassCard from '../components/classes/ClassCard.jsx';
+import SearchInput from '../components/ui/SearchInput.jsx';
+import SelectField from '../components/ui/SelectField.jsx';
+import { fetchAllLessonLogs, parseLessonLog } from '../api/lessonLogs.js';
 import MonthRangeFilter, { yearsOf, filterByMonthRange } from '../components/ui/MonthRangeFilter.jsx';
 import { getPage, deletePage } from '../api/notionClient.js';
 import { parseStudent } from '../api/students.js';
@@ -16,13 +19,9 @@ import { fetchUpcomingClasses, fetchCompletedClasses, parseClass } from '../api/
 import { invalidateCache } from '../hooks/useCachedResource.js';
 import { useData } from '../context/DataContext.jsx';
 import { formatDateTime } from '../utils/dateUtils.js';
-import { PRIMARY, TEXT_PRIMARY, TEXT_SECONDARY, BORDER_NEUTRAL, BG_APP, BG_CARD } from '../constants/theme.js';
-import { ABOVE_BOTTOM_NAV, BELOW_PAGE_HEADER, FAB_EXTRA_PB } from '../constants/styles.js';
-
-const TABS = [
-  { key: 'upcoming', label: '예정' },
-  { key: 'completed', label: '완료' },
-];
+import { isSpecialClassType } from '../utils/classTypeKind.js';
+import { TEXT_PRIMARY, BORDER_NEUTRAL, BG_CARD } from '../constants/theme.js';
+import { ABOVE_BOTTOM_NAV, FAB_EXTRA_PB } from '../constants/styles.js';
 
 /** 자체 하단 고정 바 높이 — 목록 마지막 카드가 가리지 않게 paddingBottom에 더한다 */
 const ACTION_BAR_H = 76;
@@ -31,19 +30,21 @@ const ACTION_BAR_H = 76;
 const FAB_CLEARANCE = FAB_EXTRA_PB;
 
 /**
- * 학생별 수업 관리 — 한 학생의 예약된(예정) 수업을 모아 보고 탭해서 편집한다.
+ * 학생별 수업 관리 — 한 학생의 예정·완료 수업을 함께 보고 상세로 이동한다.
  * 학생 상세의 "수업 관리" 버튼으로 진입. 숙제의 StudentHomeworkPage와 같은 자리에 있는 화면.
- * 선택 삭제는 예정 탭에서만 — 완료 수업은 사용 시간 회차·정산 이력이라 여기서 지우게 하지 않는다.
+ * 선택 삭제는 예정 수업에만 — 완료 수업은 사용 시간 회차·정산 이력이라 여기서 지우게 하지 않는다.
  */
 export default function StudentClassesPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { studentNameMap } = useData();
+  const { studentNameMap, classTypeMap = {} } = useData();
 
   const [student, setStudent] = useState(null);
   const [upcoming, setUpcoming] = useState([]);
   const [completed, setCompleted] = useState([]);
-  const [tab, setTab] = useState('upcoming');
+  const [status, setStatus] = useState('all');
+  const [search, setSearch] = useState('');
+  const [logSearch, setLogSearch] = useState({ state: 'idle', logs: [] });
   // 날짜 필터 — "2026년 3월 ~ 2026년 8월" 범위. 값을 안 건드리면 데이터 전 구간이라
   // 기본이 곧 '전체'가 된다(별도 적용·해제 버튼 불필요 — 버튼·토글은 헤더 '선택'과 겹쳐 충돌했다).
   const [range, setRange] = useState({ sy: '', sm: '', ey: '', em: '' });
@@ -76,6 +77,34 @@ export default function StudentClassesPage() {
   }, [id]);
 
   useEffect(() => { load(); }, [load]);
+
+  const queryActive = Boolean(search.trim());
+  useEffect(() => {
+    if (!queryActive) return;
+    let current = true;
+    setLogSearch({ state: 'loading', logs: [] });
+    fetchAllLessonLogs(id).then(pages => {
+      if (current) setLogSearch({ state: 'ready', logs: pages.map(parseLessonLog) });
+    }).catch(() => {
+      if (current) setLogSearch({ state: 'error', logs: [] });
+    });
+    return () => { current = false; };
+  }, [id, queryActive]);
+
+  const allClasses = useMemo(() => [
+    ...[...upcoming].sort((a, b) => (a.datetime || '').localeCompare(b.datetime || '')),
+    ...[...completed].sort((a, b) => (b.datetime || '').localeCompare(a.datetime || '')),
+  ], [upcoming, completed]);
+  const years = yearsOf(allClasses.map(c => c.datetime));
+  const inRange = filterByMonthRange(allClasses, c => c.datetime, range, years);
+  const upcomingIds = new Set(upcoming.map(c => c.id));
+  const query = search.trim().toLocaleLowerCase();
+  const matchingText = cls => {
+    const texts = [classTypeMap[cls.classTypeId]?.title, cls.location, cls.locationMemo, cls.notes, cls.noteMemo,
+      ...logSearch.logs.filter(log => log.classId === cls.id).flatMap(log => [log.content, log.homework, log.nextPrepare, log.memo])];
+    return texts.find(text => text?.toLocaleLowerCase().includes(query)) || '';
+  };
+  const list = inRange.filter(cls => (selectMode ? upcomingIds.has(cls.id) : status === 'all' || (status === 'upcoming') === upcomingIds.has(cls.id)) && (!query || Boolean(matchingText(cls))));
 
   const exitSelectMode = () => {
     setSelectMode(false);
@@ -110,17 +139,10 @@ export default function StudentClassesPage() {
   };
 
   if (loading) return <><PageHeader title="수업" back /><LoadingSpinner /></>;
-  if (error) return <><PageHeader title="수업" back /><ErrorMessage message={error} onRetry={load} /></>;
+  if (error) return <><PageHeader title="수업" back /><ErrorMessage variant="page" message={error} onRetry={load} /></>;
 
-  const tabList = tab === 'upcoming' ? upcoming : completed;
-
-  // 날짜 범위 필터 — 계산은 공용 헬퍼가 맡는다(결제 목록과 같은 어법).
-  const years = yearsOf(tabList.map((c) => c.datetime));
-  const list = filterByMonthRange(tabList, (c) => c.datetime, range, years);
-
-  const canSelect = tab === 'upcoming' && upcoming.length > 0;
-  // 월 필터가 걸려 있으면 "전체 선택"은 화면에 보이는 것만 고른다 — 안 보이는 수업이
-  // 조용히 선택돼 삭제되면 안 된다.
+  const canSelect = upcoming.length > 0;
+  const filterActive = status !== 'all' || Object.values(range).some(Boolean);
   const allSelected = list.length > 0 && list.every((c) => selectedIds.includes(c.id));
   const showActionBar = selectMode && selectedIds.length > 0;
 
@@ -139,73 +161,45 @@ export default function StudentClassesPage() {
             /* 선택·수업추가는 "필요할 때 찾는" 보조 액션 — 색으로 강조하지 않는다.
                브랜드 채움은 이 화면에서 삭제 버튼 하나만 쓴다(액센트 예산) */
             <Button
-              variant="outline"
+              variant="ghost"
               onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
             >
-              {selectMode ? '취소' : '선택'}
+              {selectMode ? '취소' : '편집'}
             </Button>
           ) : null
         }
       />
 
-      {/* 선택 중에는 탭을 감춘다 — 예정 탭에서만 선택할 수 있어서 탭을 누르면 선택만 풀린다.
-          헤더 아래 고정 자리는 탭 대신 이 줄이 물려받아, 긴 목록을 스크롤해도 선택 개수가 붙어 있다 */}
-      {selectMode ? (
-        <div
-          className="px-4 pt-4 pb-3 flex items-center justify-between"
-          style={{ position: 'sticky', top: BELOW_PAGE_HEADER, zIndex: 30, background: BG_APP }}
-        >
-          <span style={{ fontSize: 13, color: TEXT_SECONDARY }}>
-            <span className="tabular-nums" style={{ fontWeight: 600, color: TEXT_PRIMARY }}>{selectedIds.length}</span>개 선택됨
-          </span>
-          <TextButton
-            label={allSelected ? '전체 해제' : '전체 선택'}
-            onClick={() => setSelectedIds(allSelected ? [] : list.map((c) => c.id))}
-          />
-        </div>
-      ) : (
-        <div
-          className="flex gap-2 px-4 pt-4 pb-3"
-          style={{ position: 'sticky', top: BELOW_PAGE_HEADER, zIndex: 30, background: BG_APP }}
-        >
-          {TABS.map(({ key, label }) => (
-            <button
-              key={key}
-              onClick={() => { setTab(key); setRange({ sy: '', sm: '', ey: '', em: '' }); }}
-              className={`flex-1 py-3 rounded-full text-sm font-semibold transition-[background-color,color] duration-150 ease-out ${
-                tab === key ? 'bg-brand-600 text-white' : 'bg-gray-100 text-gray-600'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* 날짜 범위 필터 — 선택 중에는 목록이 바뀌면 혼란스러워 감춘다 */}
-      {!selectMode && years.length > 0 && (
-        <div className="px-4 pb-3">
-          <MonthRangeFilter years={years} value={range} onChange={setRange} />
-        </div>
-      )}
+      <div className="px-5 pt-5 pb-4 space-y-3">
+        {selectMode ? <div className="flex min-h-11 items-center justify-between gap-3">
+          <span className="text-sm text-muted-foreground"><span className="font-semibold tabular-nums">{selectedIds.length}</span>개 선택됨</span>
+          <TextButton label={allSelected ? '전체 해제' : '전체 선택'} onClick={() => setSelectedIds(allSelected ? [] : list.map(cls => cls.id))} />
+        </div> : <>
+          <SearchInput placeholder="수업 내용·메모 검색" value={search} onChange={event => setSearch(event.target.value)} />
+          <div className="grid grid-cols-[minmax(88px,0.7fr)_minmax(0,1.3fr)] gap-2">
+            <SelectField value={status} onChange={setStatus} triggerClassName="h-11 border-0 bg-white text-sm font-semibold shadow-none" options={[{ value: 'all', label: '전체 상태' }, { value: 'upcoming', label: '예정' }, { value: 'completed', label: '완료' }]} />
+            <MonthRangeFilter years={years} value={range} onChange={setRange} />
+          </div>
+          {queryActive && logSearch.state === 'loading' && <p role="status" className="text-xs text-muted-foreground">수업 일지 내용도 확인하고 있어요.</p>}
+          {queryActive && logSearch.state === 'error' && <p role="status" className="text-xs text-muted-foreground">일지 내용을 불러오지 못했어요. 수업 정보에서 찾은 결과를 표시해요.</p>}
+        </>}
+      </div>
 
       {list.length === 0 ? (
         <EmptyState
           icon={<CalendarBlankIcon size={44} weight="thin" style={{ color: BORDER_NEUTRAL }} />}
-          title={tabList.length > 0
-            ? '이 기간에는 수업이 없어요'
-            : tab === 'upcoming' ? '예약된 수업이 없어요' : '완료된 수업이 없어요'}
-          description={tabList.length === 0 && tab === 'upcoming' ? '오른쪽 아래 + 버튼으로 수업을 등록하세요.' : undefined}
+          title={query ? `‘${search.trim()}’ 검색 결과가 없어요` : filterActive ? '조건에 맞는 수업이 없어요' : '수업이 없어요'}
+          description={query ? '다른 검색어나 기간으로 찾아보세요.' : filterActive ? '상태나 기간을 바꿔 다시 확인해 보세요.' : '‘+’로 수업을 추가할 수 있어요.'}
         />
       ) : (
         <ul
-          className="px-4 space-y-3"
+          className="mx-5 overflow-hidden rounded-xl bg-white px-3"
           style={{
             // 고정 줄(zIndex 30·불투명)이 첫 카드의 브랜드 링·그림자를 덮어 "잘린" 것처럼 보였다.
             // 카드가 고정 줄의 페인트 영역 밖에서 시작하도록 목록 자체에 상단 여백을 준다.
-            paddingTop: 8,
+            paddingTop: 0,
             // 액션바(76px, 하단탭 위 고정)가 마지막 카드를 안 가리게 — 하단탭 몫 96은 전역이 담당
-            paddingBottom: showActionBar ? ACTION_BAR_H + 16 : FAB_CLEARANCE,
+            marginBottom: showActionBar ? ACTION_BAR_H + 16 : FAB_CLEARANCE,
           }}
         >
           {list.map((cls) => (
@@ -214,7 +208,11 @@ export default function StudentClassesPage() {
               cls={cls}
               studentNameMap={studentNameMap}
               hideStudentName
-              selectable={selectMode && tab === 'upcoming'}
+              classTypeTitle={classTypeMap[cls.classTypeId]?.title}
+              isSpecial={isSpecialClassType(classTypeMap[cls.classTypeId])}
+              searchMatch={query ? matchingText(cls) : undefined}
+              searchQuery={search.trim()}
+              selectable={selectMode}
               selected={selectedIds.includes(cls.id)}
               onSelect={toggleSelect}
             />
@@ -239,7 +237,7 @@ export default function StudentClassesPage() {
           >
             {/* 그냥 +는 speed-dial(누르면 버튼이 펼쳐지는) 것처럼 읽힌다 — 무엇이 추가되는지
                 말해주는 아이콘으로. weight는 §19.3 기본값 fill */}
-            <CalendarPlusIcon weight="fill" size={24} />
+            <PlusIcon weight="bold" size={24} />
           </Button>
         </div>
       )}
@@ -296,7 +294,7 @@ function TextButton({ label, onClick }) {
       style={{
         border: 'none', background: 'none', cursor: 'pointer', padding: 0,
         fontSize: 13, fontWeight: 600,
-        color: PRIMARY,
+        color: TEXT_PRIMARY,
         WebkitTapHighlightColor: 'transparent',
       }}
     >

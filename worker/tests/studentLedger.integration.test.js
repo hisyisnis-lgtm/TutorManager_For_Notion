@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import worker from '../src/index.js';
 import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
@@ -46,6 +47,17 @@ beforeEach(async () => {
 });
 afterEach(() => { database.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe('학생 시간 명세 본인 인증 경계', () => {
+  it.each([null, -10, 20])('금액 전용·명시 특강 결제의 수식 %s는 잔여 시간과 시간 명세를 바꾸지 않는다', async formula => {
+    payments.push({ id: 'flat-legacy', properties: { '시간 회차': { number: 0 }, '유효 시간 회차': { formula: { number: formula } } } },
+      { id: 'special', properties: { '결제 구분': { select: { name: '특강' } }, '시간 회차': { number: 5 },
+        '유효 시간 회차': { formula: { number: formula } }, 특강명: { rich_text: [{ plain_text: 'private-special-name' }] } } });
+    const data = await (await send()).json();
+    expect(data).toMatchObject({ paidHours: 3, remainingSessions: -1 });
+    expect(data.timeLedger.summary.creditedHours).toBe(3);
+    expect(data.timeLedger.rows).toHaveLength(7);
+    expect(data.timeLedger.issues).not.toContain('payment_unconfirmed');
+    expect(JSON.stringify(data)).not.toContain('private-special-name');
+  });
   it('실제 route가 같은 자료로 명세와 잔여를 만들고 판다의 공유일 이후 분량은 보존한다', async () => {
     const response = await send();
     expect(response.status).toBe(200);
@@ -65,7 +77,7 @@ describe('학생 시간 명세 본인 인증 경계', () => {
     expect(calls).toHaveLength(0);
   });
   it('강사 미리보기는 기존 인증으로 동일한 학생 명세를 읽을 수 있다', async () => {
-    const teacher = await signTypedToken(SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+    const teacher = await teacherSession(env, 600);
     expect((await send(teacher)).status).toBe(200);
   });
   it('결제·수업 각각 100건 이후 기록까지 포함한다', async () => {

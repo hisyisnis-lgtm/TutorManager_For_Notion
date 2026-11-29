@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { readFileSync } from 'node:fs';
 import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
@@ -5,6 +6,7 @@ import { signTypedToken } from '../lib/auth.js';
 import { hashSitePassword } from '../lib/siteAuth.js';
 import { handleSiteAdminReviewRoutes } from '../lib/siteAdminReviews.js';
 import { siteD1 } from './helpers/siteD1.js';
+import { fixtureReviewPhotoStorage, reviewMultipart } from './helpers/reviewPhotoFixture.js';
 
 const ORIGIN = 'https://tiantianchinese.com';
 const PASSWORD = 'Synthetic-review-admin-password42';
@@ -13,13 +15,13 @@ const MEMBER_ID = '8d2e26d5-5a26-4e45-a56e-9353bbec175f';
 const ctx = { waitUntil: promise => promise.catch(() => {}) };
 let local, env, teacher, credential;
 const cookie = response => response.headers.get('Set-Cookie')?.split(';')[0];
-function request(path, { method = 'GET', body, session, headers = {} } = {}) {
+function request(path, { method = 'GET', body, form, session, headers = {} } = {}) {
   return new Request(`https://fixture.example.workers.dev${path}`, { method,
     headers: { Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin', 'CF-Connecting-IP': '198.51.100.77',
       ...(session?.cookie ? { Cookie: session.cookie } : {}),
       ...(session?.csrfToken ? { 'X-CSRF-Token': session.csrfToken } : {}),
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
-    ...(body !== undefined ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}) });
+    ...(form ? { body: form } : body !== undefined ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}) });
 }
 const send = (path, options) => worker.fetch(request(path, options), env, ctx);
 const adminSend = (path = '', options) => send(`/api/site/admin/reviews${path}`, options);
@@ -69,7 +71,7 @@ beforeEach(async () => {
   env = { GAME_DB: local.db, SITE_ORIGIN: ORIGIN, SITE_ADMIN_ENABLED: 'true', AUTH_PASSWORD: PASSWORD,
     SITE_SESSION_SECRET: 'synthetic-review-site-session-secret-32', SITE_PASSWORD_SECRET: 'synthetic-review-member-pepper-32-characters',
     JWT_SECRET: 'synthetic-review-teacher-secret', REVIEW_PASSWORD_SECRET: 'synthetic-guest-review-pepper' };
-  teacher = await signTypedToken(env.JWT_SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+  teacher = await teacherSession(env, 600);
   local.sqlite.prepare(`INSERT INTO site_members(id,status,email,name,nickname,member_code,customer_key,provider,
     password_hash,password_salt,password_iterations,terms_accepted_at,privacy_accepted_at,created_at,updated_at)
     VALUES(?,'active','member@example.invalid','합성 회원','참여 회원','HREVIEW',?,'email',?,?,?, ?,?,?,?)`)
@@ -147,6 +149,162 @@ describe('website administrator review security boundary', () => {
     expect(response.status).toBe(401);
     expect(local.sqlite.prepare('SELECT version FROM reviews').get().version).toBe(1);
     expect(local.sqlite.prepare('SELECT COUNT(*) AS n FROM review_moderation_log').get().n).toBe(0);
+  });
+});
+
+describe('administrator student verification', () => {
+  it('keeps attendance verification independent of membership and publication while recording each change', async () => {
+    local.sqlite.exec(readFileSync(new URL('../migrations/0034_review_student_verification.sql', import.meta.url), 'utf8'));
+    const session = await login();
+    const member = await changed(seed({ member: true }), 'approve', session);
+    const guest = seed();
+    const publicReview = async id => {
+      const response = await send(`/api/site/public-reviews/${id}`);
+      expect(response.status).toBe(200);
+      return (await response.json()).review;
+    };
+
+    expect((await publicReview(member.id)).studentVerified).toBe(false);
+    expect((await moderate(guest, 'verify_student')).status).toBe(401);
+    const verified = await changed(guest, 'verify_student', session);
+    expect(verified).toMatchObject({ studentVerified: true, status: 'pending', pendingVersion: 1, publishedVersion: null, version: 2,
+      moderationHistory: [{ action: 'verify_student', contentVersion: 1, actor: 'teacher' }] });
+    expect((await send(`/api/site/public-reviews/${guest.id}`)).status).toBe(404);
+
+    const published = await changed(verified, 'approve', session);
+    const detail = await publicReview(guest.id);
+    expect(detail.studentVerified).toBe(true);
+    expect(detail).not.toHaveProperty('moderationHistory');
+    const list = await (await send('/api/site/public-reviews')).json();
+    expect(list.reviews.find(review => review.id === guest.id).studentVerified).toBe(true);
+    expect((await moderate(verified, 'unverify_student', session)).status).toBe(409);
+
+    const unverified = await changed(published, 'unverify_student', session);
+    expect(unverified).toMatchObject({ studentVerified: false, status: 'published', publishedVersion: 1, version: 4 });
+    expect(unverified.moderationHistory.map(entry => entry.action)).toEqual(['unverify_student', 'approve', 'verify_student']);
+    expect(await publicReview(guest.id)).toEqual({ ...detail, studentVerified: false });
+
+    const manualMember = await changed(member, 'verify_student', session);
+    local.sqlite.prepare("INSERT INTO site_student_links(member_id,student_id,verified_at,verified_by) VALUES(?,?,?,'teacher')")
+      .run(MEMBER_ID, crypto.randomUUID(), new Date().toISOString());
+    const autoMember = await changed(manualMember, 'unverify_student', session);
+    expect(autoMember).toMatchObject({ studentVerified: true, studentVerifiedManually: false, studentVerifiedByLink: true });
+    expect((await publicReview(member.id)).studentVerified).toBe(true);
+  });
+});
+
+describe('administrator photo editing', () => {
+  it('requires administrator cookie and CSRF before accepting the photo payload', async () => {
+    const session = await login(), review = seed();
+    env.SITE_SHOP_FILES = fixtureReviewPhotoStorage(local.sqlite);
+    const path = `/${review.id}/photos`;
+    const form = () => reviewMultipart({ version: 1, photoIds: [null] });
+    expect((await adminSend(path, { method: 'PUT', form: form() })).status).toBe(401);
+    expect((await adminSend(path, { method: 'PUT', form: form(), session: { ...session, csrfToken: undefined } })).status).toBe(403);
+    expect((await adminSend(path, { method: 'PUT', session, body: { version: 1, photoIds: [], title: '관리자 텍스트 수정' } })).status).toBe(400);
+    expect(env.SITE_SHOP_FILES.objects.size).toBe(0);
+    expect(local.sqlite.prepare('SELECT version FROM reviews WHERE id=?').get(review.id).version).toBe(1);
+  });
+
+  it('rechecks cookie authorization after upload and before saving or auditing the edit', async () => {
+    const session = await login(), review = seed();
+    const storage = env.SITE_SHOP_FILES = fixtureReviewPhotoStorage(local.sqlite);
+    const put = storage.put.bind(storage);
+    vi.spyOn(storage, 'put').mockImplementation(async (...args) => {
+      const result = await put(...args);
+      local.sqlite.prepare("UPDATE site_admin_sessions SET revoked_at=created_at WHERE role='teacher'").run();
+      return result;
+    });
+    const response = await adminSend(`/${review.id}/photos`, { method: 'PUT', session,
+      form: reviewMultipart({ version: 1, photoIds: [null] }) });
+    expect(response.status).toBe(401);
+    expect(local.sqlite.prepare('SELECT version FROM reviews WHERE id=?').get(review.id).version).toBe(1);
+    expect(local.sqlite.prepare('SELECT COUNT(*) AS n FROM review_moderation_log').get().n).toBe(0);
+    expect(local.sqlite.prepare('SELECT expires_at FROM review_photos').get().expires_at).toBeGreaterThan(0);
+  });
+
+  it('records only the winning photo edit and returns its saved version if the row changes again', async () => {
+    const session = await login(), initial = seed();
+    const storage = env.SITE_SHOP_FILES = fixtureReviewPhotoStorage(local.sqlite);
+    const first = await adminSend(`/${initial.id}/photos`, { method: 'PUT', session,
+      form: reviewMultipart({ version: 1, photoIds: [null] }) });
+    const version = (await first.json()).review.version;
+    const batch = env.GAME_DB.batch.bind(env.GAME_DB);
+    const otherTitle = '후속 편집으로 바뀐 제목';
+    vi.spyOn(env.GAME_DB, 'batch').mockImplementationOnce(async statements => {
+      const result = await batch(statements);
+      local.sqlite.prepare(`UPDATE reviews SET latest_content=json_set(latest_content,'$.title',?),version=version+1,
+        pending_version=version+1 WHERE id=?`).run(otherTitle, initial.id);
+      return result;
+    });
+    const sendRemove = () => adminSend(`/${initial.id}/photos`, { method: 'PUT', session, body: { version, photoIds: [] } });
+    const response = await sendRemove();
+    expect(response.status).toBe(200);
+    expect((await response.json()).review).toMatchObject({ version: version + 1, title: initial.content.title });
+    expect((await sendRemove()).status).toBe(409);
+    expect(local.sqlite.prepare('SELECT COUNT(*) AS n FROM review_moderation_log').get().n).toBe(2);
+    expect((await (await adminSend(`/${initial.id}`, { session })).json()).review.title).toBe(otherTitle);
+    expect(storage.objects.size).toBe(1);
+  });
+
+  it('lets the administrator change photo order and replace selected photos without changing text or the approved copy', async () => {
+    const session = await login(), initial = seed({ member: true });
+    env.SITE_SHOP_FILES = fixtureReviewPhotoStorage(local.sqlite);
+    const edit = (version, photoIds, photos) => adminSend(`/${initial.id}/photos`, { method: 'PUT', session,
+      ...(photos ? { form: reviewMultipart({ version, photoIds }, photos) } : { body: { version, photoIds } }) });
+    const image = reviewMultipart({}).get('photos');
+    const add = await edit(1, [null, null], [image, image]);
+    expect(add.status).toBe(200);
+    const pending = (await add.json()).review;
+    const [kept, replaced] = pending.photoIds;
+    expect(pending).toMatchObject({ version: 2, pendingVersion: 2, body: initial.content.body });
+    expect(pending.moderationHistory[0]).toMatchObject({ action: 'edit_photos', actor: 'teacher', version: 2, contentVersion: 2 });
+    const publicPhoto = id => send(`/reviews/${initial.id}/photos/${id}`);
+    expect((await publicPhoto(kept)).status).toBe(404);
+    const published = await changed(pending, 'approve', session);
+    expect((await publicPhoto(kept)).status).toBe(200);
+    const original = local.sqlite.prepare('SELECT latest_content,published_content,latest_rating,latest_target_id FROM reviews WHERE id=?').get(initial.id);
+
+    const stale = await edit(pending.version, [null], [image]);
+    expect(stale.status).toBe(409);
+    expect(env.SITE_SHOP_FILES.objects.size).toBe(2);
+    const same = await edit(published.version, [kept, replaced]);
+    expect(same.status).toBe(200);
+    expect((await same.json()).review.version).toBe(published.version);
+    const editResponse = await edit(published.version, [null, kept], [image]);
+    expect(editResponse.status).toBe(200);
+    const modified = (await editResponse.json()).review;
+    const [added] = modified.photoIds;
+    expect(modified).toMatchObject({ status: 'published', photoIds: [added, kept], pendingVersion: published.version + 1 });
+    expect(modified.moderationHistory.map(entry => entry.action)).toEqual(['edit_photos', 'approve', 'edit_photos']);
+    const saved = local.sqlite.prepare('SELECT latest_content,published_content,latest_rating,latest_target_id FROM reviews WHERE id=?').get(initial.id);
+    expect(saved).toEqual({ ...original, latest_content: JSON.stringify({ ...JSON.parse(original.latest_content), photoIds: [added, kept] }) });
+    expect((await publicPhoto(replaced)).status).toBe(200);
+    expect((await publicPhoto(added)).status).toBe(404);
+    await changed(modified, 'approve', session);
+    expect((await publicPhoto(replaced)).status).toBe(404);
+    expect((await publicPhoto(added)).status).toBe(200);
+  });
+
+  it('lets only a teacher Bearer token remove all photos, preserves hidden state, and rejects a deleted review', async () => {
+    env.SITE_SHOP_FILES = fixtureReviewPhotoStorage(local.sqlite);
+    const session = await login(), initial = seed();
+    const added = await adminSend(`/${initial.id}/photos`, { method: 'PUT', session,
+      form: reviewMultipart({ version: 1, photoIds: [null] }) });
+    expect(added.status).toBe(200);
+    const approvedReview = await changed((await added.json()).review, 'approve', session);
+    const hidden = await changed(approvedReview, 'hide', session, { reason: '공개 검토 중', allowRestore: true });
+    const remove = (version, token) => send(`/reviews/admin/${initial.id}/photos`, { method: 'PUT',
+      body: { version, photoIds: [] }, headers: { Origin: 'http://localhost:5173', ...(token ? { Authorization: `Bearer ${token}` } : {}) } });
+    const guest = await signTypedToken(env.JWT_SECRET, 'review', `review:${initial.id}`, 600);
+    expect((await remove(hidden.version)).status).toBe(401);
+    expect((await remove(hidden.version, guest)).status).toBe(401);
+    const response = await remove(hidden.version, teacher);
+    expect(response.status).toBe(200);
+    expect((await response.json()).review).toMatchObject({ status: 'hidden', photoIds: [],
+      pendingVersion: hidden.version + 1, hiddenReason: hidden.hiddenReason, publishedContent: { photoIds: approvedReview.photoIds } });
+    local.sqlite.prepare("UPDATE reviews SET status='deleted',latest_content=NULL,published_content=NULL,password_salt=NULL,password_hash=NULL,password_iterations=NULL,pending_version=NULL,published_version=NULL,moderation_reason=NULL,hidden_reason=NULL,restore_allowed=0 WHERE id=?").run(initial.id);
+    expect((await remove(hidden.version + 1, teacher)).status).toBe(404);
   });
 });
 

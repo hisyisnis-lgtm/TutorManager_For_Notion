@@ -114,4 +114,19 @@ describe('independent post-office account', () => {
     expect(other.id).not.toBe(user.id);
     expect((await request('/finder/me', { token, origin: 'https://tiantianchinese.com.evil.test' })).status).toBe(403);
   });
+
+  it('rejects contradictory new progress while preserving and allowing recovery of a legacy profile', async () => {
+    const { token, user } = await account();
+    const legacy = { ...freshFinderProfile(), xp: 400, level: 1, lastPlayedDay: '2026-02-31' };
+    const serialized = JSON.stringify(legacy);
+    local.sqlite.prepare('UPDATE finder_users SET profile=? WHERE id=?').run(serialized, user.id);
+    expect((await (await request('/finder/me', { token })).json()).user.profile).toEqual(legacy);
+    expect((await request('/finder/me', { token, method: 'PUT', body: { profile: legacy, revision: 0 } })).status).toBe(400);
+    expect(local.sqlite.prepare('SELECT profile,revision FROM finder_users WHERE id=?').get(user.id)).toMatchObject({ profile: serialized, revision: 0 });
+    const replacement = { ...freshFinderProfile(), xp: 400, level: 5 };
+    const repaired = await request('/finder/me', { token, method: 'PUT', body: { profile: replacement, revision: 0 } });
+    expect(repaired.status).toBe(200);
+    expect((await repaired.json()).user).toMatchObject({ profile: replacement, revision: 1 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

@@ -10,7 +10,7 @@ export const STUDENT_REPOSITORY = 'hisyisnis-lgtm/TutorManager_For_Notion';
 export const STUDENT_WORKFLOW = '.github/workflows/build-student-artifact.yml';
 export const STUDENT_WORKER = 'https://tutor-manager-proxy.hisyisnis.workers.dev';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-const publicFile = /^(?:index\.html|(?:assets|panda|logo|fonts)\/.+\.(?:js|mjs|css|svg|png|jpe?g|webp|avif|gif|ico|woff2?|ttf|otf|mp3|ogg|wav|m4a|mp4|webm|json)|(?:pwa-[\w-]+|maskable-icon[\w-]*|apple-touch-icon(?:-[\w-]+)?|favicon|symbol-red)\.png|icon\.svg|manifest\.webmanifest|registerSW\.js|sw\.js|workbox-[\w-]+\.js)$/i;
+const publicFile = /^(?:index\.html|(?:assets|panda|logo|fonts|icons)\/.+\.(?:js|mjs|css|svg|png|jpe?g|webp|avif|gif|ico|woff2?|ttf|otf|mp3|ogg|wav|m4a|mp4|webm|json)|(?:pwa-[\w-]+|maskable-icon[\w-]*|apple-touch-icon(?:-[\w-]+)?|favicon|symbol-red)\.png|icon\.svg|manifest\.webmanifest|registerSW\.js|sw\.js|workbox-[\w-]+\.js)$/i;
 const loopback = /https?:\/\/(?:localhost|[\w.-]+\.localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\])(?::\d+)?(?:\/[^\s"'`<>\\]*)?/gi;
 
 export function assertStudentText(name, bytes) {

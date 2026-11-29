@@ -1,0 +1,3 @@
+.page-container:has([data-instructor-home]) {
+  background: hsl(var(--card));
+}

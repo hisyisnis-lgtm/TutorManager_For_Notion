@@ -1,4 +1,4 @@
-import { StudentAppAccessError, normalizeStudentAppId, readStudentAppAccess, writeStudentAppAccess } from './studentAppAccess.js';
+import { StudentAppAccessError, normalizeStudentAppId, readStudentAppAccess, requireWebsiteStudentMember, writeStudentAppAccess } from './studentAppAccess.js';
 import { SITE_LEDGER_DATABASES, siteNotionOnce, verifySiteNotionPage } from './siteNotionSync.js';
 
 const unix = () => Math.floor(Date.now() / 1000);
@@ -99,7 +99,8 @@ export async function changeStudentAppProvision(env, rawId, input) {
       const retry = matching && ['processing', 'unknown'].includes(previous.state) && !current.allowed && previous.result_revision === current.revision;
       // A fresh OFF always increments the revision, including false -> false,
       // so an already running ON cannot later grant the old revision.
-      if (!retry) current = await writeStudentAppAccess(env, id, { allowed: false, expectedRevision: input.expectedRevision, actor: input.actor || 'teacher' });
+      if (!retry) current = await writeStudentAppAccess(env, id, { allowed: false, expectedRevision: input.expectedRevision,
+        actor: input.actor || 'teacher', expectedWebsiteMemberId: input.expectedWebsiteMemberId });
     } else if (current.revision !== input.expectedRevision
       && !(matching && (['processing', 'unknown'].includes(previous.state)
         || previous.state === 'failed' && previous.result_revision === current.revision && !current.allowed))) throw changed();
@@ -148,14 +149,22 @@ export async function changeStudentAppProvision(env, rawId, input) {
       const mayGrant = input.allowed && sameRequest(lease.row, input) && lease.row.requested_allowed === 1
         && (current.revision === lease.row.expected_revision || current.revision === lease.row.result_revision) && !current.allowed;
       const desired = mayGrant ? true : current.allowed;
-      if (observed !== desired) await writeVip(desired);
+      if (mayGrant && input.expectedWebsiteMemberId !== undefined) await requireWebsiteStudentMember(env, id, input.expectedWebsiteMemberId);
+      const changedVip = observed !== desired;
+      if (changedVip) await writeVip(desired);
       if (mayGrant) {
         try {
           current = await writeStudentAppAccess(env, id, { allowed: true, expectedRevision: current.revision, actor: input.actor || 'teacher',
-            syncGuard: { operationId: lease.row.operation_id, leaseToken: lease.token } });
+            syncGuard: { operationId: lease.row.operation_id, leaseToken: lease.token }, expectedWebsiteMemberId: input.expectedWebsiteMemberId });
           ownedRevision = current.revision;
         }
         catch (error) {
+          if (changedVip && error instanceof StudentAppAccessError && error.code === 'verified_student_link_required') {
+            // Restore the VIP flag when this operation switched it on but its
+            // verified link disappeared before the D1 grant was committed.
+            const latest = await readStudentAppAccess(env, id);
+            if (!latest.allowed && latest.revision === current.revision) await writeVip(false);
+          }
           if (!(error instanceof StudentAppAccessError) || error.code !== 'access_revision_changed') throw error;
           continue; // A concurrent OFF wins; reconcile its false VIP under this lease.
         }

@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import worker from '../src/index.js';
 import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
@@ -31,7 +32,7 @@ beforeEach(async () => {
   uploadResponse = undefined; downloadResponse = undefined;
   env = { GAME_DB: database.db, JWT_SECRET: SECRET, NOTION_TOKEN: 'synthetic-notion' };
   studentToken = await signTypedToken(SECRET, 'student', `personal:${CODE}`, 600);
-  teacherToken = await signTypedToken(SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+  teacherToken = await teacherSession(env, 600);
   page = { id: HOMEWORK, parent: { database_id: DB }, properties: { '학생': { relation: [{ id: STUDENT }] }, '제출 상태': { select: { name: '미제출' } } } };
   vi.stubGlobal('fetch', vi.fn(async (raw, init = {}) => {
     assertWorkerRedirectMode(init);

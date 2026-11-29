@@ -1,36 +1,40 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import StudentDetailPage from './StudentDetailPage.jsx';
 import StudentFormPage from './StudentFormPage.jsx';
 import { getStudentAppAccess, updateStudentAppAccess } from '../api/studentAppAccess.js';
+import { getTeacherStudentAvatar } from '../api/teacherStudentAvatar.js';
 import { getPage } from '../api/notionClient.js';
-import { markStudentSharedIfEmpty, updateStudent } from '../api/students.js';
+import { updateStudent } from '../api/students.js';
 import { toast } from 'sonner';
 import { getToken } from '../api/authUtils.js';
 
 const refreshAll = vi.hoisted(() => vi.fn());
 
 vi.mock('../api/studentAppAccess.js', () => ({ getStudentAppAccess: vi.fn(), updateStudentAppAccess: vi.fn() }));
+vi.mock('../api/teacherStudentAvatar.js', () => ({ getTeacherStudentAvatar: vi.fn(async () => null) }));
 vi.mock('../api/authUtils.js', () => ({ getToken: vi.fn() }));
 vi.mock('../api/notionClient.js', () => ({ getPage: vi.fn(), deletePage: vi.fn() }));
 vi.mock('../api/students.js', () => ({
-  createStudent: vi.fn(), updateStudent: vi.fn(), markStudentSharedIfEmpty: vi.fn(), parseStudent: page => page,
+  createStudent: vi.fn(), updateStudent: vi.fn(), parseStudent: page => page,
   STATUS_ACTIVE: '🟢 수강중', STATUS_OPTIONS: ['🟢 수강중', '🟡 일시중단'], statusColor: () => ({ bg: 'white', text: 'black' }),
 }));
 vi.mock('../api/classes.js', () => ({ fetchUpcomingClasses: async () => [], parseClass: page => page, bookedHoursOf: () => 0 }));
 vi.mock('../api/payments.js', () => ({ fetchAllPayments: async () => [], parsePayment: page => page, paymentStatusColor: () => ({}),
-  refundSessions: () => 0, formatSessions: value => String(value), remainingSessionsOf: () => 0 }));
+  refundSessions: () => 0, formatSessions: value => String(value), remainingSessionsOf: () => 0,
+  isSpecialPayment: payment => payment.paymentKind === 'special', isTimePayment: payment => payment.paymentKind !== 'special' && payment.sessionCount > 0,
+  paymentDisplayAmount: payment => payment.paymentKind === 'special' ? payment.flatAmount : payment.sessionCount > 0 ? payment.paymentAmount : payment.actualAmount }));
 vi.mock('../api/consults.js', () => ({ fetchUnlinkedConsults: async () => [], matchConsults: () => ({ byPhone: null, byName: [] }), linkConsultToStudent: vi.fn() }));
 vi.mock('../hooks/useCachedResource.js', () => ({ swrLoad: async (_key, fetcher, apply) => apply(await fetcher()), invalidateCache: vi.fn() }));
 vi.mock('../context/DataContext.jsx', () => ({ useData: () => ({ refresh: refreshAll }) }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const ID = 'student-one';
 const PRIVATE_CODE = 'INTERNAL-BOOKING-CODE';
 const accessState = (allowed, revision = 0) => ({ studentId: ID, allowed, revision,
   sync: { state: 'synced', ready: true, homeworkEnabled: allowed, pendingAllowed: null, expectedRevision: null } });
-let router, copy;
+let router;
 function renderPage(edit = false) {
   router = createMemoryRouter([
     { path: '/students', element: <p>학생 목록</p> },
@@ -44,16 +48,17 @@ beforeEach(() => {
   getToken.mockReturnValue('teacher-fixture');
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Non-mocked network denied'); }));
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn(() => 'blob:student-avatar');
+    static revokeObjectURL = vi.fn();
+  });
   getPage.mockResolvedValue({ id: ID, name: '등록 학생', vip: true, bookingCode: PRIVATE_CODE, phone: '', email: '', status: '🟢 수강중' });
   getStudentAppAccess.mockResolvedValue(accessState(false));
   updateStudentAppAccess.mockResolvedValue(accessState(true, 1));
-  markStudentSharedIfEmpty.mockResolvedValue({});
-  copy = vi.fn().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copy } });
 });
 afterEach(() => { cleanup(); router?.dispose(); vi.unstubAllGlobals(); });
 
-describe('강사의 학생앱 제공과 코드 없는 로그인 안내', () => {
+describe('강사의 학생앱 제공과 권한 보호', () => {
   it('기존 VIP 정보만으로 제공을 추정하지 않고 검증된 토글과 숙제 관리를 함께 반영한다', async () => {
     renderPage();
     await screen.findByText('제공 안 함');
@@ -119,45 +124,6 @@ describe('강사의 학생앱 제공과 코드 없는 로그인 안내', () => {
     expect(Object.hasOwn(updateStudent.mock.calls[0][1], 'vip')).toBe(false);
     expect(getStudentAppAccess).not.toHaveBeenCalled();
     expect(updateStudentAppAccess).not.toHaveBeenCalled();
-  });
-
-  it('공유 문구에는 고정 공식 로그인 링크만 담고 학생·회원 코드를 전달하지 않는다', async () => {
-    renderPage(true);
-    fireEvent.click(await screen.findByRole('button', { name: '홈페이지 학생앱 안내 복사' }));
-    await waitFor(() => expect(copy).toHaveBeenCalledTimes(1));
-    const text = copy.mock.calls[0][0];
-    expect(text.split('\n')[0]).toBe('https://tiantianchinese.com/personal/');
-    expect(text).toContain('홈페이지 계정으로 로그인');
-    expect(text).not.toContain(PRIVATE_CODE);
-    expect(text).not.toMatch(/학생코드|회원코드|[?&]token=|#\/personal/);
-    expect(updateStudent).not.toHaveBeenCalled();
-    expect(markStudentSharedIfEmpty).toHaveBeenCalledWith(ID);
-  });
-
-
-  it('기존 접속 링크는 저장된 코드와 공식 legacy 주소로만 복사하고 권한을 바꾸지 않는다', async () => {
-    renderPage(true);
-    fireEvent.click(await screen.findByRole('button', { name: '기존 접속 링크 복사' }));
-    await waitFor(() => expect(copy).toHaveBeenCalledTimes(1));
-    expect(copy.mock.calls[0][0].split('\n')[0]).toBe('https://tiantian-chinese.pages.dev/personal/' + PRIVATE_CODE);
-    expect(copy.mock.calls[0][0]).toContain('학생코드 - ' + PRIVATE_CODE);
-    expect(updateStudentAppAccess).not.toHaveBeenCalled();
-    expect(updateStudent).not.toHaveBeenCalled();
-    expect(markStudentSharedIfEmpty).toHaveBeenCalledWith(ID);
-  });
-  it('저장된 기존 코드가 없으면 자동 생성한 미저장 코드를 공유하지 않는다', async () => {
-    getPage.mockResolvedValue({ id: ID, name: '등록 학생', vip: true, bookingCode: '', phone: '', email: '', status: '🟢 수강중' });
-    renderPage(true);
-    await screen.findByRole('button', { name: '홈페이지 학생앱 안내 복사' });
-    expect(screen.queryByRole('button', { name: '기존 접속 링크 복사' })).toBeNull();
-  });
-
-  it('복사 실패 시 공유일을 기록하지 않는다', async () => {
-    copy.mockRejectedValue(new Error('clipboard denied'));
-    renderPage(true);
-    fireEvent.click(await screen.findByRole('button', { name: '홈페이지 학생앱 안내 복사' }));
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('로그인 안내를 복사하지 못했어요.'));
-    expect(markStudentSharedIfEmpty).not.toHaveBeenCalled();
   });
 
   it('화면을 나간 뒤 도착한 권한 변경 응답을 현재 화면에 반영하지 않는다', async () => {
@@ -235,5 +201,47 @@ describe('강사의 학생앱 제공과 코드 없는 로그인 안내', () => {
     expect(toggle.getAttribute('aria-checked')).toBe('true'); expect(toggle.disabled).toBe(false);
     fireEvent.click(toggle); await screen.findByText('제공 안 함');
     expect(updateStudentAppAccess).toHaveBeenCalledWith(ID, { allowed: false, expectedRevision: 3 }, expect.any(Object));
+  });
+
+  it('프로필은 제공 상태 확인 뒤에 읽고 제공 OFF와 ON 결과를 포커스 이동 없이 반영한다', async () => {
+    let resolveAccess;
+    getStudentAppAccess.mockImplementationOnce(() => new Promise(resolve => { resolveAccess = resolve; }));
+    getTeacherStudentAvatar.mockResolvedValue(new Blob(['photo']));
+    renderPage();
+    await screen.findByText('제공 상태 확인 중…');
+    expect(getTeacherStudentAvatar).not.toHaveBeenCalled();
+    expect(screen.queryByRole('img')).toBeNull();
+    await act(async () => resolveAccess(accessState(true, 3)));
+    await screen.findByAltText('등록 학생 프로필');
+    updateStudentAppAccess.mockResolvedValueOnce(accessState(false, 4));
+    fireEvent.click(screen.getByRole('switch', { name: '학생앱 제공' }));
+    await screen.findByText('제공 안 함');
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:student-avatar');
+    expect(getTeacherStudentAvatar).toHaveBeenCalledOnce();
+    URL.createObjectURL.mockReturnValue('blob:reapproved-avatar');
+    updateStudentAppAccess.mockResolvedValueOnce(accessState(true, 5));
+    fireEvent.click(screen.getByRole('switch', { name: '학생앱 제공' }));
+    expect((await screen.findByAltText('등록 학생 프로필')).getAttribute('src')).toBe('blob:reapproved-avatar');
+    expect(getTeacherStudentAvatar).toHaveBeenCalledTimes(2);
+  });
+
+  it('동기화 실패 결과는 기존 프로필을 즉시 정리하고 같은 revision의 동기화 복구도 재조회한다', async () => {
+    getStudentAppAccess.mockResolvedValue(accessState(true, 3));
+    getTeacherStudentAvatar.mockResolvedValue(new Blob(['photo']));
+    updateStudentAppAccess.mockRejectedValueOnce(Object.assign(new Error('숙제 설정 확인 필요'), { status: 503,
+      currentAccess: { ...accessState(true, 4), sync: { state: 'failed', ready: false, homeworkEnabled: null, pendingAllowed: null, expectedRevision: null } } }));
+    renderPage();
+    await screen.findByAltText('등록 학생 프로필');
+    fireEvent.click(screen.getByRole('switch', { name: '학생앱 제공' }));
+    await screen.findByText('숙제 설정 확인 필요');
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:student-avatar');
+    expect(getTeacherStudentAvatar).toHaveBeenCalledOnce();
+    updateStudentAppAccess.mockResolvedValueOnce(accessState(true, 4));
+    URL.createObjectURL.mockReturnValue('blob:recovered-avatar');
+    fireEvent.click(screen.getByRole('button', { name: '설정 다시 시도' }));
+    expect((await screen.findByAltText('등록 학생 프로필')).getAttribute('src')).toBe('blob:recovered-avatar');
+    expect(getTeacherStudentAvatar).toHaveBeenCalledTimes(2);
   });
 });

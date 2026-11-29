@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { authorizeSiteMember, siteOrigin, siteJson, checkSiteOrigin } from './siteAuth.js';
 import { rateLimitCheck } from './securityStore.js';
-import { validateSiteLedgerReferences, verifySiteNotionPage, SITE_LEDGER_DATABASES, runSiteNotionSync, reconcileSiteNotionItem } from './siteNotionSync.js';
-import { linkSiteStudentMember, siteStudentMemberErrorResponse } from './siteStudentMembers.js';
+import { validateSiteLedgerReferences, validateSiteCatalogKind, verifySiteNotionPage, SITE_LEDGER_DATABASES, runSiteNotionSync, reconcileSiteNotionItem } from './siteNotionSync.js';
+import { linkSiteStudentMember, readSiteStudentMemberLink, siteStudentMemberErrorResponse } from './siteStudentMembers.js';
 
 const UUID = z.string().uuid();
 const money = z.number().int().positive().max(1_000_000_000);
@@ -471,12 +471,21 @@ async function adminRoutes(request,env,url,ctx) {
     return siteJson({members});
   }
   const studentLink=path.match(/^\/members\/([^/]+)\/student-link$/);
+  if (studentLink && method === 'GET') {
+    if (!UUID.safeParse(studentLink[1]).success) return error(404, '회원을 찾을 수 없습니다.');
+    try { return await readSiteStudentMemberLink(env, studentLink[1].toLowerCase(), url.searchParams); }
+    catch (error) { return siteStudentMemberErrorResponse(error); }
+  }
   if(studentLink&&method==='POST'){
     const parsed=await bodyOf(request,z.object({studentId:UUID}).strict());if(parsed.response)return parsed.response;
     if(!UUID.safeParse(studentLink[1]).success)return error(404,'회원을 찾을 수 없습니다.');
     const member=await db.prepare("SELECT id FROM site_members WHERE id=?1 AND status='active'").bind(studentLink[1]).first();if(!member)return error(404,'회원을 찾을 수 없습니다.');
-    try{await verifySiteNotionPage(env,parsed.value.studentId,SITE_LEDGER_DATABASES.student);}catch{return error(409,'학생 DB 연결을 확인해주세요.');}
-    try { await linkSiteStudentMember(env,member.id,parsed.value.studentId); }
+    const studentId=parsed.value.studentId.toLowerCase();
+    try {
+      const student=await verifySiteNotionPage(env,studentId,SITE_LEDGER_DATABASES.student);
+      if (String(student.id || '').replaceAll('-','').toLowerCase() !== studentId.replaceAll('-','')) return error(409,'학생 DB 연결을 확인해주세요.');
+    } catch { return error(409,'학생 DB 연결을 확인해주세요.'); }
+    try { await linkSiteStudentMember(env,member.id,studentId); }
     catch(error) { return siteStudentMemberErrorResponse(error); }
     return siteJson({ok:true});
   }
@@ -484,7 +493,7 @@ async function adminRoutes(request,env,url,ctx) {
     if(method==='GET'){const result=await db.prepare('SELECT * FROM site_targets ORDER BY created_at DESC LIMIT 200').all();return siteJson({targets:result.results.map(row=>targetDto(row,true))});}
     if(method==='POST'){const parsed=await bodyOf(request,targetSchema);if(parsed.response)return parsed.response;const input=parsed.value;
       if(input.timeLedgerMode==='hours'&&(input.unitPrice<=0||!input.studentRequired))return error(400,'시간 장부 대상은 학생 연결과 양수 단가가 필요합니다.');
-      try{await verifySiteNotionPage(env,input.classTypeId,SITE_LEDGER_DATABASES.classType);}catch{return error(409,'Notion 수업 종류를 확인해주세요.');}
+      try{const catalog=await verifySiteNotionPage(env,input.classTypeId,SITE_LEDGER_DATABASES.classType);validateSiteCatalogKind(catalog,input);}catch{return error(409,'Notion 수업 종류와 시간 장부 구분을 확인해주세요.');}
       const at=now(),row=await db.prepare(`INSERT INTO site_targets(id,name,experience_type,class_type_id,student_required,time_ledger_mode,unit_price,active,created_at,updated_at)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9) RETURNING *`).bind(crypto.randomUUID(),input.name,input.experienceType,input.classTypeId,input.studentRequired?1:0,input.timeLedgerMode,input.unitPrice,input.active?1:0,at).first();
       return siteJson({target:targetDto(row,true)},{status:201});}

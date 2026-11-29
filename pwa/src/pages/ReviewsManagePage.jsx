@@ -8,6 +8,7 @@ import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import ErrorMessage from '../components/ui/ErrorMessage.jsx';
 import EmptyState from '../components/ui/EmptyState.jsx';
+import InlineTabs from '../components/ui/InlineTabs.jsx';
 import FilePreview from '../components/ui/FilePreview.jsx';
 import useUnsavedChanges from '../hooks/useUnsavedChanges.js';
 import { editReviewPhotos, fetchReviewPhoto, fetchReviewQueue, moderateReview } from '../api/reviews.js';
@@ -15,7 +16,7 @@ import { getToken } from '../api/authUtils.js';
 import { formatDateDot } from '../utils/dateUtils.js';
 import { MAX_REVIEW_PHOTOS, prepareReviewPhoto } from '../utils/reviewPhoto.js';
 import { BADGE_SMALL } from '../constants/styles.js';
-import { BG_CARD, BORDER_NEUTRAL, GRAY_50, PRIMARY, PRIMARY_BG, STATUS_ERROR_TEXT, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY } from '../constants/theme.js';
+import { BG_CARD, BG_SECTION_ALT, BORDER_NEUTRAL, GRAY_50, STATUS_ERROR_TEXT, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY } from '../constants/theme.js';
 
 const STATES = { pending: '검수 대기', published: '공개', rejected: '반려', hidden: '숨김' };
 const TYPES = { class: '정규 수업', special: '특강', external: '외부활동', other: '기타' };
@@ -118,7 +119,9 @@ function ReviewPhotoEditor({ edit, photos, preparing, saving, dirty, stale, erro
           </div>
           <input ref={input} type="file" hidden aria-label="후기 사진 파일 선택" multiple
             accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" disabled={blocked || stale || photos.length >= MAX_REVIEW_PHOTOS} onChange={onSelect} />
-          <p id="review-photo-help" className="text-xs" style={{ color: TEXT_SECONDARY }}>JPG, PNG, WebP · 한 장당 20MB까지 선택할 수 있어요.</p>
+          <p id="review-photo-help" className="text-xs" style={{ color: TEXT_SECONDARY }}>
+            JPG, PNG, WebP · 원본은 한 장당 20MB까지 선택할 수 있고, 업로드 전에 300KB 이하로 자동 압축돼요.
+          </p>
           {!!photos.length && <ul aria-label="수정할 사진" className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {photos.map((photo, index) => (
               <li key={typeof photo === 'string' ? photo : photo.name} className="min-w-0">
@@ -315,19 +318,13 @@ export default function ReviewsManagePage() {
   return (
     <>
       <PageHeader title="수업·활동 후기 관리" back />
-      <div className="px-4 py-4 space-y-4">
-        <p className="text-sm leading-relaxed" style={{ color: TEXT_SECONDARY }}>
+      <div className="px-5 py-5 space-y-4">
+        <p className="text-base leading-[26px]" style={{ color: TEXT_SECONDARY }}>
           수강 기록이 없는 참여자도 작성할 수 있어요. 긍정·부정 평가에 같은 기준을 적용하고 개인정보·광고·사칭 여부를 확인해 주세요.
         </p>
-        <div className="grid grid-cols-4 gap-1.5" aria-label="후기 상태">
-          {Object.entries(STATES).map(([value, label]) => (
-            <Button key={value} variant={filter === value ? 'default' : 'outline'}
-              className="px-1 text-xs" aria-pressed={filter === value} disabled={saving}
-              onClick={() => setFilter(value)}>
-              {label}{queue?.counts?.[value] !== undefined ? ` ${queue.counts[value]}` : ''}
-            </Button>
-          ))}
-        </div>
+        <InlineTabs className="-mx-5 [&>button]:text-sm" ariaLabel="후기 상태" value={filter}
+          onChange={value => { if (!saving) setFilter(value); }}
+          tabs={Object.entries(STATES).map(([value, label]) => ({ value, label, count: queue?.counts?.[value] }))} />
         {error && <ErrorMessage message={error} onRetry={() => load(queue?.nextCursor && queue.reviews.length ? queue.nextCursor : undefined)} />}
         {!error && queue === null && <LoadingSpinner />}
         {queue && queue.reviews.length === 0 && !error && (
@@ -336,19 +333,19 @@ export default function ReviewsManagePage() {
         )}
         {queue && queue.reviews.map(review => (
           <article key={review.id} className="rounded-xl p-4 space-y-3"
-            style={{ background: BG_CARD, boxShadow: 'var(--shadow-border)' }}>
+            style={{ background: BG_CARD }}>
             <div className="flex flex-wrap gap-1.5 items-center">
-              <span style={{ ...BADGE_SMALL, background: PRIMARY_BG, color: PRIMARY }}>{STATES[review.status] || review.status}</span>
+              <span style={{ ...BADGE_SMALL, background: BG_SECTION_ALT, color: TEXT_SECONDARY }}>{STATES[review.status] || review.status}</span>
               {review.pendingVersion != null && review.status !== 'pending' && <span className="text-xs" style={{ color: TEXT_SECONDARY }}>수정 검수 대기</span>}
               <span className="text-xs" style={{ color: TEXT_TERTIARY }}>{TYPES[review.experienceType] || '기타'}</span>
             </div>
             <ReviewFacts content={review} />
-            <h2 className="text-base font-semibold break-words" style={{ color: TEXT_PRIMARY }}>{review.title}</h2>
-            <p className="text-xs break-words" style={{ color: TEXT_TERTIARY }}>
+            <h2 className="text-2xl leading-9 font-semibold break-words" style={{ color: TEXT_PRIMARY }}>{review.title}</h2>
+            <p className="text-sm leading-[22px] break-words" style={{ color: TEXT_SECONDARY }}>
               {review.nickname}{review.activityName ? ` · ${review.activityName}` : ''}
               {review.updatedAt ? ` · ${formatDateDot(review.updatedAt)}` : ''}
             </p>
-            <p className="text-sm leading-relaxed whitespace-pre-wrap break-words" style={{ color: TEXT_PRIMARY }}>{review.body}</p>
+            <p className="text-base leading-[26px] whitespace-pre-wrap break-words" style={{ color: TEXT_PRIMARY }}>{review.body}</p>
             <ReviewPhotos reviewId={review.id} photoIds={review.photoIds} />
             {review.publishedContent && (
               <details className="text-sm" style={{ color: TEXT_SECONDARY }}>
@@ -362,10 +359,10 @@ export default function ReviewsManagePage() {
             {review.moderationReason && <p className="text-xs leading-relaxed break-words" style={{ color: TEXT_SECONDARY }}>최근 처리 사유: {review.moderationReason}</p>}
             <div className="flex flex-wrap gap-2">
               {review.pendingVersion != null && <>
-                <Button disabled={saving} onClick={() => openDecision(review, 'approve')}>공개</Button>
-                <Button variant="outline" disabled={saving} onClick={() => openDecision(review, 'reject')}>반려</Button>
+                <Button className="flex-1" variant="outline" disabled={saving} onClick={() => openDecision(review, 'approve')}>공개</Button>
+                <Button className="flex-1" variant="outline" disabled={saving} onClick={() => openDecision(review, 'reject')}>반려</Button>
               </>}
-              {review.status === 'published' && <Button variant="destructiveOutline" disabled={saving} onClick={() => openDecision(review, 'hide')}>숨김</Button>}
+              {review.status === 'published' && <Button variant="outline" disabled={saving} onClick={() => openDecision(review, 'hide')}>숨김</Button>}
               {review.status === 'hidden' && review.restoreAllowed && review.publishedVersion != null && review.pendingVersion == null && (
                 <Button variant="outline" disabled={saving} onClick={() => openDecision(review, 'restore')}>복원</Button>
               )}
@@ -373,7 +370,7 @@ export default function ReviewsManagePage() {
             </div>
           </article>
         ))}
-        {queue?.nextCursor && <Button block variant="outline" loading={loadingMore} disabled={saving} onClick={() => load(queue.nextCursor)}>더 보기</Button>}
+        {queue?.nextCursor && <Button block variant="ghost" loading={loadingMore} disabled={saving} onClick={() => load(queue.nextCursor)}>더 보기</Button>}
       </div>
       {photoEdit && (
         <ReviewPhotoEditor edit={photoEdit} photos={photos} preparing={preparing} saving={saving} dirty={photosDirty} stale={photoStale} error={photoError}

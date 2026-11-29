@@ -18,6 +18,12 @@
       "scriptEtag": "ad454ff628d7b32534b577da21f331d7d606091755bbfdac524338d296c9343c",
       "bundleSha256": "ba5b10d0223090efba41b01f3e6c0aa97c73502ec4221c5a75a786e457dc4a4c",
       "evidence": "04_docs/qa/admin-deploy-2026-10-16/worker-baseline.json"
+    },
+    "33b3ac25-0367-4303-a1c2-69d2ab986b74": {
+      "commit": "ace965fd72f7d65690c74814ae0087316e268697",
+      "scriptEtag": "48902928a03b04d460884c888839256cfcfa41307810cfe2fab9dda6c6fb8cc4",
+      "bundleSha256": "858e72f077c20f4bb527d261b5150f081ae486cef60a81d39529ef5152f897ad",
+      "evidence": "04_docs/qa/integrated-app-release-2026-11-29/worker-baseline.json"
     }
   }
 }
