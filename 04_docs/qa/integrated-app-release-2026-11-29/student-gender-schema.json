@@ -1,0 +1,10 @@
+{
+  "checkedAt": "2026-11-29",
+  "type": "select",
+  "options": [
+    "남성",
+    "여성"
+  ],
+  "readOnly": true,
+  "studentRowsRead": 0
+}

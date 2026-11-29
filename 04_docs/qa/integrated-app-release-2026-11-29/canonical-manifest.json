@@ -1,0 +1,273 @@
+{
+  "schema": 1,
+  "kind": "canonical-student-release",
+  "baseCommit": "e4c6c0c02c4cd4347feb8a5b5f70d3feb19a7717",
+  "candidateRoot": "C:\\development\\TutorManager_For_Notion\\.tmp_qa\\integrated-app-release-20261129\\canonical-candidate",
+  "files": [
+    {
+      "name": ".gitattributes",
+      "sha256": "2b048ad12f1551a0dd035002d4d2849352693b1907f3002c96c995028b7f79de"
+    },
+    {
+      "name": ".github/workflows/deploy.yml",
+      "sha256": "27a9ffb7f397d785d068672dda51f9de6b3a30d18398a37beef6301057b0fce2"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/Base.DKmo1Bap.css",
+      "sha256": "36a0c15ff530e61f29478ab7c767d4a7416699ffa50dbcbd34b20a485f5b3e21"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/Button.BP8qf1vD.js",
+      "sha256": "8c4b829457509323ecb52f754179f717c7c16261ea0175d33dcc464e06974b3e"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/Header.Hpo2vicZ.js",
+      "sha256": "91d1cfbb099443b9a2729f9381ffea97ae97e5c1362969c4440ff8cf6e9d4198"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/Hero.DFPEAYo8.js",
+      "sha256": "7651f6827f400c9c6d431a7c78b744379cc38caf8fc457d52c6611281d935bf8"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/HomeReviews.C8Ez_ZbF.js",
+      "sha256": "f8bb4899dfdcee781172f4e710db8276df93c2048bc93342e036b642924baf7b"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/Icon.0aT42N_P.js",
+      "sha256": "5866df5af10b218e4241b524ff2a8541a8f2e93d63cf0d96d2731d968eb92747"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/LocationMap.astro_astro_type_script_index_0_lang.Dl07IAzM.js",
+      "sha256": "b895779b2058bb9f510fcf09c0974ac1fd1f7896b5001077fa14019089175401"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/SocialWall.astro_astro_type_script_index_0_lang.BSx6YN5w.js",
+      "sha256": "8792eef8f7067fd6dfc41a8a7105a4a09cb24f6a570b8efe92ed357d92859418"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/api.DlqPK98e.js",
+      "sha256": "54deae3143193ac9d1e1228bf71c0277ef74d04b90056cf0aaffac60b79f102a"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/api.ijccTmt0.js",
+      "sha256": "4823bcefd849600f328d867457d0340760eb63459529c46097c1470aea9a9643"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/client.DvOAZne7.js",
+      "sha256": "b9652268bfaa7290856f67112411c5814f28eb1765e8f0e6655e9251845dea59"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/config.6jdtAVhb.js",
+      "sha256": "eb105f2380b4dfe83439aac1625c33b2e632cef87923b2c381b18b175264f32e"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/homeReviews.BSe4gqyK.js",
+      "sha256": "b8151b12e56a9533fbfa68c376958dcfe1541c3e4a90eddf3347204b630ac6ee"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/index.astro_astro_type_script_index_0_lang.gBMEoXj7.js",
+      "sha256": "a76dcd831dbf9092727641d4f5fcf3f9be80b936f2588bed9cf1db358a3604f7"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/index.astro_astro_type_script_index_2_lang.B1sK1UdU.js",
+      "sha256": "ba416120087b0d5afdd399dd13efd2d4fbd6e8402ef79403ac4cb153cc25203c"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/index.jLBlBMiO.css",
+      "sha256": "672bd934e5aec9a2c8a9a24d4467af5018625a25eb390e75bad9c9370f8bf102"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/jsx-runtime.DIiiIrYY.js",
+      "sha256": "265707c953e93eaa1c3a69c1b4a2ba472f6a07b662ccc10d5f247d25d7bb94ca"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/photos.COnW9tCx.js",
+      "sha256": "75170eab220a7e3895e0745162ee06191e56e8d82180bed1124bea4916822062"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/react-dom.DPRD0AXf.js",
+      "sha256": "ad2ea344a95371e7c59ec07c181f7e5d45825687f0c0905f7e00dc9e76eeeeca"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/react.B3l9tXpq.js",
+      "sha256": "864ceb1b7c4c99da89e68db9a9247648ab70f31d154e68e64a1f66cf96a3fd31"
+    },
+    {
+      "name": "compat/current-public-home-20261129/_astro/staticMedia.B1g31zUE.js",
+      "sha256": "f6c267b77e6739c7c3bf70b94e360bc36edb8680020b4ff4787d67050b1695a1"
+    },
+    {
+      "name": "compat/current-public-home-20261129/img/social/reel-DZ-HxELh9fb.jpg",
+      "sha256": "db36021fb617530db9ed9ad5a324168948a15c093aba7ea8dc2788b13ab16daa"
+    },
+    {
+      "name": "compat/current-public-home-20261129/img/social/reel-DZu2QvnBhhP.jpg",
+      "sha256": "e02b39643e92ee838b4b67a4cfbbd88a926df8be7fcf793268fe5fa6209451e0"
+    },
+    {
+      "name": "compat/current-public-home-20261129/img/social/reel-DbiVpdxBa0T.jpg",
+      "sha256": "d46d00f47b440eaa0a1b7d8ea247fcf6f55361e784d52a1ffa96a1638f13e47f"
+    },
+    {
+      "name": "compat/current-public-home-20261129/img/social/reel-DdOg0FmBo5f.jpg",
+      "sha256": "c3f8a3871f8f8da40e1ab666c27980e2f11f9c7ecf3d5cca8b9033801f3b24bc"
+    },
+    {
+      "name": "compat/current-public-home-20261129/img/social/reel-Ddi8r02BmBn.jpg",
+      "sha256": "727c5206f1f05ccf04acce64e88fb116552c14767436f6a644f37bb377c9afb0"
+    },
+    {
+      "name": "compat/current-public-home-20261129/img/social/reel-Ddppmx8hJjF.jpg",
+      "sha256": "2f03c8a28073ec5fcea43d179bfab8665fa2719ce4aee921aec61a7d3e00ec01"
+    },
+    {
+      "name": "compat/current-public-home-20261129/img/social/reel-DehA5Wdhj-Z.jpg",
+      "sha256": "9281adbd04d8137c1c91d97e30bdf6240ad93232fbaec2cdb6cae5a1ffa1e74d"
+    },
+    {
+      "name": "compat/current-public-home-20261129/img/social/reel-DejclvEBuYy.jpg",
+      "sha256": "adf0ff6144a83f59eafccca3c62f35f5d18b5b27eadaa66f16810c3aabb7a535"
+    },
+    {
+      "name": "compat/current-public-home-20261129/img/social/reel-DgKj92WhEm8.jpg",
+      "sha256": "c8ebd7dbb8b401b836be97ec99044b7a1b21c5e7a9d9024b4464faf5594ceb51"
+    },
+    {
+      "name": "compat/current-public-home-20261129/index.html",
+      "sha256": "14727082052b39576b3a6cb1e27d5974540a1bcf73cffa2c5842d6a5735080e9"
+    },
+    {
+      "name": "compat/current-public-home-20261129/manifest.json",
+      "sha256": "3d865c7de5a35f41c8093d31c655d579d816bfa4cc7e201f2258b54b0ca88f04"
+    },
+    {
+      "name": "docs/release-readiness.md",
+      "sha256": "db808fbc90d060affd55d1b2ef6ea7df9fde65c0204ce92a960f44987c150b99"
+    },
+    {
+      "name": "package-lock.json",
+      "sha256": "b92d9476d334b0f708162cfe7b1ff3a02fa80fde1d046a8fdc47adda8c407163"
+    },
+    {
+      "name": "package.json",
+      "sha256": "cbe125c2fe654c46848ff3b97d161b399fee36d85ca0aa6d94330fe34457d93f"
+    },
+    {
+      "name": "scripts/assemble-current-public-home.mjs",
+      "sha256": "543694e37f74f2e49976963e1aa8a7a38336baa62da7d20681f4375f1dc32c7e"
+    },
+    {
+      "name": "scripts/assemble-student-app.mjs",
+      "sha256": "b17e7238afa6b79e97ca95fad75e39ebb7d03efb7102e2e7887cd91d5b2e17ed"
+    },
+    {
+      "name": "scripts/site-api-proxy.mjs",
+      "sha256": "d1cedb896d981d6c02b4e80cede771747de45429cf692c3d38f111753c517bcc"
+    },
+    {
+      "name": "scripts/standalone-pages-guard.mjs",
+      "sha256": "85af619794d2e998773201fcd2e4d2c3623103c0ae764ea74c05eba423fb1630"
+    },
+    {
+      "name": "scripts/student-artifact-guard.mjs",
+      "sha256": "d9a7832503b6c30495abbee0a6b2350c3231d5c7607213582a7401d863792469"
+    },
+    {
+      "name": "scripts/tests/current-public-home.test.mjs",
+      "sha256": "1237db86a703de3606e422e9366eec714808f4aa45d306456064552ad64f704c"
+    },
+    {
+      "name": "scripts/tests/member-entry-flow.test.mjs",
+      "sha256": "ffcbb6721313440ffafff1f49658a3257b8260d2c978df468caa00e9f4425b79"
+    },
+    {
+      "name": "scripts/tests/phone-auth.test.mjs",
+      "sha256": "86b2b454761308844df8f8c7616d2a9c8e163bb1026e11655a82e20e57d157fc"
+    },
+    {
+      "name": "scripts/tests/student-artifact-guard.test.mjs",
+      "sha256": "418080d8cd87e8a5c35f4266f29177a49fd4b62a852d0695ccfee9bc5417e43a"
+    },
+    {
+      "name": "scripts/tests/student-profile-release.test.mjs",
+      "sha256": "2575b55b367f688c32c56ce6bfe47f0be5e54a0180e947aab40a6fdaa53dd09e"
+    },
+    {
+      "name": "scripts/tests/student-release-proxy.test.mjs",
+      "sha256": "3fbc09b44a542c591747fc340736fb490431b6e7d46c00086413c68d4792fcc3"
+    },
+    {
+      "name": "src/components/AccountControls.jsx",
+      "sha256": "f1618d2ada3f1dd7d72345050f94a5698cace4b1f7ae8c05cffb420dc42cad0e"
+    },
+    {
+      "name": "src/components/MemberAccount.jsx",
+      "sha256": "5798e9d44fa31a7d9d426cb11277b06009f42d4385528a72ebe65e38a5c8547c"
+    },
+    {
+      "name": "src/components/MemberEmailSignup.jsx",
+      "sha256": "22b2ed79f06334512f2741ab89b549461b2cd07202f39996aec23facc9265fe8"
+    },
+    {
+      "name": "src/components/MemberPhoneAuth.jsx",
+      "sha256": "cb66226e6803336ceea3a2528014f2e651013fe59faefb3ef55d87d34ca4d12a"
+    },
+    {
+      "name": "src/styles/account.css",
+      "sha256": "c80519d5858ba7517aa15f60ce13d2f2b246a58a8e180f9b8132a36e469ab29b"
+    }
+  ],
+  "excluded": [
+    "src/pages/index.astro",
+    "src/components/Hero*",
+    "src/components/Home*",
+    "src/components/SiteAdmin*",
+    "src/components/Shop*",
+    "src/components/Cart*",
+    "src/styles/forms-uiux.css",
+    "public/**",
+    "service-routing.json",
+    ".github/workflows/** except deploy.yml Wrangler version only",
+    "compat/** except current-public-home-20261129 verified deployed snapshot"
+  ],
+  "preservedRouting": [
+    "scripts/service-routing.mjs",
+    "scripts/assemble-game.mjs"
+  ],
+  "checks": {
+    "focusedStudentProxyAndArtifact": 32,
+    "profileDom": 2,
+    "fullSiteInitial": {
+      "pass": 465,
+      "fail": 1,
+      "reason": "Existing signup test fixture omitted contact email now required by already deployed Worker; fixture corrected and affected 6 tests passed"
+    },
+    "finalFullSite": {
+      "tests": 472,
+      "pass": 472,
+      "fail": 0,
+      "skipped": 0,
+      "log": "canonical-overlay-tests-full.log"
+    },
+    "fallbackBuild": "passed",
+    "fullNpmAuditVulnerabilities": 0,
+    "realStudentArtifact": "pending parent",
+    "auditLog": "canonical-audit.json",
+    "fallbackBuildLog": "canonical-fallback-build.log",
+    "publicOverlay": {
+      "sourceDeployment": "0cf4f622-2431-4e0b-a1b1-859f01a90057",
+      "indexSha256": "14727082052b39576b3a6cb1e27d5974540a1bcf73cffa2c5842d6a5735080e9",
+      "snapshotFiles": 31,
+      "allSourceAssetHashesMatchedImmutableDeploymentManifest": true,
+      "guardTests": 6,
+      "producerFingerprints": 10,
+      "newSocialProducerRejected": true,
+      "headerInlineSignupForm": false,
+      "actualStudentFilesUnchanged": 144,
+      "actualStudentSource": "ef2896ec009895e06a598f18883414f3705c076a",
+      "build": "passed",
+      "security": "36 pages passed",
+      "seo": "passed"
+    }
+  }
+}

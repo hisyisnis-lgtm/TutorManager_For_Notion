@@ -1,0 +1,124 @@
+{
+  "at": "2026-11-29T13:54:55.693Z",
+  "deployment": {
+    "source": "55e23ce93ca762cd839d533d7473c5c816641b27",
+    "url": "https://afadfde6.tiantianchinese.pages.dev",
+    "studentSource": "ef2896ec009895e06a598f18883414f3705c076a",
+    "studentRun": "46266645480",
+    "at": "2026-11-29T13:48:42.763Z"
+  },
+  "artifactSource": "ef2896ec009895e06a598f18883414f3705c076a",
+  "artifactRun": "46266645480",
+  "static": [
+    {
+      "origin": "https://afadfde6.tiantianchinese.pages.dev",
+      "studentFiles": 144,
+      "preservedHomeFiles": 31,
+      "verified": 175,
+      "hashesMatch": true
+    },
+    {
+      "origin": "https://tiantianchinese.com",
+      "studentFiles": 144,
+      "preservedHomeFiles": 31,
+      "verified": 175,
+      "hashesMatch": true
+    }
+  ],
+  "api": [
+    {
+      "route": "/api/site/student-app/student",
+      "status": 401,
+      "result": "anonymous access denied"
+    },
+    {
+      "route": "/api/site/student-app/classes",
+      "status": 401,
+      "result": "anonymous access denied"
+    },
+    {
+      "route": "/api/site/me/avatar",
+      "status": 401,
+      "result": "anonymous access denied"
+    },
+    {
+      "route": "/api/site/student-app/auth/request-otp",
+      "status": 403,
+      "result": "missing CSRF denied before upstream; no OTP or auth mutation"
+    },
+    {
+      "route": "/api/site/student-app/auth/handoff/start",
+      "status": 403,
+      "result": "missing CSRF denied before upstream; no OTP or auth mutation"
+    },
+    {
+      "route": "/api/site/student-app/auth/handoff/complete",
+      "status": 403,
+      "result": "missing CSRF denied before upstream; no OTP or auth mutation"
+    },
+    {
+      "route": "/api/site/error-log",
+      "status": 403,
+      "result": "cross-origin diagnostic denied before upstream"
+    },
+    {
+      "route": "/api/site/calendar/holidays?year=2026",
+      "status": 200,
+      "keys": [
+        "year",
+        "holidays",
+        "checkedAt",
+        "source",
+        "stale",
+        "available",
+        "error"
+      ]
+    },
+    {
+      "route": "/student/private-code?token=not-a-token",
+      "status": 302,
+      "location": "/personal/",
+      "result": "legacy URL credentials stripped"
+    }
+  ],
+  "public": [
+    {
+      "origin": "https://afadfde6.tiantianchinese.pages.dev",
+      "route": "/personal/",
+      "status": 200,
+      "sha256": "c91a228b81ea0e4f30c50cb27f89079c992c448720669636146144aa6ccca2cc"
+    },
+    {
+      "origin": "https://afadfde6.tiantianchinese.pages.dev",
+      "route": "/game/",
+      "status": 200,
+      "sha256": "524a744198d3a9ab9c970ae49dd60ddf2eeb4b621c1571e4b4e275b96e65b1dc"
+    },
+    {
+      "origin": "https://afadfde6.tiantianchinese.pages.dev",
+      "route": "/game/tone/",
+      "status": 200,
+      "sha256": "f73e2dc75afb68ac0af3572748db749a6790be59ef615aa68e7bdc04e22e9038"
+    },
+    {
+      "origin": "https://tiantianchinese.com",
+      "route": "/personal/",
+      "status": 200,
+      "sha256": "c91a228b81ea0e4f30c50cb27f89079c992c448720669636146144aa6ccca2cc"
+    },
+    {
+      "origin": "https://tiantianchinese.com",
+      "route": "/game/",
+      "status": 200,
+      "sha256": "524a744198d3a9ab9c970ae49dd60ddf2eeb4b621c1571e4b4e275b96e65b1dc"
+    },
+    {
+      "origin": "https://tiantianchinese.com",
+      "route": "/game/tone/",
+      "status": 200,
+      "sha256": "f73e2dc75afb68ac0af3572748db749a6790be59ef615aa68e7bdc04e22e9038"
+    }
+  ],
+  "failure": null,
+  "completedAt": "2026-11-29T13:54:57.557Z"
+}

@@ -1,0 +1,50 @@
+{
+  "date": "2026-11-29",
+  "method": "Actual production browser via CUA; no credentials entered or OTP sent",
+  "teacher": {
+    "url": "https://tiantian-chinese.pages.dev/#/home",
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "documentWidth": 390,
+    "loginButtonHeight": 48,
+    "labelPresent": true,
+    "consoleErrors": 0,
+    "authenticated": false
+  },
+  "student": {
+    "url": "https://tiantianchinese.com/personal/",
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "documentWidth": 390,
+    "phoneInputType": "tel",
+    "otpButtonHeight": 48,
+    "helpButtonHeight": 44,
+    "consoleErrors": 0,
+    "authenticated": false,
+    "memberLinkNavigatedTo": "https://tiantianchinese.com/login/?next=%2Fpersonal%2F"
+  },
+  "legacyEntry": {
+    "input": "https://tiantian-chinese.pages.dev/#/personal/ZZZZ00000000",
+    "result": "https://tiantianchinese.com/personal/",
+    "referrer": "",
+    "tokenRemoved": true,
+    "manualReload": false,
+    "consoleErrors": 0,
+    "note": "Cached old entry was briefly visible, then the existing SW update completed and redirected automatically."
+  },
+  "legacyGame": {
+    "url": "https://tiantian-chinese.pages.dev/#/personal/ZZZZ00000000/game/tone",
+    "keptOriginalOrigin": true,
+    "authenticationRequired": true,
+    "consoleErrors": 0,
+    "gameplayTested": false
+  },
+  "limits": [
+    "No real teacher/student sign-in after deployment",
+    "No SMS/Kakao message, customer record save or game purchase/debit"
+  ]
+}

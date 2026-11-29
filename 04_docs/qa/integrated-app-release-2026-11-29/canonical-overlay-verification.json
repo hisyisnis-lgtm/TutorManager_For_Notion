@@ -1,0 +1,15 @@
+{
+  "sourceDeployment": "0cf4f622-2431-4e0b-a1b1-859f01a90057",
+  "indexSha256": "14727082052b39576b3a6cb1e27d5974540a1bcf73cffa2c5842d6a5735080e9",
+  "snapshotFiles": 31,
+  "allSourceAssetHashesMatchedImmutableDeploymentManifest": true,
+  "guardTests": 6,
+  "producerFingerprints": 10,
+  "newSocialProducerRejected": true,
+  "headerInlineSignupForm": false,
+  "actualStudentFilesUnchanged": 144,
+  "actualStudentSource": "ef2896ec009895e06a598f18883414f3705c076a",
+  "build": "passed",
+  "security": "36 pages passed",
+  "seo": "passed"
+}

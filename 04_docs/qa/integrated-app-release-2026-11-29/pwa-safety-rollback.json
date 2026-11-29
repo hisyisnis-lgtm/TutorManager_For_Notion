@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "currentVersion": "v2.49.12",
+  "currentProduction": "7fa1c565-9887-46f1-af7f-987b8ea07ee3",
+  "sourceCommit": "3f539a3dcf91ffce0704ea3bb778622191795a2e",
+  "canonicalSiteUnchanged": "afadfde6-54a9-43a1-b18e-b779cc443c1f",
+  "canonicalSiteSource": "55e23ce93ca762cd839d533d7473c5c816641b27",
+  "workerVersionUnchanged": "c707e87c-6045-44cd-bbec-5da0321b5cfa",
+  "rePromotionPerformed": true,
+  "codeOrTagOrBuildChanged": false,
+  "d1Mutated": false,
+  "temporaryRollback": {
+    "rolledBackAt": "2026-11-29T13:37:37.884Z",
+    "project": "tiantian-chinese",
+    "previousProduction": "7fa1c565-9887-46f1-af7f-987b8ea07ee3",
+    "currentProduction": "ac4248af-32b9-4733-879e-4ef8ac656682",
+    "sourceCommit": "762bb07d4287931b58230213a5aa8c2ef817b95c",
+    "version": "v2.49.11",
+    "workerVersionUnchanged": "c707e87c-6045-44cd-bbec-5da0321b5cfa",
+    "d1Mutated": false,
+    "codeOrTagOrBuildChanged": false,
+    "newerDeploymentPreserved": {
+      "id": "7fa1c565-9887-46f1-af7f-987b8ea07ee3",
+      "environment": "production",
+      "status": "success",
+      "sourceCommit": "3f539a3dcf91ffce0704ea3bb778622191795a2e"
+    },
+    "rePromotionPerformed": false,
+    "officialRollbackApi": "https://developers.cloudflare.com/api/resources/pages/subresources/projects/subresources/deployments/methods/rollback/",
+    "officialRePromotionRule": "https://developers.cloudflare.com/pages/configuration/rollbacks/"
+  },
+  "temporaryRollbackPublicVerification": {
+    "checkedAt": "2026-11-29T13:38:02.734Z",
+    "production": "https://tiantian-chinese.pages.dev",
+    "reference": "https://ac4248af.tiantian-chinese.pages.dev",
+    "root": {
+      "status": 200,
+      "referenceStatus": 200,
+      "entryPathsMatch": true
+    },
+    "assets": [
+      {
+        "route": "/assets/index-BZJ9D9Ye.js",
+        "status": 200,
+        "sha256": "268267f2231676c816439a02ec648a57972dfa3d7d84c6b34c3df093ddf6ee36",
+        "bytes": 175261
+      },
+      {
+        "route": "/assets/vendor-BromQhB4.js",
+        "status": 200,
+        "sha256": "9f6cebf610d854850eaeca0904c71628ca03712c3c942205e26624a123ab43e2",
+        "bytes": 241972
+      },
+      {
+        "route": "/assets/index-D4CoLFLq.css",
+        "status": 200,
+        "sha256": "4f438f130a2a7b59725f057fc1b155754b9a7f5f345e1c3e4fc4335d2a943679",
+        "bytes": 61845
+      }
+    ],
+    "serviceWorker": {
+      "status": 200,
+      "sha256": "9fab85cad10134914df869251e5622fe6f905dc4e95f6742d7d5639dd4d8c90d",
+      "bytes": 18323,
+      "matchesPreviousDeployment": true
+    },
+    "customerAuthenticationPerformed": false,
+    "existingOpenTabCacheInstantlyReplaced": false
+  },
+  "rePromotion": {
+    "promotedAt": "2026-11-29T13:56:43.953Z",
+    "project": "tiantian-chinese",
+    "version": "v2.49.12",
+    "previousProduction": "ac4248af-32b9-4733-879e-4ef8ac656682",
+    "currentProduction": "7fa1c565-9887-46f1-af7f-987b8ea07ee3",
+    "sourceCommit": "3f539a3dcf91ffce0704ea3bb778622191795a2e",
+    "canonicalSiteUnchanged": "afadfde6-54a9-43a1-b18e-b779cc443c1f",
+    "canonicalSiteSource": "55e23ce93ca762cd839d533d7473c5c816641b27",
+    "workerVersionUnchanged": "c707e87c-6045-44cd-bbec-5da0321b5cfa",
+    "d1Mutated": false,
+    "codeOrTagOrBuildChanged": false,
+    "sameOriginalDeployment": true
+  },
+  "publicVerification": {
+    "checkedAt": "2026-11-29T13:57:08.517Z",
+    "production": "https://tiantian-chinese.pages.dev",
+    "reference": "https://7fa1c565.tiantian-chinese.pages.dev",
+    "root": {
+      "status": 200,
+      "referenceStatus": 200,
+      "entryPathsMatch": true
+    },
+    "assets": [
+      {
+        "route": "/assets/index-kSBnFowN.js",
+        "status": 200,
+        "sha256": "9af790f2adbe34458948bcbdef78550209bee0e5df8131cc1e0ada1eae0c588d",
+        "bytes": 214962
+      },
+      {
+        "route": "/assets/vendor-VvOwlWYU.js",
+        "status": 200,
+        "sha256": "7c2187aa6ea6494050541152f47d03a8e7f0a27bc498a8a60e07609198ef7a06",
+        "bytes": 241972
+      },
+      {
+        "route": "/assets/index-DJwX9aq2.css",
+        "status": 200,
+        "sha256": "0c861eccda7187f1c24670aa02071ccff8a0d845cadcdcb51f62168de9befe29",
+        "bytes": 69283
+      }
+    ],
+    "serviceWorker": {
+      "status": 200,
+      "sha256": "b16f0e3374a226fab91f172a265b6c84cf84067e04994169659c4ab59e780c95",
+      "bytes": 18846,
+      "matchesOriginal7faDeployment": true
+    },
+    "customerAuthenticationPerformed": false,
+    "existingOpenTabCacheInstantlyReplaced": false
+  }
+}

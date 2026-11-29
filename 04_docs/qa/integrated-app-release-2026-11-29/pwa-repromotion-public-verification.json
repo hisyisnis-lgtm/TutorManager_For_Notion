@@ -1,0 +1,38 @@
+{
+  "checkedAt": "2026-11-29T13:57:08.517Z",
+  "production": "https://tiantian-chinese.pages.dev",
+  "reference": "https://7fa1c565.tiantian-chinese.pages.dev",
+  "root": {
+    "status": 200,
+    "referenceStatus": 200,
+    "entryPathsMatch": true
+  },
+  "assets": [
+    {
+      "route": "/assets/index-kSBnFowN.js",
+      "status": 200,
+      "sha256": "9af790f2adbe34458948bcbdef78550209bee0e5df8131cc1e0ada1eae0c588d",
+      "bytes": 214962
+    },
+    {
+      "route": "/assets/vendor-VvOwlWYU.js",
+      "status": 200,
+      "sha256": "7c2187aa6ea6494050541152f47d03a8e7f0a27bc498a8a60e07609198ef7a06",
+      "bytes": 241972
+    },
+    {
+      "route": "/assets/index-DJwX9aq2.css",
+      "status": 200,
+      "sha256": "0c861eccda7187f1c24670aa02071ccff8a0d845cadcdcb51f62168de9befe29",
+      "bytes": 69283
+    }
+  ],
+  "serviceWorker": {
+    "status": 200,
+    "sha256": "b16f0e3374a226fab91f172a265b6c84cf84067e04994169659c4ab59e780c95",
+    "bytes": 18846,
+    "matchesOriginal7faDeployment": true
+  },
+  "customerAuthenticationPerformed": false,
+  "existingOpenTabCacheInstantlyReplaced": false
+}

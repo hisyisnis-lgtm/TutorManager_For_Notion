@@ -1,0 +1,14 @@
+{
+  "promotedAt": "2026-11-29T13:56:43.953Z",
+  "project": "tiantian-chinese",
+  "version": "v2.49.12",
+  "previousProduction": "ac4248af-32b9-4733-879e-4ef8ac656682",
+  "currentProduction": "7fa1c565-9887-46f1-af7f-987b8ea07ee3",
+  "sourceCommit": "3f539a3dcf91ffce0704ea3bb778622191795a2e",
+  "canonicalSiteUnchanged": "afadfde6-54a9-43a1-b18e-b779cc443c1f",
+  "canonicalSiteSource": "55e23ce93ca762cd839d533d7473c5c816641b27",
+  "workerVersionUnchanged": "c707e87c-6045-44cd-bbec-5da0321b5cfa",
+  "d1Mutated": false,
+  "codeOrTagOrBuildChanged": false,
+  "sameOriginalDeployment": true
+}

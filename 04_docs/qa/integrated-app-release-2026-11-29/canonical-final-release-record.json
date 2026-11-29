@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "status": "deployed-and-verified",
+  "verifiedAt": "2026-11-29T13:54:14.987Z",
+  "canonical": {
+    "id": "afadfde6-54a9-43a1-b18e-b779cc443c1f",
+    "url": "https://afadfde6.tiantianchinese.pages.dev",
+    "commit": "55e23ce93ca762cd839d533d7473c5c816641b27"
+  },
+  "previous": {
+    "id": "0cf4f622-2431-4e0b-a1b1-859f01a90057",
+    "url": "https://0cf4f622.tiantianchinese.pages.dev",
+    "commit": "e4c6c0c02c4cd4347feb8a5b5f70d3feb19a7717"
+  },
+  "studentSource": "ef2896ec009895e06a598f18883414f3705c076a",
+  "studentRun": "46266645480",
+  "tests": {
+    "total": 472,
+    "passed": 472,
+    "failed": 0,
+    "skipped": 0
+  },
+  "security": "36 pages passed",
+  "seo": "passed",
+  "npmAuditVulnerabilities": 0,
+  "preservedAssets": 1438,
+  "preparedFiles": 1669,
+  "finalStatic": [
+    {
+      "origin": "https://afadfde6.tiantianchinese.pages.dev",
+      "studentFiles": 144,
+      "preservedHomeFiles": 31,
+      "verified": 175,
+      "hashesMatch": true
+    },
+    {
+      "origin": "https://tiantianchinese.com",
+      "studentFiles": 144,
+      "preservedHomeFiles": 31,
+      "verified": 175,
+      "hashesMatch": true
+    }
+  ],
+  "api": [
+    {
+      "route": "/api/site/student-app/student",
+      "status": 401,
+      "result": "anonymous access denied"
+    },
+    {
+      "route": "/api/site/student-app/classes",
+      "status": 401,
+      "result": "anonymous access denied"
+    },
+    {
+      "route": "/api/site/me/avatar",
+      "status": 401,
+      "result": "anonymous access denied"
+    },
+    {
+      "route": "/api/site/student-app/auth/request-otp",
+      "status": 403,
+      "result": "missing CSRF denied before upstream; no OTP or auth mutation"
+    },
+    {
+      "route": "/api/site/student-app/auth/handoff/start",
+      "status": 403,
+      "result": "missing CSRF denied before upstream; no OTP or auth mutation"
+    },
+    {
+      "route": "/api/site/student-app/auth/handoff/complete",
+      "status": 403,
+      "result": "missing CSRF denied before upstream; no OTP or auth mutation"
+    },
+    {
+      "route": "/api/site/error-log",
+      "status": 403,
+      "result": "cross-origin diagnostic denied before upstream"
+    },
+    {
+      "route": "/api/site/calendar/holidays?year=2026",
+      "status": 200,
+      "keys": [
+        "year",
+        "holidays",
+        "checkedAt",
+        "source",
+        "stale",
+        "available",
+        "error"
+      ]
+    },
+    {
+      "route": "/student/private-code?token=not-a-token",
+      "status": 302,
+      "location": "/personal/",
+      "result": "legacy URL credentials stripped"
+    }
+  ],
+  "workflowFallback": {
+    "failedRun": "46267122994",
+    "reason": "TUTOR_ARTIFACT_READ_TOKEN absent; stopped before any deployment",
+    "secretCopiedOrExpanded": false,
+    "path": "same prepare/assert/official Wrangler4.169.1 deploy/finish locally from clean main55e23"
+  },
+  "rollback": {
+    "canonicalDeployment": "0cf4f622-2431-4e0b-a1b1-859f01a90057",
+    "scope": "Pages UI alias only; retain Worker/D1 compatible schema and retained assets; run the same origin/auth/static checks"
+  },
+  "limits": {
+    "realOtpSms": false,
+    "kakaoSent": false,
+    "customerWrites": false,
+    "browser": "Parent confirmed390x844 guest phone entry and member login transition; no credentials entered"
+  },
+  "evidence": [
+    "canonical-main/.release/pages.json",
+    "canonical-main-overlay-tests.log",
+    "canonical-main-overlay-build.log",
+    "canonical-final-artifact-verification.json",
+    "canonical-production-smoke-final.json",
+    "canonical-cli-prepare.log",
+    "canonical-cli-assert.log",
+    "canonical-cli-deploy.log",
+    "canonical-cli-finish.log"
+  ]
+}

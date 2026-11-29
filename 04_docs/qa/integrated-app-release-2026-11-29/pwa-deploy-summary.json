@@ -1,0 +1,34 @@
+{
+  "verifiedAt": "2026-11-29T13:30:56.444Z",
+  "workflow": "https://github.com/hisyisnis-lgtm/TutorManager_For_Notion/actions/runs/46267237903",
+  "source": "3f539a3dcf91ffce0704ea3bb778622191795a2e",
+  "version": "2.49.12",
+  "deployed": {
+    "id": "7fa1c565-9887-46f1-af7f-987b8ea07ee3",
+    "url": "https://7fa1c565.tiantian-chinese.pages.dev",
+    "commit": "3f539a3dcf91ffce0704ea3bb778622191795a2e"
+  },
+  "previous": {
+    "id": "ac4248af-32b9-4733-879e-4ef8ac656682",
+    "url": "https://ac4248af.tiantian-chinese.pages.dev",
+    "commit": "762bb07d4287931b58230213a5aa8c2ef817b95c"
+  },
+  "tests": [
+    "build-and-deploy\t동일 소스 테스트·린트·감사·빌드 및 해시 기록\t2026-11-29T13:25:58.1856733Z  Test Files  159 passed (159)",
+    "build-and-deploy\t동일 소스 테스트·린트·감사·빌드 및 해시 기록\t2026-11-29T13:25:58.1867432Z       Tests  1954 passed (1954)",
+    "build-and-deploy\t동일 소스 테스트·린트·감사·빌드 및 해시 기록\t2026-11-29T13:26:01.7900762Z ERROR 0 · WARN 26 · REVIEW 44"
+  ],
+  "artifactOnlyConfigurationFiles": [
+    "/_headers",
+    "/_redirects"
+  ],
+  "newAssets": 103,
+  "retainedAssets": 145,
+  "workflowSmokeAssetsPerOrigin": 251,
+  "independentSampleAssetGets": 14,
+  "serverEntryScript": "/assets/index-kSBnFowN.js",
+  "serverEntrySha256": "9af790f2adbe34458948bcbdef78550209bee0e5df8131cc1e0ada1eae0c588d",
+  "serverEntryDocumentSha256": "e2a12354c6b5e6f05cff0d6ec37d6935e9ad3f96d733ee3ebdacd12b8c448b70",
+  "currentProductionId": "7fa1c565-9887-46f1-af7f-987b8ea07ee3",
+  "repromotedAt": "2026-11-29T13:56:43Z"
+}

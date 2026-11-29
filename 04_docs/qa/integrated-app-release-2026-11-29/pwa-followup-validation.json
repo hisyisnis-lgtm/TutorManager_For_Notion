@@ -1,0 +1,62 @@
+{
+  "files": [
+    {
+      "file": "pwa/src/api/bookingApi.js",
+      "sha256": "3ecc72ca8522d2a05dd3e2e66db76ef33b7ac9a7e7461f1079ee0a97000366d0"
+    },
+    {
+      "file": "pwa/src/api/homework.js",
+      "sha256": "b5ac2243290e3d14da170c5a444aa2078f7113c5b72288e3b1e1190776b056fb"
+    },
+    {
+      "file": "pwa/src/api/notices.js",
+      "sha256": "db4e9b76b3e3ec01478522ac5b962eaa3ad16101d21e851af82a64abb2f73d74"
+    },
+    {
+      "file": "pwa/src/pages/ClassFormPage.jsx",
+      "sha256": "643fbc8363ba296402f0ec575bd656ec310e11241480b74aa2668d748c7b810f"
+    },
+    {
+      "file": "pwa/src/utils/dateUtils.js",
+      "sha256": "cc1dad8409ba124532e60492e01dd27a19f9faf37728622a41fb046c3bf5a217"
+    },
+    {
+      "file": "pwa/src/utils/dateUtils.test.js",
+      "sha256": "a7bce6bc6512d86ce446e6527d4f8432d7a5dbe4941a6268fc76f94d16f049b9"
+    }
+  ],
+  "apiWrappersMatchProductionBaseline": true,
+  "canonicalStudentBranches": "retained (same baseline branches)",
+  "fix": "Recurring lesson storage, conflict checks and preview labels now derive KST explicitly, not device local getters.",
+  "validation": {
+    "timezone": "UTC",
+    "testFiles": 9,
+    "testsPassed": 139,
+    "testsFailed": 0,
+    "eslint": "passed for all 6 changed files",
+    "gitDiffCheck": "passed",
+    "focusTargets": [
+      "studentRequest",
+      "studentApp",
+      "homework.security",
+      "bookingApi",
+      "SpecialClassForm",
+      "dateUtils",
+      "recurringDates",
+      "SiteStudentAuthGate",
+      "StudentAuthGate"
+    ]
+  },
+  "priorValidation": {
+    "criticalStudentEntryFiles": 6,
+    "criticalStudentEntryTestsPassed": 92,
+    "teacherAndStudentBuilds": "passed before API/KST follow-up; final rebuild is parent main CI",
+    "designAudit": {
+      "errors": 0,
+      "warnings": 26,
+      "review": 44
+    }
+  },
+  "staleLocalFullRun": "session45397 intentionally cancelled after CI recorded the 160-suite result; no stale pass claim",
+  "finalFullRun": "parent main CI after follow-up commit"
+}

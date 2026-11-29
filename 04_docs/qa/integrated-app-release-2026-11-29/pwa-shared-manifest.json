@@ -1,0 +1,145 @@
+{
+  "baseline": "ace965fd72f7d65690c74814ae0087316e268697",
+  "ownedFiles": [
+    {
+      "file": "pwa/src/App.jsx",
+      "sha256": "c57141eb0ff3fabefce8cae4422add15e6f35d2a35856ceabcb684346e17103c"
+    },
+    {
+      "file": "pwa/src/main.jsx",
+      "sha256": "e29bf42503042812814f7a8f3aaf54f172ff000d717ed59212625d6ed8567b5d"
+    },
+    {
+      "file": "pwa/src/index.css",
+      "sha256": "74bda2a8ba739f787b0b2fd341d9d56305ff94d408a08e85746e16e6f9d00732"
+    },
+    {
+      "file": "pwa/vite.config.js",
+      "sha256": "eece80c55bf5138fe8f523fdbf99ef4b32c3285357337374d8175c1edcb29f02"
+    },
+    {
+      "file": "pwa/src/constants.js",
+      "sha256": "a10cb85885fe6ed79ecda6528ac01cf6f4d340e5531ba39a0d5336ebdb9614ca"
+    },
+    {
+      "file": "pwa/src/constants/theme.js",
+      "sha256": "fabe061610706e8ed52b25a5b5265042ac9bff54f231c091cea4971d199caf1f"
+    },
+    {
+      "file": "pwa/src/constants/styles.js",
+      "sha256": "529abc902e1cd568f84d2bcd2713854b5359213e4f5bf789c5b3801d31f18c86"
+    },
+    {
+      "file": "pwa/src/components/LegacyStudentGameAuthGate.jsx",
+      "sha256": "b92d190625ae996096c7758853aca03155661fdd33dcb52c7188409810558c64"
+    },
+    {
+      "file": "pwa/src/App.studentEntry.test.jsx",
+      "sha256": "948296dd8f4884aef8568d4cfb6a206a877ef452a809085c42399d7e2b3a23dc"
+    },
+    {
+      "file": "pwa/src/components/LegacyStudentGameAuthGate.test.jsx",
+      "sha256": "0209aeedb77e57c168a86719fbd3fe8a449defe8df0057dba0056cc2936b1e57"
+    },
+    {
+      "file": "pwa/src/utils/studentBuildTransform.test.js",
+      "sha256": "222acd72262c8898f75df821f1e70c50cefe2e12ba18b0a404f318d452b56caf"
+    },
+    {
+      "file": "pwa/vitest.config.js",
+      "sha256": "2bb7a4d14d401f1bd6c2dc7d658f0d8bf529a2d4078717dc263316d5c8321106"
+    }
+  ],
+  "preservedGamePaths": [
+    "pwa/src/game",
+    "pwa/src/pages/ToneGamePage.jsx",
+    "pwa/src/constants/toneGameWords.js",
+    "pwa/src/main.game.jsx",
+    "pwa/src/components/ui/PandaFigure.jsx",
+    "pwa/src/constants/pandaGameTheme.js",
+    "pwa/src/pages/PandaPage.css"
+  ],
+  "unexpectedGameChanges": [],
+  "included": [
+    "teacher/student shared UI tokens, navigation/header/tabs/empty styles, font, scrollbar",
+    "canonical student redirect and legacy PKCE transfer entry",
+    "dedicated student build, same-origin CSP, local loopback dev API proxy",
+    "legacy game auth/manifest exact production behavior, personal/student game aliases"
+  ],
+  "excluded": [
+    "new independent games and their service routing",
+    "commerce management route",
+    "public site UI redesign",
+    "new analytics entry"
+  ],
+  "checks": {
+    "syntax": "passed",
+    "pandaKeyframes": "unchanged",
+    "legacyGateAndManifest": "production functions preserved except exported identifiers/import de-duplication",
+    "designAudit": {
+      "errors": 0,
+      "warnings": 26,
+      "review": 44
+    },
+    "fullTests": "session45397 intentionally cancelled after CI recorded the 160-suite result; no stale pass claim",
+    "teacherBuild": "passed VITE_PANDA_SERVER_PERSISTENCE=true, canonical Worker URL",
+    "studentBuild": "passed VITE_PANDA_SERVER_PERSISTENCE=false, canonical Worker URL",
+    "browser": "parent-owned",
+    "criticalTests": {
+      "files": 6,
+      "passed": 92,
+      "failed": 0,
+      "command": "vitest run App.studentEntry/LegacyStudentGameAuthGate/studentBuildTransform/studentAppPaths/studentHandoff/studentHandoffState --maxWorkers=1"
+    },
+    "lint": "passed full src --quiet",
+    "artifactStaticValidation": {
+      "studentFiles": 954,
+      "studentAssetFiles": 39,
+      "requiredStatus": [
+        {
+          "path": "/personal/index.html",
+          "exists": true
+        },
+        {
+          "path": "/personal/manifest.webmanifest",
+          "exists": true
+        },
+        {
+          "path": "/personal/fonts/PretendardVariable.woff2",
+          "exists": true
+        },
+        {
+          "path": "/personal/icons/app/house-active.svg",
+          "exists": true
+        },
+        {
+          "path": "/personal/icons/app/house-inactive.svg",
+          "exists": true
+        },
+        {
+          "path": "/personal/icons/app/settings.svg",
+          "exists": true
+        },
+        {
+          "path": "/personal/icons/student-avatar/male.svg",
+          "exists": true
+        },
+        {
+          "path": "/personal/icons/student-avatar/female.svg",
+          "exists": true
+        },
+        {
+          "path": "/personal/icons/onboarding/calendar.svg",
+          "exists": true
+        }
+      ],
+      "rootScopedStaticPaths": [],
+      "studentIndexAssetBase": true,
+      "studentCspSameOriginConnect": true,
+      "manifestScope": "/personal/",
+      "manifestStartUrl": "/personal/",
+      "unexpectedNewGameOrCommerceScreens": []
+    },
+    "followupValidation": "pwa-followup-validation.json"
+  }
+}
