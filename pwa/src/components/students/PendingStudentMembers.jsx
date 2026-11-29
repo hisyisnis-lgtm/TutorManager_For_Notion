@@ -99,7 +99,7 @@ const PendingStudentMembers = forwardRef(function PendingStudentMembers({ search
       <Button variant="outline" onClick={() => load()}>다시 시도</Button>
     </div> : <>
       {loading && !current && <p role="status" className="text-sm py-3" style={{ color: TEXT_SECONDARY }}>가입한 학생을 확인하고 있어요.</p>}
-      {current && members.length === 0 && <EmptyState title={search.trim() ? '검색한 승인 대기 학생이 없어요.' : '승인을 기다리는 학생이 없어요.'} description={search.trim() ? '다른 이름이나 연락처로 검색해 보세요.' : '가입한 학생은 이곳에서 확인할 수 있어요.'} />} 
+      {current && members.length === 0 && <EmptyState title={search.trim() ? '검색한 승인 대기 학생이 없어요.' : '승인을 기다리는 학생이 없어요.'} description={search.trim() ? '다른 이름이나 연락처로 검색해 보세요.' : '가입한 학생은 이곳에서 확인할 수 있어요.'} />}
       <ul className="space-y-3">
         {members.map((member, index) => <li key={member.id}><Card className="border-0 shadow-none"><CardContent className="p-4 space-y-3">
           <div className="min-w-0">
