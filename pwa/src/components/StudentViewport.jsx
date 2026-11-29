@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useState } from 'react';
 import { BG_CARD } from '../constants/theme.js';
+import IOSStandaloneTopSampler from './IOSStandaloneTopSampler.jsx';
 import './StudentViewport.css';
 
 const StudentChromeContext = createContext(null);
@@ -56,6 +57,7 @@ export default function StudentViewport({ children, surface = BG_CARD, disabled 
       data-standalone={!disabled && window.navigator.standalone === true || undefined}
       style={disabled ? undefined : { '--student-top-color': color }}>
       {!disabled && <div className="student-viewport__top-edge" aria-hidden="true" />}
+      <IOSStandaloneTopSampler color={color} disabled={disabled} />
       {children}
     </div>
   </StudentChromeContext.Provider>;

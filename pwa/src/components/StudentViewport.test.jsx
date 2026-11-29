@@ -49,9 +49,12 @@ describe('학생 전용 상단 표면 소유', () => {
     expect(document.documentElement.style.backgroundColor).toBe(cssColor(PRIMARY));
     expect(document.body.style.backgroundColor).toBe(cssColor(PRIMARY));
     expect(theme.content).toBe(PRIMARY);
+    expect(document.querySelectorAll('.ios-standalone-top-sampler')).toHaveLength(1);
+    expect(document.querySelector('.ios-standalone-top-sampler').style.backgroundColor).toBe(cssColor(PRIMARY));
     fireEvent.click(screen.getByRole('button', { name: 'MY', exact: true }));
     expect(document.body.style.backgroundColor).toBe(cssColor(BG_APP));
     expect(theme.content).toBe(BG_APP);
+    expect(document.querySelector('.ios-standalone-top-sampler').style.backgroundColor).toBe(cssColor(BG_APP));
     fireEvent.click(screen.getByRole('button', { name: '홈', exact: true }));
     expect(theme.content).toBe(PRIMARY);
     fireEvent.click(screen.getByRole('button', { name: '상세', exact: true }));
@@ -87,6 +90,7 @@ describe('학생 전용 상단 표면 소유', () => {
     view.rerender(<StudentViewport disabled><div className="panda-page">게임 화면</div></StudentViewport>);
     expect(document.querySelector('.student-viewport')).toBeNull();
     expect(document.querySelector('.student-viewport__top-edge')).toBeNull();
+    expect(document.querySelector('.ios-standalone-top-sampler')).toBeNull();
     expect(document.body.style.backgroundColor).toBe('papayawhip');
     expect(theme.content).toBe('rebeccapurple');
   });

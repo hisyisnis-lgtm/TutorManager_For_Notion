@@ -4,7 +4,8 @@ import { HashRouter, BrowserRouter, createHashRouter, RouterProvider, Routes, Ro
 import { Toaster } from './components/shadcn/sonner';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { useTeacherAuth } from './api/authUtils.js';
-import { PRIMARY } from './constants/theme.js';
+import { BG_APP, PRIMARY } from './constants/theme.js';
+import IOSStandaloneTopSampler from './components/IOSStandaloneTopSampler.jsx';
 import { isOnFormPage, startGuardedSwUpdate } from './utils/swUpdateGuard.js';
 import { DataProvider } from './context/DataContext.jsx';
 import BottomNav from './components/layout/BottomNav.jsx';
@@ -286,6 +287,7 @@ function TeacherApp() {
 
   return (
     <>
+    <IOSStandaloneTopSampler color={BG_APP} />
     <Toaster position="top-center" />
     <DataProvider key={authRevision}>
       <TeacherRouter />

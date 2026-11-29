@@ -1,0 +1,19 @@
+.ios-standalone-top-sampler {
+  display: none;
+  position: fixed;
+  inset: 0 0 auto;
+  height: 11px;
+  z-index: 41;
+  pointer-events: none;
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+/* This is a WebKit compatibility workaround, not a native scroll-edge API.
+   Keep ordinary browsers and non-iOS engines untouched. */
+@supports (-webkit-touch-callout: none) and ((-webkit-background-clip: text) or (background-clip: text)) {
+  @media (display-mode: standalone) {
+    .ios-standalone-top-sampler { display: block; }
+  }
+  .ios-standalone-top-sampler[data-ios-standalone="true"] { display: block; }
+}
