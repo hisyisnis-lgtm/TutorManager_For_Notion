@@ -287,7 +287,7 @@ function TeacherApp() {
 
   return (
     <>
-    <IOSStandaloneTopSampler color={BG_APP} />
+    <IOSStandaloneTopSampler color={`var(--instructor-top-sampler-color, ${BG_APP})`} />
     <Toaster position="top-center" />
     <DataProvider key={authRevision}>
       <TeacherRouter />

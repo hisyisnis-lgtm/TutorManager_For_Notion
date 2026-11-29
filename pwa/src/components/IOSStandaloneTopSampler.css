@@ -1,3 +1,7 @@
+:root:has([data-instructor-home]) {
+  --instructor-top-sampler-color: hsl(var(--card));
+}
+
 .ios-standalone-top-sampler {
   display: none;
   position: fixed;
