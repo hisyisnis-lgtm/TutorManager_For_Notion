@@ -236,7 +236,7 @@ export default function NotificationsPage() {
         <PageHeader title="알림" back />
         <NotificationFollowups />
         <div className="flex flex-col items-center justify-center px-8 pt-8 pb-24 gap-4 text-center">
-          <span className="text-5xl">🔔</span>
+          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-100"><BellIcon size={18} weight="bold" /></span>
           <p className="text-gray-700 font-semibold">ntfy 알림 코드를 연결해 주세요</p>
           <p className="text-sm text-gray-500">
             설정에 ntfy 앱에서 구독한 코드를 저장하면 같은 토픽의 알림이 여기에 표시됩니다.
@@ -267,7 +267,7 @@ export default function NotificationsPage() {
 
       <NotificationFollowups />
       {/* 연결 상태 바 */}
-      <div className="flex items-center gap-2 px-4 py-2 border-b border-gray-100">
+      <div className="flex items-center gap-2 px-5 py-2 border-b border-gray-100">
         <span className={`w-2 h-2 rounded-full ${statusDot}`} />
         <span className="text-xs text-gray-500">{statusLabel}</span>
       </div>
@@ -287,7 +287,7 @@ export default function NotificationsPage() {
               const p = PRIORITY_STYLE[n.priority] ?? PRIORITY_STYLE[3];
               const tags = Array.isArray(n.tags) ? n.tags.filter((tag) => typeof tag === 'string') : [];
               return (
-                <li key={n.id} className="flex gap-3 px-4 py-3 active:bg-gray-50 transition-[background-color] duration-150">
+                <li key={n.id} className="flex gap-3 px-5 py-4 active:bg-gray-50 transition-[background-color] duration-150">
                   {/* 우선순위 색상 바 */}
                   <div className={`w-1 rounded-full shrink-0 self-stretch ${p.bar}`} />
                   <div className="flex-1 min-w-0">

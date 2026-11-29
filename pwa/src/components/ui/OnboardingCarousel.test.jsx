@@ -23,17 +23,19 @@ describe('랴오랴오 키우기 안내', () => {
     { showHomework: false, lastSlide: 3 },
   ])('숙제 사용 여부($showHomework)에 맞는 먹이 경로를 안내하고 완료한다', ({ showHomework, lastSlide }) => {
     const onDone = vi.fn();
-    const { container } = render(<OnboardingCarousel onDone={onDone} showHomework={showHomework} />);
-    expect(container.textContent).not.toContain('팬더');
+    render(<OnboardingCarousel onDone={onDone} showHomework={showHomework} />);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).not.toContain('팬더');
     fireEvent.click(screen.getByRole('button', { name: `${lastSlide}번째 슬라이드` }));
     expect(screen.getByText('랴오랴오 키우기')).toBeTruthy();
-    expect(container.textContent).toContain('알부터 함께 키워요.');
     if (showHomework) {
-      expect(container.textContent).toContain('수업·숙제 제출·피드백 확인으로');
+      expect(dialog.textContent).toContain('수업, 숙제 제출, 피드백 확인으로');
+      expect(dialog.textContent).toContain('먹이를 모아 랴오랴오에게 줄 수 있어요.');
     } else {
-      expect(container.textContent).toContain('수업으로 모은 먹이를 주며');
-      expect(container.textContent).not.toContain('숙제');
-      expect(container.textContent).not.toContain('피드백');
+      expect(dialog.textContent).toContain('수업으로 모은 먹이를 주며');
+      expect(dialog.textContent).toContain('알부터 함께 키워요.');
+      expect(dialog.textContent).not.toContain('숙제');
+      expect(dialog.textContent).not.toContain('피드백');
     }
     fireEvent.click(screen.getByRole('button', { name: '시작하기' }));
     expect(localStorage.getItem(ONBOARDING_KEY)).toBe('1');

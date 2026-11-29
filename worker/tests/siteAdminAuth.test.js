@@ -1,3 +1,6 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
+import { verifyTeacherSession } from '../lib/teacherSessions.js';
+import { SecurityStoreUnavailable } from '../lib/securityStore.js';
 import { readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -182,16 +185,20 @@ describe('bounded inputs, shared brute-force limits and constant-time password c
   });
 });
 
-describe('legacy typed teacher Bearer isolation and atomic rotation', () => {
+describe('teacher Bearer session isolation and atomic administrator rotation', () => {
   const authorizeTeacher = async (request, env) => {
     const token = (request.headers.get('Authorization') || '').replace(/^Bearer /, '');
-    return await verifyTypedToken(env.JWT_SECRET, token, 'teacher') ? null : Response.json({ error: 'Unauthorized' }, { status: 401 });
+    try { return await verifyTeacherSession(env, token) ? null : Response.json({ error: 'Unauthorized' }, { status: 401 }); }
+    catch (error) {
+      if (error instanceof SecurityStoreUnavailable) return Response.json({ error: 'unavailable' }, { status: 503 });
+      throw error;
+    }
   };
-  it('preserves existing teacher Bearer verification even when website admin is disabled or storage absent', async () => {
-    const token = await signTypedToken(env.JWT_SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
-    const legacyEnv = { JWT_SECRET: env.JWT_SECRET };
+  it('preserves teacher access with website admin disabled but fails closed without the session store', async () => {
+    const token = await teacherSession(env, 600);
     const legacy = request('/products', { headers: { Authorization: `Bearer ${token}`, Origin: 'http://localhost:5173' } });
-    expect(await authorizeSiteAdminRequest(legacy, legacyEnv, { authorizeTeacher })).toBeNull();
+    expect(await authorizeSiteAdminRequest(legacy, { ...env, SITE_ADMIN_ENABLED: 'false' }, { authorizeTeacher })).toBeNull();
+    expect((await authorizeSiteAdminRequest(legacy, { JWT_SECRET: env.JWT_SECRET }, { authorizeTeacher })).status).toBe(503);
   });
   it.each([['game','game-player',{}],['student','personal:fixture',{}],['dashboard','dashboard',{}]])('never promotes a valid %s Bearer to teacher', async (purpose, subject, claims) => {
     const token = await signTypedToken(env.JWT_SECRET, purpose, subject, 600, claims), authenticated = await login();

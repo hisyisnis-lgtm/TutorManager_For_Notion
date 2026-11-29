@@ -1,6 +1,6 @@
 import { normalizeId } from './string.js';
 import { validatePaymentProperties } from './paymentValidation.js';
-import { checkSpecialPaymentSchema, checkSpecialClassSchema } from './specialPaymentSchema.js';
+import { checkSpecialPaymentSchema, checkSpecialClassSchema, isOneOffCatalogKind } from './specialPaymentSchema.js';
 import { checkSpecialClassScheduleSchema } from './specialClassScheduleSchema.js';
 
 const UUID = '[a-f0-9]{8}-?[a-f0-9]{4}-?[a-f0-9]{4}-?[a-f0-9]{4}-?[a-f0-9]{12}';
@@ -91,9 +91,21 @@ function catalogValues(properties){
   const name=shortText(properties?.타이틀?.title),amount=properties?.['1인 단가']?.number;
   const date=catalogDay(properties?.특강일?.date);
   if(Object.entries({타이틀:'title','수업 유형':'select','1인 단가':'number',특강일:'date'}).some(([field,type])=>properties?.[field]?.type!==undefined&&properties[field].type!==type)
-    ||properties?.['수업 유형']?.select?.name!=='특강'||!name||date===undefined
+    ||!isOneOffCatalogKind(properties?.['수업 유형']?.select?.name)||!name||date===undefined
     ||!Number.isSafeInteger(amount)||amount<0||amount>1_000_000_000)return null;
-  return {name,date,amount};
+  return {name,date,amount,itemKind:properties['수업 유형'].select.name};
+}
+function catalogTopic(name,date){
+  const prefix=date?`${date.replaceAll('-','.')} · `:'';
+  return prefix&&name.startsWith(prefix)?name.slice(prefix.length).trim():name;
+}
+function scheduleDay(value){
+  if(!record(value)||typeof value.start!=='string')return null;
+  const start=value.start;
+  if(/^\d{4}-\d{2}-\d{2}$/.test(start))return catalogDay({start});
+  if(!catalogDay({start:start.slice(0,10)})||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(start))return null;
+  const time=Date.parse(start);
+  return Number.isFinite(time)?new Date(time+9*60*60*1000).toISOString().slice(0,10):null;
 }
 async function classTarget(notion,id,{allowArchived=false}={}){
   const page=await notion('GET',`/pages/${id}`);
@@ -111,8 +123,8 @@ async function checkClassRelation(notion,properties,metadata,{name='수업 종�
   if(!relation.length)return {ok:true};
   const target=await classTarget(notion,relation[0].id);
   if(!target)return failure(409,'선택한 수업 종류를 다시 확인해주세요.');
-  if(!special)return target.properties?.['수업 유형']?.select?.name==='특강'
-    ?failure(400,'특강은 일반 시간 충전 결제로 등록할 수 없습니다.'):{ok:true};
+  if(!special)return isOneOffCatalogKind(target.properties?.['수업 유형']?.select?.name)
+    ?failure(400,'일회성 결제 항목은 일반 시간 충전 결제로 등록할 수 없습니다.'):{ok:true};
   const catalog=catalogValues(target.properties);
   if(!catalog)return failure(409,'특강 정보를 확인한 뒤 다시 선택해주세요.');
   if(shortText(properties?.특강명?.rich_text)!==catalog.name||catalogDay(properties?.특강일?.date)!==catalog.date)
@@ -124,7 +136,7 @@ function archiveOnly(body){
     &&(body.properties===undefined||record(body.properties)&&Object.keys(body.properties).length===0);
 }
 async function checkScheduleWrite(notion,properties,metadata,{creating=false,current,schema,databaseId}={}){
-  const result=writeFields(properties,{'수업 유형':'relation','수업 시간(분)':'select'},metadata);
+  const result=writeFields(properties,{'수업 유형':'relation','수업 시간(분)':'select','수업 일시':'date'},metadata);
   if(!result.ok)return result;
   const previous=current?.['수업 유형']?.relation??[];
   const relation=result.fields.has('수업 유형')?result.fields.get('수업 유형'):creating?[]:previous;
@@ -136,12 +148,21 @@ async function checkScheduleWrite(notion,properties,metadata,{creating=false,cur
   // must remain active; deleting an old schedule never needs a schema migration.
   const target=await classTarget(notion,relation[0].id,{allowArchived:unchanged});
   if(!target)return failure(409,'선택한 수업 종류를 다시 확인해주세요.');
-  if(target.properties?.['수업 유형']?.select?.name!=='특강')return {ok:true};
+  const kind=target.properties?.['수업 유형']?.select?.name;
+  if(isOneOffCatalogKind(kind)&&kind!=='특강')return failure(400,'결제 전용 항목은 수업 일정에 등록할 수 없습니다.');
+  if(kind!=='특강')return {ok:true};
   const [calendarSchema,catalogSchema]=await Promise.all([
     schema??notion('GET',`/databases/${databaseId}`),
     notion('GET',`/databases/${target.parent.database_id}`),
   ]);
   if(!checkSpecialClassScheduleSchema(calendarSchema,catalogSchema).ok)return failure(409,'특강 일정의 시간 장부 설정이 준비되지 않았습니다.');
+  const catalogDate=catalogDay(target.properties?.특강일?.date);
+  // Existing memo-only edits and undated legacy catalogs remain usable. New
+  // selections or a moved schedule must use this dated lecture's KST day.
+  if(catalogDate&&(creating||!unchanged||result.fields.has('수업 일시'))){
+    const datetime=result.fields.has('수업 일시')?result.fields.get('수업 일시'):current?.['수업 일시']?.date;
+    if(scheduleDay(datetime)!==catalogDate)return failure(400,'수업 날짜가 선택한 특강 날짜와 다릅니다. 해당 날짜의 특강을 선택해주세요.');
+  }
   const supplied=result.fields.has('수업 시간(분)');
   const duration=supplied?result.fields.get('수업 시간(분)'):current?.['수업 시간(분)']?.select;
   if(!record(duration)||!['30','60','90','120','150','180'].includes(duration.name)
@@ -153,20 +174,47 @@ function specialClassWrite(properties,metadata,{creating=false,current}={}){
   if(!entries.ok)return entries;
   const category=entries.fields.has('수업 유형')?entries.fields.get('수업 유형'):creating?null:current?.['수업 유형']?.select;
   if(entries.fields.has('수업 유형')&&category!==null&&(!record(category)||Object.keys(category).some(key=>key!=='name')||typeof category.name!=='string'))return failure(400,'수업 유형을 확인해주세요.');
-  const special=category?.name==='특강',wasSpecial=current?.['수업 유형']?.select?.name==='특강';
+  if((creating||entries.fields.has('수업 유형'))&&category?.name&&!isOneOffCatalogKind(category.name)
+    &&!metadata?.['수업 유형']?.select?.options?.some(option=>option.name===category.name))return failure(400,'등록된 항목 종류를 선택해주세요.');
+  const special=isOneOffCatalogKind(category?.name),wasSpecial=isOneOffCatalogKind(current?.['수업 유형']?.select?.name);
   if(!creating&&special!==wasSpecial)return failure(400,'기존 수업 종류의 특강 구분은 변경할 수 없습니다.');
   if(!special)return {ok:true,properties};
   const merged={...current};
   for(const [name,value]of entries.fields)merged[name]={[CLASS_FIELDS[name]]:value};
   const values=catalogValues(merged),duration=merged['시간(분)']?.number??undefined;
-  if(!values||duration!==undefined&&(typeof duration!=='number'||!Number.isFinite(duration)||duration<0||duration>1440))return failure(400,'특강명·금액·일자를 확인해주세요.');
+  if(!values||duration!==undefined&&duration!==0)return failure(400,'결제 항목 이름·금액·일자를 확인해주세요. 일회성 항목의 충전 시간은 0분이어야 합니다.');
+  if(values.itemKind==='특강'){
+    const previousDate=catalogDay(current?.특강일?.date);
+    if(!values.date&&(creating||current?.['수업 유형']?.select?.name!=='특강'||previousDate))return failure(400,'특강 날짜를 선택해주세요.');
+    const topic=catalogTopic(catalogTopic(values.name,values.date),previousDate);
+    const currentName=shortText(current?.타이틀?.title),currentTopic=currentName?catalogTopic(currentName,previousDate):null;
+    const identityChanged=creating||current?.['수업 유형']?.select?.name!=='특강'||values.date!==previousDate||topic!==currentTopic;
+    if(identityChanged&&values.date)values.name=`${values.date.replaceAll('-','.')} · ${topic}`;
+    if(!topic||values.name.length>120)return failure(400,'특강 이름은 날짜를 포함해 120자 이내로 입력해주세요.');
+  }
   const removed=new Set();
   const aliases=new Map(Object.keys(CLASS_FIELDS).map(name=>[name,name]));
   for(const name of Object.keys(CLASS_FIELDS))if(typeof metadata?.[name]?.id==='string')aliases.set(decodedKey(metadata[name].id),name);
   for(const key of Object.keys(properties||{}))if(aliases.has(decodedKey(key)))removed.add(key);
-  return {ok:true,special:true,properties:{...Object.fromEntries(Object.entries(properties||{}).filter(([key])=>!removed.has(key))),
-    타이틀:{title:[{text:{content:values.name}}]},'수업 유형':{select:{name:'특강'}},'1인 단가':{number:values.amount},
-    특강일:{date:values.date?{start:values.date}:null},...(duration!==undefined?{'시간(분)':{number:duration}}:{})}};
+  return {ok:true,special:true,itemKind:values.itemKind,properties:{...Object.fromEntries(Object.entries(properties||{}).filter(([key])=>!removed.has(key))),
+    타이틀:{title:[{text:{content:values.name}}]},'수업 유형':{select:{name:values.itemKind}},'1인 단가':{number:values.amount},
+    특강일:{date:values.date?{start:values.date}:null},'시간(분)':{number:0}}};
+}
+
+async function guardSpecialIdentity(notion,current,nextKind,nextDate){
+  if(current.properties?.['수업 유형']?.select?.name!=='특강')return {ok:true};
+  const moving=nextKind==='특강'&&catalogDay(current.properties?.특강일?.date)!==nextDate;
+  if(nextKind==='특강'&&!moving)return {ok:true};
+  let related;
+  try{
+    related=await notion('POST',`/databases/${CLASS_DB}/query`,{
+      filter:{property:'수업 유형',relation:{contains:current.id}},page_size:1,
+    });
+  }catch{return failure(502,'수업 일정 연결을 확인하지 못했습니다. 잠시 후 다시 시도해주세요.');}
+  if(!record(related)||!Array.isArray(related.results)||!related.results.length&&related.has_more===true)
+    return failure(502,'수업 일정 연결을 확인하지 못했습니다. 잠시 후 다시 시도해주세요.');
+  if(related.results.length)return failure(409,moving?'수업 일정에 연결된 특강 날짜는 변경할 수 없습니다. 새 특강으로 등록해주세요.':'수업 일정에 연결된 특강은 다른 결제 항목 종류로 변경할 수 없습니다.');
+  return {ok:true};
 }
 
 // Only API shapes used by this application are proxied. Resolve ownership on every
@@ -197,7 +245,7 @@ export async function authorizeNotionRequest(request, url, notion, allowedDbIds)
       if(parentId===CLASS_TYPE_DB){
         const catalog=specialClassWrite(body.properties,schema.properties,{creating:true});
         if(!catalog.ok)return catalog;
-        if(catalog.special&&!checkSpecialClassSchema(schema).ok)return failure(409,'특강 목록 DB 설정이 준비되지 않았습니다.');
+        if(catalog.special&&!checkSpecialClassSchema(schema,{includePaymentItems:catalog.itemKind!=='특강'}).ok)return failure(409,'결제 항목 목록 DB 설정이 준비되지 않았습니다.');
         body={...body,properties:catalog.properties};
       }else{
         const target=await checkScheduleWrite(notion,body.properties,schema.properties,{creating:true,schema,databaseId:parent.database_id});
@@ -263,11 +311,14 @@ export async function authorizeNotionRequest(request, url, notion, allowedDbIds)
     }
     const currentId=compactId(current.parent.database_id);
     if(currentId===CLASS_TYPE_DB){
-      const catalog=specialClassWrite(body.properties,current.properties,{current:current.properties});
+      const schema=await notion('GET',`/databases/${current.parent.database_id}`);
+      if(!schema?.properties)return failure(502,'수업 종류 DB 속성을 확인할 수 없습니다.');
+      const catalog=specialClassWrite(body.properties,schema.properties,{current:current.properties});
       if(!catalog.ok)return catalog;
       if(catalog.special){
-        const schema=await notion('GET',`/databases/${current.parent.database_id}`);
-        if(!checkSpecialClassSchema(schema).ok)return failure(409,'특강 목록 DB 설정이 준비되지 않았습니다.');
+        if(!checkSpecialClassSchema(schema,{includePaymentItems:catalog.itemKind!=='특강'}).ok)return failure(409,'결제 항목 목록 DB 설정이 준비되지 않았습니다.');
+        const linked=await guardSpecialIdentity(notion,current,catalog.itemKind,catalogDay(catalog.properties.특강일.date));
+        if(!linked.ok)return linked;
       }
       body={...body,properties:catalog.properties};
     }

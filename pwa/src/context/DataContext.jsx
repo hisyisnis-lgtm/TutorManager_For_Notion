@@ -8,7 +8,8 @@ import { trackRevalidation, pruneRevalidations } from '../hooks/useCachedResourc
 
 const DataContext = createContext(null);
 
-const CACHE_KEY = 'tutor_master_cache_v3';
+// v4 includes raw sessionCount: v3 ledger-only caches cannot distinguish flat payments.
+const CACHE_KEY = 'tutor_master_cache_v4';
 const MAX_CACHE_BYTES = 1024 * 1024;
 
 // Notion 롤업이 환불을 반영하지 않아 학생·결제를 함께 확인한 뒤 직접 계산한다.
@@ -23,6 +24,7 @@ function remainingMap(students, payments) {
 
 function loadCache() {
   try {
+    sessionStorage.removeItem('tutor_master_cache_v3');
     const raw = sessionStorage.getItem(CACHE_KEY);
     if (raw && raw.length * 2 > MAX_CACHE_BYTES) {
       sessionStorage.removeItem(CACHE_KEY);

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { base64url } from './auth.js';
 import { sendSiteEmail, siteEmailReady } from './siteEmail.js';
-import { normalizeSitePhone, domesticSitePhone, maskSitePhone, sitePhoneReady, sitePhoneDailyLimit, phoneQuotaDay, phoneQuotaRetryAfter } from './sitePhoneAuth.js';
+import { normalizeSitePhone, domesticSitePhone, maskSitePhone, sitePhoneReady, phoneQuotaDay, issueSitePhoneChallenge } from './sitePhoneAuth.js';
 import { SiteIdentityError, LIVE_IDENTITY_SESSION, findSiteIdentityMember, memberSiteIdentities, assertLiveIdentitySession,
   claimSiteSocialIdentity, claimSiteEmailIdentity } from './siteMemberIdentities.js';
 
@@ -19,20 +19,24 @@ const unavailable = () => fail(503, '회원 서비스를 준비하고 있습니�
 const emailSchema = z.string().trim().toLowerCase().email().max(254);
 const passwordSchema = z.string().min(8, '비밀번호는 8자 이상 입력해주세요.').max(64, '비밀번호는 64자 이하로 입력해주세요.')
   .refine(value => /[A-Za-z]/.test(value) && /\d/.test(value), '비밀번호에 영문과 숫자를 함께 사용해주세요.');
+const genderSchema = z.enum(['male', 'female']).nullable().optional();
+const nicknameSchema = z.string().trim().max(20);
+const profilePhoneSchema = z.string().trim().regex(/^(?:0\d{8,10})?$/, '전화번호는 숫자로 입력해주세요.');
 const profileShape = {
   name: z.string().trim().min(2, '이름을 2자 이상 입력해주세요.').max(40),
-  nickname: z.string().trim().max(20).optional().default(''),
-  phone: z.string().trim().regex(/^(?:0\d{8,10})?$/, '전화번호는 숫자로 입력해주세요.').optional().default(''),
+  nickname: nicknameSchema.optional().default(''),
+  gender: genderSchema,
+  phone: profilePhoneSchema.optional().default(''),
 };
-const signupPhoneSchema = z.string({ required_error: '휴대폰 번호를 입력해주세요.', invalid_type_error: '휴대폰 번호를 확인해주세요.' })
+const signupPhoneSchema = z.string({ error: issue => issue.input === undefined ? '휴대폰 번호를 입력해주세요.' : '휴대폰 번호를 확인해주세요.' })
   .trim().min(1, '휴대폰 번호를 입력해주세요.').max(24, '휴대폰 번호를 확인해주세요.')
   .refine(value => !!normalizeSitePhone(value), '휴대폰 번호를 확인해주세요.')
   .transform(value => domesticSitePhone(normalizeSitePhone(value)));
-const contactEmailSchema = z.string({ required_error: '이메일을 입력해주세요.', invalid_type_error: '이메일을 확인해주세요.' })
+const contactEmailSchema = z.string({ error: issue => issue.input === undefined ? '이메일을 입력해주세요.' : '이메일을 확인해주세요.' })
   .trim().toLowerCase().email('이메일을 확인해주세요.').max(254, '이메일을 확인해주세요.');
 const consentShape = {
-  termsAccepted: z.literal(true, { errorMap: () => ({ message: '이용약관에 동의해주세요.' }) }),
-  privacyAccepted: z.literal(true, { errorMap: () => ({ message: '개인정보 수집·이용에 동의해주세요.' }) }),
+  termsAccepted: z.literal(true, { error: '이용약관에 동의해주세요.' }),
+  privacyAccepted: z.literal(true, { error: '개인정보 수집·이용에 동의해주세요.' }),
   marketingAccepted: z.boolean().optional().default(false),
 };
 const passwordShape = { password: passwordSchema, passwordConfirm: z.string() };
@@ -126,7 +130,7 @@ async function verifyPassword(password, env, member) {
 const memberRow = (db, id) => db.prepare('SELECT * FROM site_members WHERE id=?1').bind(id).first();
 function memberDto(row) {
   return { id: row.id, memberCode: row.member_code, customerKey: row.customer_key, name: row.name, nickname: row.nickname,
-    email: row.email, phone: row.phone, status: row.status, provider: row.provider,
+    email: row.email, phone: row.phone, gender: ['male', 'female'].includes(row.gender) ? row.gender : null, status: row.status, provider: row.provider,
     profileComplete: row.status === 'active' && !!row.name && !!row.terms_accepted_at && !!row.privacy_accepted_at,
     marketingAccepted: !!row.marketing_accepted };
 }
@@ -140,7 +144,7 @@ async function sessionAccess(request, env, requireCsrf = false, includeMember = 
   // Read authorization uses one snapshot; CSRF routes must read the member after async verification.
   const row = await env.GAME_DB.prepare(includeMember ? `SELECT s.id,s.token_hash,s.csrf_hash,s.member_id,s.expires_at,s.revoked_at,s.created_at,
     m.id AS auth_member_id,m.member_code AS auth_member_code,m.customer_key AS auth_customer_key,
-    m.name AS auth_name,m.nickname AS auth_nickname,m.email AS auth_email,m.phone AS auth_phone,
+    m.name AS auth_name,m.nickname AS auth_nickname,m.email AS auth_email,m.phone AS auth_phone,m.gender AS auth_gender,
     m.status AS auth_status,m.provider AS auth_provider,m.terms_accepted_at AS auth_terms_accepted_at,
     m.privacy_accepted_at AS auth_privacy_accepted_at,m.marketing_accepted AS auth_marketing_accepted
     FROM site_sessions s LEFT JOIN site_members m ON m.id=s.member_id
@@ -158,7 +162,7 @@ async function sessionAccess(request, env, requireCsrf = false, includeMember = 
   return { session: { id: row.id, token_hash: row.token_hash, csrf_hash: row.csrf_hash, member_id: row.member_id,
     expires_at: row.expires_at, revoked_at: row.revoked_at, created_at: row.created_at }, token,
     member: row.auth_member_id ? { id: row.auth_member_id, member_code: row.auth_member_code, customer_key: row.auth_customer_key,
-      name: row.auth_name, nickname: row.auth_nickname, email: row.auth_email, phone: row.auth_phone, status: row.auth_status,
+      name: row.auth_name, nickname: row.auth_nickname, email: row.auth_email, phone: row.auth_phone, gender: row.auth_gender, status: row.auth_status,
       provider: row.auth_provider, terms_accepted_at: row.auth_terms_accepted_at,
       privacy_accepted_at: row.auth_privacy_accepted_at, marketing_accepted: row.auth_marketing_accepted } : null };
 }
@@ -379,8 +383,8 @@ async function signup(request, env, access) {
   try { await env.GAME_DB.batch([
     env.GAME_DB.prepare(`INSERT INTO site_members(id,status,email,name,nickname,phone,member_code,customer_key,provider,
       password_hash,password_salt,password_iterations,registration_token_hash,terms_accepted_at,privacy_accepted_at,
-      marketing_accepted,created_at,updated_at)
-      SELECT ?1,'active',email,?2,?3,?4,?5,?6,'email',?7,?8,?9,token_hash,?10,?10,?11,?10,?10
+      marketing_accepted,created_at,updated_at,gender)
+      SELECT ?1,'active',email,?2,?3,?4,?5,?6,'email',?7,?8,?9,token_hash,?10,?10,?11,?10,?10,?18
       FROM site_registration_tokens WHERE token_hash=?12 AND session_id=?13 AND consumed_at IS NULL AND expires_at>?14
       AND EXISTS(SELECT 1 FROM site_sessions WHERE id=?13 AND csrf_hash=?17 AND revoked_at IS NULL AND expires_at>?14 AND member_id IS NULL)
       AND NOT EXISTS(SELECT 1 FROM site_member_link_intents WHERE registration_token_hash=?12)
@@ -390,7 +394,7 @@ async function signup(request, env, access) {
       AND NOT EXISTS(SELECT 1 FROM site_member_identities WHERE provider='phone' AND provider_subject=?16)
       ON CONFLICT DO NOTHING`)
       .bind(id, data.name, data.nickname, data.phone, code, crypto.randomUUID(), password.hash, password.salt, password.iterations,
-        at, data.marketingAccepted ? 1 : 0, tokenHash, access.session.id, now, phone.tokenHash, phone.e164, access.session.csrf_hash),
+        at, data.marketingAccepted ? 1 : 0, tokenHash, access.session.id, now, phone.tokenHash, phone.e164, access.session.csrf_hash, data.gender ?? null),
     env.GAME_DB.prepare(`INSERT INTO site_member_identities(provider,provider_subject,member_id,email,created_at)
       SELECT 'email',email,id,email,created_at FROM site_members WHERE id=?1 AND registration_token_hash=?2`)
       .bind(id, tokenHash),
@@ -766,10 +770,10 @@ async function profileComplete(request, env) {
       AND NOT EXISTS(SELECT 1 FROM site_member_identities WHERE provider='phone' AND member_id=?1)`)
       .bind(...base, operation, phone.tokenHash, phone.e164),
     env.GAME_DB.prepare(`UPDATE site_members SET status='active',name=?5,nickname=?6,phone=?7,
-      email=COALESCE(NULLIF(trim(email),''),?8),terms_accepted_at=?9,privacy_accepted_at=?9,marketing_accepted=?10,updated_at=?9
+      email=COALESCE(NULLIF(trim(email),''),?8),terms_accepted_at=?9,privacy_accepted_at=?9,marketing_accepted=?10,updated_at=?9,gender=CASE WHEN ?13=0 THEN gender ELSE ?14 END
       WHERE id=?1 AND status='pending' AND ${PHONE_SIGNUP_SESSION}
         AND EXISTS(SELECT 1 FROM site_phone_proofs WHERE token_hash=?11 AND consumption_id=?12)`)
-      .bind(...base, data.name, data.nickname, data.phone, data.email || access.member.email, at, data.marketingAccepted ? 1 : 0, phone.tokenHash, operation),
+      .bind(...base, data.name, data.nickname, data.phone, data.email || access.member.email, at, data.marketingAccepted ? 1 : 0, phone.tokenHash, operation, data.gender === undefined ? 0 : 1, data.gender ?? null),
     env.GAME_DB.prepare(`INSERT INTO site_member_identities(provider,provider_subject,member_id,created_at)
       SELECT 'phone',phone_e164,(SELECT m.id FROM site_members m WHERE m.id=?1 AND m.status='active' AND ${PHONE_SESSION}),?5
       FROM site_phone_proofs WHERE token_hash=?6 AND consumption_id=?7`)
@@ -792,8 +796,9 @@ async function meRoute(request, env) {
   const access = await authorizeSiteMember(request, env, { requireCsrf: request.method === 'PUT', allowIncomplete: request.method === 'GET' });
   if (access instanceof Response) return access;
   if (request.method === 'GET') return siteJson({ member: access.member });
-  const data = await readBody(request, z.object({ name: z.unknown().optional(), nickname: profileShape.nickname,
-    phone: profileShape.phone, marketingAccepted: z.boolean().optional() }).partial().strict()
+  // Signup defaults must not turn omitted update fields into explicit clears.
+  const data = await readBody(request, z.object({ name: z.unknown().optional(), nickname: nicknameSchema.optional(),
+    phone: profilePhoneSchema.optional(), gender: genderSchema, marketingAccepted: z.boolean().optional() }).partial().strict()
     .refine(value => Object.keys(value).length > 0, '수정할 정보를 입력해주세요.'));
   if (data instanceof Response) return data;
   if (Object.hasOwn(data, 'name')) return fail(400, '회원 이름은 변경할 수 없습니다.', 'member_name_immutable');
@@ -801,11 +806,11 @@ async function meRoute(request, env) {
     && await env.GAME_DB.prepare("SELECT 1 connected FROM site_member_identities WHERE member_id=?1 AND provider='phone'").bind(access.member.id).first()) {
     return fail(409, '휴대폰 번호는 인증을 통해 연결해주세요.', 'phone_verification_required');
   }
-  const row = await env.GAME_DB.prepare(`UPDATE site_members SET nickname=?1,phone=CASE WHEN ?6=0 THEN phone ELSE ?2 END,marketing_accepted=?3,updated_at=?4
+  const row = await env.GAME_DB.prepare(`UPDATE site_members SET nickname=?1,phone=CASE WHEN ?6=0 THEN phone ELSE ?2 END,marketing_accepted=?3,updated_at=?4,gender=CASE WHEN ?8=0 THEN gender ELSE ?9 END
     WHERE id=?5 AND status='active' AND (?6=0 OR NOT EXISTS(SELECT 1 FROM site_member_identities WHERE member_id=?5 AND provider='phone')
       OR EXISTS(SELECT 1 FROM site_member_identities WHERE member_id=?5 AND provider='phone' AND provider_subject=?7)) RETURNING *`).bind(data.nickname ?? access.member.nickname,
       data.phone ?? access.member.phone, data.marketingAccepted === undefined ? (access.member.marketingAccepted ? 1 : 0) : (data.marketingAccepted ? 1 : 0),
-      stamp(), access.member.id, data.phone === undefined ? 0 : 1, normalizeSitePhone(data.phone || '') || '').first();
+      stamp(), access.member.id, data.phone === undefined ? 0 : 1, normalizeSitePhone(data.phone || '') || '', data.gender === undefined ? 0 : 1, data.gender ?? null).first();
   return row ? siteJson({ member: memberDto(row) }) : fail(409, '회원 정보가 변경되었습니다. 새로고침해주세요.');
 }
 
@@ -850,15 +855,6 @@ async function signupPhoneProof(env, access, data) {
   const owner = await env.GAME_DB.prepare("SELECT 1 owned FROM site_member_identities WHERE provider='phone' AND provider_subject=?1").bind(proof.phone_e164).first();
   return owner ? phoneIdentityConflict() : { tokenHash, e164: proof.phone_e164 };
 }
-async function phoneSendRetryAfter(env, phoneHash, current, rateRetryAfter = 0) {
-  const quota = await env.GAME_DB.prepare(`SELECT
-    COALESCE((SELECT expires_at FROM site_phone_send_cooldowns WHERE phone_hash=?1),0) AS cooldown_expires_at,
-    COALESCE((SELECT sends FROM site_phone_daily_usage WHERE day=?2),0) AS sends`)
-    .bind(phoneHash, phoneQuotaDay(current)).first();
-  return Math.max(rateRetryAfter, 0, quota.cooldown_expires_at - current,
-    quota.sends >= sitePhoneDailyLimit(env) ? phoneQuotaRetryAfter(current) : 0);
-}
-
 async function phoneRequest(request, env, access, sendPhoneSms) {
   if (!sitePhoneReady(env) || typeof sendPhoneSms !== 'function') return fail(503, '휴대폰 인증을 준비 중입니다.', 'phone_not_configured');
   const data = await readBody(request, z.object({ phone: z.string().max(24).refine(value => !!normalizeSitePhone(value), '휴대폰 번호를 확인해주세요.'),
@@ -879,48 +875,13 @@ async function phoneRequest(request, env, access, sendPhoneSms) {
       return fail(409, '휴대폰 로그인이 이미 연결되어 있습니다.', 'identity_already_connected');
     }
   }
-  const phone = normalizeSitePhone(data.phone), phoneHash = await hash(env.SITE_SESSION_SECRET, 'phone-number', phone);
-  const sessionGuard = data.purpose === 'signup' ? PHONE_SIGNUP_SESSION : PHONE_SESSION;
-  const limited = await enforceRate(env, [[`phone-send-ip:${ip(request)}`, 20, 3600], [`phone-send:${phone}`, 5, 3600], [`phone-send-session:${access.session.id}`, 5, 3600]]);
-  if (limited) return phoneRate(await phoneSendRetryAfter(env, phoneHash, nowSeconds(), Number(limited.headers.get('Retry-After'))));
-  let number;
-  do { number = crypto.getRandomValues(new Uint32Array(1))[0]; } while (number >= 4_294_000_000);
-  const code = String(number % 1_000_000).padStart(6, '0'), id = crypto.randomUUID();
-  const proof = await hash(env.SITE_SESSION_SECRET, `phone-code:${id}`, code), base = phoneBase(access), now = base[3], at = stamp();
-  await env.GAME_DB.batch([
-    env.GAME_DB.prepare(`INSERT INTO site_phone_challenges(id,phone_e164,phone_hash,purpose,member_id,session_id,csrf_hash,proof_hash,expires_at,created_at)
-      SELECT ?5,?6,?7,?8,?1,?2,?3,?9,?10,?11 WHERE ${sessionGuard}
-      AND NOT EXISTS(SELECT 1 FROM site_phone_send_cooldowns WHERE phone_hash=?7 AND expires_at>?4)
-      AND COALESCE((SELECT sends FROM site_phone_daily_usage WHERE day=?12),0)<?13`)
-      .bind(...base, id, phone, phoneHash, data.purpose, proof, now + 300, at, phoneQuotaDay(now), sitePhoneDailyLimit(env)),
-    env.GAME_DB.prepare(`INSERT INTO site_phone_daily_usage(day,sends) SELECT ?2,1 FROM site_phone_challenges WHERE id=?1
-      ON CONFLICT(day) DO UPDATE SET sends=sends+1`).bind(id, phoneQuotaDay(now)),
-    env.GAME_DB.prepare(`INSERT INTO site_phone_send_cooldowns(phone_hash,expires_at) SELECT phone_hash,?2 FROM site_phone_challenges WHERE id=?1
-      ON CONFLICT(phone_hash) DO UPDATE SET expires_at=excluded.expires_at`).bind(id, now + 60),
-    env.GAME_DB.prepare(`UPDATE site_phone_challenges SET consumed_at=?3,delivery_state='superseded'
-      WHERE phone_hash=?2 AND id!=?1 AND consumed_at IS NULL AND EXISTS(SELECT 1 FROM site_phone_challenges WHERE id=?1)`)
-      .bind(id, phoneHash, now),
-  ]);
-  if (!await env.GAME_DB.prepare('SELECT id FROM site_phone_challenges WHERE id=?1').bind(id).first()) {
-    const retryAfter = await phoneSendRetryAfter(env, phoneHash, nowSeconds());
-    if (retryAfter > 0) return phoneRate(retryAfter);
-    const live = await env.GAME_DB.prepare(`SELECT 1 live WHERE ${sessionGuard}`).bind(...phoneBase(access)).first();
-    // A limit may have expired between the guarded insert and the follow-up
-    // read. Keep that recoverable race distinct from a changed browser session.
-    return live ? phoneRate(1) : fail(401, '세션이 변경되었습니다. 화면을 새로고침해주세요.', 'session_expired');
-  }
-  let delivered;
-  try { delivered = await sendPhoneSms(domesticSitePhone(phone), `[하늘하늘중국어] 인증번호 [${code}] (5분 내 입력)`); }
-  catch { delivered = { ok: false, state: 'unknown' }; }
-  if (!delivered?.ok || delivered.state !== 'accepted') {
-    await env.GAME_DB.prepare("UPDATE site_phone_challenges SET delivery_state=?1,consumed_at=?2 WHERE id=?3 AND delivery_state='pending'")
-      .bind(delivered?.state === 'failed' ? 'failed' : 'unknown', nowSeconds(), id).run();
-    return fail(503, '인증번호를 보내지 못했어요. 잠시 후 다시 요청해주세요.', 'phone_delivery_failed');
-  }
-  const accepted = await env.GAME_DB.prepare(`UPDATE site_phone_challenges SET delivery_state='accepted'
-    WHERE id=?5 AND delivery_state='pending' AND consumed_at IS NULL AND expires_at>?4 AND ${sessionGuard} RETURNING id`)
-    .bind(...phoneBase(access), id).first();
-  return accepted ? siteJson({ challengeId: id, expiresIn: 300, resendAfter: 60 }) : phoneFailed();
+  const result = await issueSitePhoneChallenge(env, {
+    phone: normalizeSitePhone(data.phone), purpose: data.purpose, access,
+    sessionGuard: data.purpose === 'signup' ? PHONE_SIGNUP_SESSION : PHONE_SESSION,
+    hash: (domain, value) => hash(env.SITE_SESSION_SECRET, domain, value),
+    enforceRate: keys => enforceRate(env, keys), ip: ip(request), sendPhoneSms,
+  });
+  return result instanceof Response ? result : siteJson(result);
 }
 
 async function phoneLogin(env, access, tokenHash, member) {
@@ -975,7 +936,7 @@ async function phoneVerify(request, env, access) {
 
 async function phoneSignup(request, env, access) {
   const denied = guestOnly(access); if (denied) return denied;
-  const data = await readBody(request, phoneProofSchema.extend({ name: profileShape.name, email: contactEmailSchema, ...consentShape }));
+  const data = await readBody(request, phoneProofSchema.extend({ name: profileShape.name, email: contactEmailSchema, gender: genderSchema, ...consentShape }));
   if (data instanceof Response) return data;
   const limited = await enforceRate(env, [[`signup:${ip(request)}`, 20, 3600]]); if (limited) return limited;
   const tokenHash = await hash(env.SITE_SESSION_SECRET, 'phone-registration', data.registrationToken), base = phoneBase(access);
@@ -986,12 +947,12 @@ async function phoneSignup(request, env, access) {
   const id = crypto.randomUUID(), session = await newSession(env, id), at = stamp(), code = `H${opaque().slice(0, 10).toUpperCase().replace(/[-_]/g, 'X')}`;
   await env.GAME_DB.batch([
     env.GAME_DB.prepare(`INSERT INTO site_members(id,status,name,phone,member_code,customer_key,provider,provider_subject,email,
-      registration_token_hash,terms_accepted_at,privacy_accepted_at,marketing_accepted,created_at,updated_at)
-      SELECT ?5,'active',?6,?7,?8,?9,'phone',phone_e164,?13,token_hash,?10,?10,?11,?10,?10 FROM site_phone_proofs
+      registration_token_hash,terms_accepted_at,privacy_accepted_at,marketing_accepted,created_at,updated_at,gender)
+      SELECT ?5,'active',?6,?7,?8,?9,'phone',phone_e164,?13,token_hash,?10,?10,?11,?10,?10,?14 FROM site_phone_proofs
       WHERE token_hash=?12 AND purpose='signin' AND member_id IS NULL AND session_id=?2 AND csrf_hash=?3
         AND consumed_at IS NULL AND expires_at>?4 AND ${PHONE_SESSION}
         AND NOT EXISTS(SELECT 1 FROM site_member_identities WHERE provider='phone' AND provider_subject=site_phone_proofs.phone_e164)
-      ON CONFLICT DO NOTHING`).bind(...base, id, data.name, domesticSitePhone(proof.phone_e164), code, crypto.randomUUID(), at, data.marketingAccepted ? 1 : 0, tokenHash, data.email),
+      ON CONFLICT DO NOTHING`).bind(...base, id, data.name, domesticSitePhone(proof.phone_e164), code, crypto.randomUUID(), at, data.marketingAccepted ? 1 : 0, tokenHash, data.email, data.gender ?? null),
     env.GAME_DB.prepare(`INSERT INTO site_member_identities(provider,provider_subject,member_id,created_at)
       SELECT 'phone',provider_subject,id,created_at FROM site_members WHERE id=?1 AND provider='phone' AND registration_token_hash=?2 ON CONFLICT DO NOTHING`).bind(id, tokenHash),
     env.GAME_DB.prepare(`UPDATE site_phone_proofs SET consumed_at=?1 WHERE token_hash=?2 AND EXISTS(SELECT 1 FROM site_member_identities WHERE member_id=?3 AND provider='phone')`).bind(nowSeconds(), tokenHash, id),
@@ -1126,3 +1087,6 @@ export async function handleSiteAuthRoutes(request, env, { sendPhoneSms } = {}) 
     return unavailable();
   }
 }
+
+// Internal shared crypto/rate primitives; these never return cookies or credentials to callers.
+export { hash as siteAuthHash, checkHash as siteAuthCheckHash, enforceRate as enforceSiteAuthRate };

@@ -41,15 +41,15 @@ afterEach(() => { local.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); })
 describe('code-free student-app member routes', () => {
   it('requires a real member session and an explicitly verified student link', async () => {
     expect((await consumer('/context', { guest: true })).status).toBe(401);
-    expect(await (await consumer('/context')).json()).toEqual({ allowed: false, reason: 'not_linked' });
+    expect(await (await consumer('/context')).json()).toEqual({ allowed: false, reason: 'not_linked', authKind: 'member' });
     expect((await consumer('/student')).status).toBe(403);
     link(STUDENT, 'unverified'); await grant();
-    expect(await (await consumer('/context')).json()).toEqual({ allowed: false, reason: 'not_linked' });
+    expect(await (await consumer('/context')).json()).toEqual({ allowed: false, reason: 'not_linked', authKind: 'member' });
     expect(fetch).not.toHaveBeenCalled(); expect(dispatch).not.toHaveBeenCalled();
   });
   it('does not grant from a link or VIP and distinguishes context from protected resources', async () => {
     link();
-    expect(await (await consumer('/context')).json()).toEqual({ allowed: false, reason: 'not_provided' });
+    expect(await (await consumer('/context')).json()).toEqual({ allowed: false, reason: 'not_provided', authKind: 'member' });
     expect((await consumer('/homework')).status).toBe(403); expect(fetch).not.toHaveBeenCalled();
     expect(await readStudentAppAccess(env, ID)).toMatchObject({ allowed: false, revision: 0 });
   });
@@ -76,12 +76,12 @@ describe('code-free student-app member routes', () => {
     link(); await grant(); expect((await consumer('/panda')).status).toBe(200);
     await writeStudentAppAccess(env, ID, { allowed: false, expectedRevision: 1 });
     expect((await consumer('/panda')).status).toBe(403);
-    expect(await (await consumer('/context')).json()).toEqual({ allowed: false, reason: 'not_provided' });
+    expect(await (await consumer('/context')).json()).toEqual({ allowed: false, reason: 'not_provided', authKind: 'member' });
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
   it('denies a revoke during Notion lookup and keeps database/Notion errors private', async () => {
     link(); await grant(); hook = async () => { hook = null; await writeStudentAppAccess(env, ID, { allowed: false, expectedRevision: 1 }); };
-    expect(await (await consumer('/context')).json()).toEqual({ allowed: false, reason: 'not_provided' });
+    expect(await (await consumer('/context')).json()).toEqual({ allowed: false, reason: 'not_provided', authKind: 'member' });
     await writeStudentAppAccess(env, ID, { allowed: true, expectedRevision: 2 });
     page.parent.database_id = SITE_LEDGER_DATABASES.payment;
     const response = await consumer('/student'); expect(response.status).toBe(503);

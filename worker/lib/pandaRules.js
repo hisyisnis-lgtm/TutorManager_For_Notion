@@ -15,7 +15,7 @@ const profileSchema = z.object({
   fedTotal: count, spentFood: count, refundFood: count,
   owned: z.array(itemId).max(PANDA_ITEMS.length),
   equipped: z.object(Object.fromEntries(PANDA_SLOTS.map(key => [key, itemId.nullable()]))).strict(),
-  purchasePrices: z.record(itemId, count).optional(),
+  purchasePrices: z.partialRecord(itemId, count).optional(),
   nickname, namingPromptSeen: z.boolean(),
 }).strict();
 const base = { requestId: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/), expectedRevision: count };

@@ -4,17 +4,12 @@ import {
   useEffect } from 'react';
 import { toast } from 'sonner';
 import { Input } from '../shadcn/input';
+import { Button } from '../shadcn/button';
 
 import {
-  PRIMARY,
   TEXT_PRIMARY,
   TEXT_SECONDARY,
-  TEXT_TERTIARY,
-  TEXT_DISABLED,
-  BORDER_NEUTRAL,
-  STATUS_ERROR,
-  GRAY_100,
-  GRAY_50 } from '../../constants/theme.js';
+  BG_SECTION_ALT } from '../../constants/theme.js';
 
 function getSupportedMimeType() {
   const types = [
@@ -232,222 +227,119 @@ export default function AudioRecorder({ onFile, onCancel, defaultName = 'recordi
     `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 
   return (
-    <div style={{ background: embedded ? 'transparent' : GRAY_50, borderRadius: 12, padding: embedded ? 0 : 16, marginTop: embedded ? 0 : 10 }}>
-
-      {/* ios-non-safari (iOS Chrome/Firefox 등) — Apple 정책으로 마이크 접근 제한 안내 */}
+    <div className="space-y-6" style={{ marginTop: embedded ? 0 : 8 }}>
+      {/* iOS 브라우저 안내와 마이크 권한 복구 동작은 녹음 상태와 함께 유지한다. */}
       {phase === 'ios-non-safari' && (
-        <div style={{ textAlign: 'center', padding: '4px 4px 0' }}>
-          <p style={{ fontSize: 15, fontWeight: 700, color: TEXT_PRIMARY, margin: '0 0 6px' }}>
-            Safari로 열어 녹음해주세요
-          </p>
-          <p style={{ fontSize: 12, color: TEXT_SECONDARY, lineHeight: 1.5, margin: '0 0 14px' }}>
-            iOS의 Chrome·Firefox 등은 Apple 정책상 마이크 사용이 제한될 수 있어요.
-          </p>
-          <button
-            type="button"
-            onClick={copyCurrentUrl}
-            style={{
-              width: '100%', height: 44, borderRadius: 12,
-              background: PRIMARY, border: 'none', color: 'white',
-              fontSize: 14, fontWeight: 600, cursor: 'pointer',
-              WebkitTapHighlightColor: 'transparent', marginBottom: 8,
-            }}
-          >
-            주소 복사 (Safari에 붙여넣기)
-          </button>
-          <button
-            type="button"
-            onClick={() => setPhase('idle')}
-            style={{
-              width: '100%', height: 36, borderRadius: 12,
-              background: 'white', border: `1px solid ${BORDER_NEUTRAL}`, color: TEXT_SECONDARY,
-              fontSize: 13, fontWeight: 600, cursor: 'pointer',
-              WebkitTapHighlightColor: 'transparent',
-            }}
-          >
-            그래도 여기서 시도
-          </button>
+        <div className="space-y-6">
+          <div className="space-y-2">
+            <p className="text-base font-semibold leading-[26px]" style={{ color: TEXT_PRIMARY }}>
+              Safari로 열어 녹음해주세요
+            </p>
+            <p className="text-base leading-[26px]" style={{ color: TEXT_SECONDARY }}>
+              iOS의 Chrome·Firefox 등은 Apple 정책상 마이크 사용이 제한될 수 있어요.
+            </p>
+          </div>
+          <div className="space-y-2">
+            <Button type="button" block onClick={copyCurrentUrl} className="h-12 whitespace-normal text-base">
+              주소 복사 (Safari에 붙여넣기)
+            </Button>
+            <Button type="button" block variant="outline" onClick={() => setPhase('idle')} className="h-12 text-base">
+              그래도 여기서 시도
+            </Button>
+          </div>
         </div>
       )}
 
-      {/* mic-denied — 권한 거부 시 안내 + 새로고침 트리거 */}
       {phase === 'mic-denied' && (
-        <div style={{ textAlign: 'center', padding: '4px 4px 0' }}>
-          <p style={{ fontSize: 15, fontWeight: 700, color: TEXT_PRIMARY, margin: '0 0 6px' }}>
-            마이크 권한이 차단되어 있어요
-          </p>
-          <p style={{ fontSize: 12, color: TEXT_SECONDARY, lineHeight: 1.6, margin: '0 0 14px', whiteSpace: 'pre-wrap' }}>
-            {micBlockedDetail()}
-          </p>
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            style={{
-              width: '100%', height: 44, borderRadius: 12,
-              background: PRIMARY, border: 'none', color: 'white',
-              fontSize: 14, fontWeight: 600, cursor: 'pointer',
-              WebkitTapHighlightColor: 'transparent', marginBottom: 8,
-            }}
-          >
-            권한 허용 후 새로고침
-          </button>
-          <button
-            type="button"
-            onClick={() => setPhase('idle')}
-            style={{
-              width: '100%', height: 36, borderRadius: 12,
-              background: 'white', border: `1px solid ${BORDER_NEUTRAL}`, color: TEXT_SECONDARY,
-              fontSize: 13, fontWeight: 600, cursor: 'pointer',
-              WebkitTapHighlightColor: 'transparent',
-            }}
-          >
-            취소
-          </button>
+        <div className="space-y-6">
+          <div className="space-y-2">
+            <p className="text-base font-semibold leading-[26px]" style={{ color: TEXT_PRIMARY }}>
+              마이크 권한이 차단되어 있어요
+            </p>
+            <p className="whitespace-pre-wrap text-base leading-[26px]" style={{ color: TEXT_SECONDARY }}>
+              {micBlockedDetail()}
+            </p>
+          </div>
+          <div className="space-y-2">
+            <Button type="button" block onClick={() => window.location.reload()} className="h-12 text-base">
+              권한 허용 후 새로고침
+            </Button>
+            <Button type="button" block variant="outline" onClick={() => setPhase('idle')} className="h-12 text-base">
+              취소
+            </Button>
+          </div>
         </div>
       )}
 
-      {/* idle */}
       {phase === 'idle' && (
-        <button
-          type="button"
-          onClick={startRecording}
-          style={{
-            width: '100%', height: 44, borderRadius: 12,
-            background: PRIMARY, border: 'none', color: 'white',
-            fontSize: 15, fontWeight: 600, cursor: 'pointer',
-            display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
-            WebkitTapHighlightColor: 'transparent',
-          }}
-        >
-          <span style={{ width: 10, height: 10, borderRadius: '50%', background: STATUS_ERROR, display: 'inline-block' }} />
+        <Button type="button" block onClick={startRecording} className="h-12 text-base">
           녹음 시작
-        </button>
+        </Button>
       )}
 
-      {/* recording */}
       {phase === 'recording' && (
-        <div style={{ textAlign: 'center' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, marginBottom: 14 }}>
-            <span style={{
-              width: 10, height: 10, borderRadius: '50%', background: STATUS_ERROR,
-              display: 'inline-block', animation: 'rec-pulse 1s ease-in-out infinite',
-            }} />
-            <span style={{ fontSize: 26, fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: TEXT_PRIMARY, letterSpacing: 1 }}>
+        <div className="space-y-6">
+          <div className="space-y-1" role="status">
+            <p className="text-sm leading-[22px]" style={{ color: TEXT_SECONDARY }}>녹음 중</p>
+            <p className="text-2xl font-semibold leading-9 tabular-nums" style={{ color: TEXT_PRIMARY }}>
               {fmt(seconds)}
-            </span>
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={stopRecording}
-            style={{
-              width: '100%', height: 44, borderRadius: 12,
-              background: STATUS_ERROR, border: 'none', color: 'white',
-              fontSize: 14, fontWeight: 600, cursor: 'pointer',
-              WebkitTapHighlightColor: 'transparent',
-            }}
-          >
-            ■ 녹음 중지
-          </button>
+          <Button type="button" block onClick={stopRecording} className="h-12 text-base">
+            녹음 중지
+          </Button>
         </div>
       )}
 
-      {/* preview */}
       {phase === 'preview' && blobUrl && (
-        <div>
-          <audio controls src={blobUrl} style={{ width: '100%', marginBottom: 12, borderRadius: 8 }} />
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              type="button"
-              onClick={retry}
-              style={{
-                flex: 1, height: 44, borderRadius: 12,
-                background: 'white', border: `1px solid ${BORDER_NEUTRAL}`, color: TEXT_SECONDARY,
-                fontSize: 14, fontWeight: 600, cursor: 'pointer',
-                WebkitTapHighlightColor: 'transparent',
-              }}
-            >
+        <div className="space-y-6">
+          <div className="space-y-2 rounded-xl p-3" style={{ background: BG_SECTION_ALT }}>
+            <p className="text-sm leading-[22px]" style={{ color: TEXT_PRIMARY }}>녹음 미리듣기</p>
+            <audio aria-label="녹음 미리듣기" controls src={blobUrl} className="block h-11 w-full" />
+          </div>
+          <div className="flex gap-2">
+            <Button type="button" variant="outline" onClick={retry} className="h-12 flex-1 text-base">
               다시 녹음
-            </button>
-            <button
-              type="button"
-              onClick={confirm}
-              style={{
-                flex: 1, height: 44, borderRadius: 12,
-                background: PRIMARY, border: 'none', color: 'white',
-                fontSize: 14, fontWeight: 600, cursor: 'pointer',
-                WebkitTapHighlightColor: 'transparent',
-              }}
-            >
+            </Button>
+            <Button type="button" onClick={confirm} className="h-12 flex-1 text-base">
               {previewConfirmLabel}
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
-      {/* naming */}
       {phase === 'naming' && (
-        <div>
-          <p style={{ fontSize: 12, fontWeight: 600, color: TEXT_SECONDARY, margin: '0 0 6px' }}>파일 이름</p>
-          <Input
-            type="text"
-            aria-label="파일 이름"
-            value={inputName}
-            onChange={(e) => setInputName(e.target.value)}
-            maxLength={50}
-            style={{ color: TEXT_PRIMARY, marginBottom: 10 }}
-            onFocus={(e) => e.target.select()}
-          />
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              type="button"
-              onClick={() => setPhase('preview')}
-              style={{
-                flex: 1, height: 44, borderRadius: 12,
-                background: 'white', border: `1px solid ${BORDER_NEUTRAL}`, color: TEXT_SECONDARY,
-                fontSize: 14, fontWeight: 600, cursor: 'pointer',
-                WebkitTapHighlightColor: 'transparent',
-              }}
-            >
-              ← 뒤로
-            </button>
-            <button
-              type="button"
-              onClick={confirm}
-              disabled={!inputName.trim()}
-              style={{
-                flex: 2, height: 44, borderRadius: 12,
-                background: inputName.trim() ? PRIMARY : GRAY_100,
-                border: 'none', color: inputName.trim() ? 'white' : TEXT_DISABLED,
-                fontSize: 14, fontWeight: 600, cursor: inputName.trim() ? 'pointer' : 'not-allowed',
-                WebkitTapHighlightColor: 'transparent',
-              }}
-            >
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <label htmlFor="recording-file-name" className="block text-base font-semibold leading-[26px]" style={{ color: TEXT_PRIMARY }}>파일 이름</label>
+            <Input
+              id="recording-file-name"
+              type="text"
+              aria-label="파일 이름"
+              value={inputName}
+              onChange={(e) => setInputName(e.target.value)}
+              maxLength={50}
+              className="h-12 text-base md:text-base"
+              style={{ color: TEXT_PRIMARY }}
+              onFocus={(e) => e.target.select()}
+            />
+          </div>
+          <div className="flex gap-2">
+            <Button type="button" variant="outline" onClick={() => setPhase('preview')} className="h-12 flex-1 text-base">
+              뒤로
+            </Button>
+            <Button type="button" onClick={confirm} disabled={!inputName.trim()} className="h-12 flex-[2] text-base">
               추가
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
       {!hideCancel && (
-        <button
-          type="button"
-          onClick={onCancel}
-          style={{
-            width: '100%', marginTop: 8,
-            fontSize: 12, color: TEXT_TERTIARY,
-            background: 'none', border: 'none', cursor: 'pointer', padding: '4px 0',
-          }}
-        >
+        <Button type="button" block variant="ghost" onClick={onCancel} className="h-12 text-base" style={{ color: TEXT_SECONDARY }}>
           취소
-        </button>
+        </Button>
       )}
-
-      <style>{`
-        @keyframes rec-pulse {
-          0%, 100% { opacity: 1; transform: scale(1); }
-          50% { opacity: 0.3; transform: scale(0.8); }
-        }
-      `}</style>
     </div>
   );
 }

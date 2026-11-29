@@ -2,7 +2,7 @@ import {
   useState,
   useRef,
   useEffect } from 'react';
-import { SpeakerHighIcon,
+import { PlayIcon,
   PauseIcon,
   TrashIcon,
   DownloadSimpleIcon } from '@phosphor-icons/react';
@@ -209,9 +209,9 @@ export default function AudioPlayer({ url, fileName, onGetFreshUrl, fetchInlineB
         disabled={loading || (!src && !fetchInlineBlobUrl)}
         aria-label={playing ? '일시정지' : '재생'}
         style={{
-          width: plain ? 44 : 40, height: plain ? 44 : 40, borderRadius: '50%',
-          border: 'none', background: neutral ? TEXT_SECONDARY : PRIMARY,
-          color: '#ffffff',
+          width: 44, height: 44, borderRadius: '50%',
+          border: 'none', background: plain ? 'transparent' : (neutral ? TEXT_SECONDARY : PRIMARY),
+          color: plain ? (neutral ? TEXT_SECONDARY : PRIMARY) : '#ffffff',
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           cursor: loading || (!src && !fetchInlineBlobUrl) ? 'not-allowed' : 'pointer',
           opacity: loading || (!src && !fetchInlineBlobUrl) ? 0.5 : 1,
@@ -227,7 +227,7 @@ export default function AudioPlayer({ url, fileName, onGetFreshUrl, fetchInlineB
         onTouchEnd={(e) => { e.currentTarget.style.transform = 'scale(1)'; }}
       >
         {/* 두 아이콘 DOM에 유지 — 레이아웃은 PlayIcon이 정의, PauseIcon은 absolute 오버레이 */}
-        <div style={{ position: 'relative', width: 18, height: 18 }}>
+        <div style={{ position: 'relative', width: 22, height: 22 }}>
           {/* PauseIcon — absolute 오버레이, 재생 중 표시 */}
           <div style={{
             position: 'absolute', inset: 0,
@@ -237,9 +237,9 @@ export default function AudioPlayer({ url, fileName, onGetFreshUrl, fetchInlineB
             filter: playing ? 'blur(0px)' : 'blur(4px)',
             transition: iconTransition,
           }}>
-            <PauseIcon size={20} weight="fill" />
+            <PauseIcon size={22} weight="fill" aria-hidden />
           </div>
-          {/* SpeakerHighIcon — 레이아웃 정의, 정지 중 표시 */}
+          {/* PlayIcon — 레이아웃 정의, 정지 중 표시 */}
           <div style={{
             width: '100%', height: '100%',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -248,7 +248,7 @@ export default function AudioPlayer({ url, fileName, onGetFreshUrl, fetchInlineB
             filter: playing ? 'blur(4px)' : 'blur(0px)',
             transition: iconTransition,
           }}>
-            <SpeakerHighIcon size={20} weight="fill" />
+            <PlayIcon size={22} weight="fill" aria-hidden />
           </div>
         </div>
       </button>
@@ -258,7 +258,7 @@ export default function AudioPlayer({ url, fileName, onGetFreshUrl, fetchInlineB
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
           {displayName && (
             <div style={{
-              fontSize: 13, color: TEXT_PRIMARY, fontWeight: 600,
+              fontSize: 14, lineHeight: '22px', color: TEXT_PRIMARY, fontWeight: 400,
               overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
               flex: 1, minWidth: 0,
             }}>

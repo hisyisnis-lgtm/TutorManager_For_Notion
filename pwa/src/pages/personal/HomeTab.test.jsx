@@ -3,24 +3,25 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router-dom';
 import HomeTab from './HomeTab.jsx';
 import { fetchMyClasses } from '../../api/bookingApi.js';
-import { setStudentSession } from '../../api/studentAuth.js';
-import { fixtureSession } from '../../api/authFixtures.js';
-import { captureAuthScope, notifyAuthChange } from '../../api/authState.js';
+import { normalizeStudentAppContext, setStudentAppContext } from '../../api/studentAppState.js';
+import { clearStudentAppMemory } from '../../api/studentAppMemory.js';
 import { peekCache, writeCacheValue } from '../../hooks/useCachedResource.js';
+import { captureAuthScope, notifyAuthChange } from '../../api/authState.js';
 
 vi.mock('../../api/bookingApi.js', () => ({ fetchMyClasses: vi.fn(async () => []) }));
-vi.mock('./ClassCard.jsx', () => ({ default: () => null }));
+vi.mock('./ClassCard.jsx', () => ({ default: () => null, LOCATION_LABEL: {} }));
 vi.mock('@phosphor-icons/react', () => ({
-  CircleNotchIcon: () => null, ChatTeardropTextIcon: () => null, CaretRightIcon: () => null, MusicNotesIcon: () => null,
+  CalendarBlankIcon: () => null, CircleNotchIcon: () => null, ChatTeardropTextIcon: () => null, CaretRightIcon: () => null, MusicNotesIcon: () => null,
 }));
-const token = 'ABCD1234EFGH';
+const studentContext = normalizeStudentAppContext({ allowed: true, memberId: 'qa-member', studentId: 'qa-student', revision: 1, studentScope: 'qa-scope' });
+const token = studentContext.scope;
 const view = (props = {}) => render(<MemoryRouter><HomeTab studentToken={token} studentLoaded {...props} /></MemoryRouter>);
 beforeEach(() => {
   localStorage.clear(); sessionStorage.clear(); notifyAuthChange();
-  setStudentSession(token, fixtureSession('student', `personal:${token}`));
+  clearStudentAppMemory(); setStudentAppContext(studentContext); notifyAuthChange();
   fetchMyClasses.mockReset().mockResolvedValue([]);
 });
-afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); notifyAuthChange(); });
+afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); clearStudentAppMemory(); setStudentAppContext(null); notifyAuthChange(); });
 
 describe('학생 홈 조회 상태', () => {
   it('먼저 도착한 월별 수업은 나머지 달을 기다리지 않고 수업 일정 캐시에 저장한다', async () => {
@@ -35,7 +36,6 @@ describe('학생 홈 조회 상태', () => {
     expect(fetchMyClasses).toHaveBeenCalledTimes(3);
   });
 
-
   it('숙제 로딩·실패·정상 빈 결과를 서로 다른 안내로 표시한다', async () => {
     const retry = vi.fn();
     const props = { studentToken: token, studentLoaded: true, hwAlerts: { pending: [], submitted: [], feedback: [] } };
@@ -48,7 +48,8 @@ describe('학생 홈 조회 상태', () => {
     fireEvent.click(screen.getByRole('button', { name: '숙제 다시 시도' }));
     expect(retry).toHaveBeenCalledOnce();
     rerender(<MemoryRouter><HomeTab {...props} /></MemoryRouter>);
-    expect(screen.getByText('아직 받은 숙제가 없어요')).toBeTruthy();
+    expect(await screen.findByText('수업 전, 가볍게 둘러봐요')).toBeTruthy();
+    expect(screen.queryByText('아직 받은 숙제가 없어요')).toBeNull();
     await waitFor(() => expect(fetchMyClasses).toHaveBeenCalledTimes(3));
   });
 
@@ -68,10 +69,10 @@ describe('학생 홈 조회 상태', () => {
     fetchMyClasses.mockRejectedValue(new Error('일시적 실패'));
     view();
     expect(await screen.findByText('수업 정보를 불러오지 못했어요')).toBeTruthy();
-    expect(screen.getByText('이전 장소')).toBeTruthy();
+    expect(screen.getByText(/이전 장소/)).toBeTruthy();
     fetchMyClasses.mockResolvedValue([]);
     fireEvent.click(screen.getByRole('button', { name: '수업 다시 시도' }));
-    expect(await screen.findByText('선생님과 수업 일정을 잡아보세요')).toBeTruthy();
+    expect(await screen.findByText('아직 예약된 수업이 없어요')).toBeTruthy();
     expect(screen.queryByText('수업 정보를 불러오지 못했어요')).toBeNull();
   });
 });

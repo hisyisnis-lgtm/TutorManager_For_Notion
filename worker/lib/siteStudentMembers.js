@@ -14,6 +14,7 @@ const approvalSchema = z.discriminatedUnion('mode', [
 const COMPLETE = "m.status='active' AND length(trim(m.name))>0 AND length(trim(COALESCE(m.terms_accepted_at,'')))>0 AND length(trim(COALESCE(m.privacy_accepted_at,'')))>0";
 const now = () => new Date().toISOString();
 const rich = value => [{ text: { content: value } }];
+const notionGender = value => value === 'male' ? '남성' : value === 'female' ? '여성' : null;
 const propertyText = property => (property?.rich_text || []).map(part => part.plain_text ?? part.text?.content ?? '').join('');
 class StudentMemberError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
@@ -21,7 +22,7 @@ class StudentMemberError extends Error {
 const conflict = (code, message) => new StudentMemberError(409, code, message);
 const unavailable = () => new StudentMemberError(503, 'student_members_unavailable', '학생 등록을 처리하지 못했습니다. 잠시 후 다시 확인해주세요.');
 function memberDto(row) {
-  return { id: row.id, name: row.name, email: row.email, phone: row.phone, provider: row.provider, createdAt: row.created_at };
+  return { id: row.id, name: row.name, email: row.email, phone: row.phone, gender: notionGender(row.gender) ? row.gender : null, provider: row.provider, createdAt: row.created_at };
 }
 function enrollmentDto(row) {
   return row?.enrollment_state ? { state: row.enrollment_state, studentId: row.enrollment_student_id,
@@ -132,7 +133,7 @@ export async function linkSiteStudentMember(env, memberId, id) {
   ]);
   // Use the ordinary read API for the final authorization snapshot too: local
   // D1 adapters may omit result rows from SELECT statements inside batch().
-  const link = await db.prepare(`SELECT l.* FROM site_student_links l
+  const link = await db.prepare(`SELECT l.*,m.gender AS member_gender FROM site_student_links l
     JOIN site_student_identity_claims c ON c.member_id=l.member_id JOIN site_members m ON m.id=l.member_id
     WHERE l.member_id=?1 AND c.student_id=?2 AND lower(replace(l.student_id,'-',''))=?2
     AND l.verified_by='teacher' AND ${COMPLETE}
@@ -148,7 +149,29 @@ export async function linkSiteStudentMember(env, memberId, id) {
     }
     throw conflict('student_already_linked', '이미 다른 계정에 연결된 학생입니다. 기존 연결을 확인해주세요.');
   }
+  await syncLinkedStudentGender(env, memberId, studentId, link);
   return link;
+}
+
+/** Only supplement an empty Notion gender after the exact teacher-verified ID link is confirmed. */
+async function syncLinkedStudentGender(env, memberId, studentId, initialLink) {
+  if (!notionGender(initialLink.member_gender)) return;
+  const page = await verifySiteNotionPage(env, studentId, SITE_LEDGER_DATABASES.student);
+  if (normalizeStudentAppId(page.id) !== studentId) throw conflict('student_invalid', '학생 DB 연결을 확인해주세요.');
+  const property = page.properties?.['성별'];
+  // A configured or unknown non-empty value belongs to the teacher. Never overwrite it.
+  if (!property || !Object.hasOwn(property, 'select') || property.select !== null) return;
+  const latest = await env.GAME_DB.prepare(`SELECT m.gender FROM site_members m
+    JOIN site_student_links l ON l.member_id=m.id JOIN site_student_identity_claims c ON c.member_id=m.id
+    WHERE m.id=?1 AND c.student_id=?2 AND lower(replace(l.student_id,'-',''))=?2
+      AND l.verified_by='teacher' AND julianday(l.verified_at) IS NOT NULL AND ${COMPLETE}
+      AND NOT EXISTS(SELECT 1 FROM site_student_links WHERE member_id!=?1 AND lower(replace(student_id,'-',''))=?2)`)
+    .bind(memberId, studentId).first();
+  if (!latest) throw conflict('student_link_changed', '학생 연결이 변경되었습니다. 최신 정보를 다시 확인해주세요.');
+  const name = notionGender(latest.gender);
+  if (!name) return;
+  // This PATCH is idempotent. A lost response is recovered by the next explicit approval/link retry.
+  await siteNotionOnce(env, 'PATCH', '/pages/' + encodeURIComponent(studentId), { properties: { 성별: { select: { name } } } });
 }
 export function siteStudentMemberErrorResponse(error, { canChangeSelection = false } = {}) {
   const selection = canChangeSelection ? { canChangeSelection: true } : {};
@@ -226,6 +249,7 @@ async function provisionStudent(env, member, row) {
     '예약 코드': { rich_text: rich(claimed.reservation_code) },
     ...(snapshot.phone ? { 전화번호: { phone_number: snapshot.phone } } : {}),
     ...(snapshot.email ? { 이메일: { email: snapshot.email } } : {}),
+    ...(notionGender(snapshot.gender) ? { 성별: { select: { name: notionGender(snapshot.gender) } } } : {}),
   };
   try {
     const page = await siteNotionOnce(env, 'POST', '/pages', { parent: { database_id: SITE_LEDGER_DATABASES.student }, properties });
@@ -272,7 +296,7 @@ async function approve(request, env, memberId) {
     WHERE NOT EXISTS(SELECT 1 FROM site_student_links WHERE member_id=?1 AND (?4 IS NULL OR lower(replace(student_id,'-',''))!=?4))
       AND NOT EXISTS(SELECT 1 FROM site_student_identity_claims WHERE member_id=?1 AND (?4 IS NULL OR student_id!=?4))`)
     .bind(memberId, input.idempotencyKey, input.mode, target, input.mode === 'new' ? reservationCode() : null,
-      JSON.stringify({ name: member.name, phone: member.phone, email: member.email }), at).run();
+      JSON.stringify({ name: member.name, phone: member.phone, email: member.email, gender: notionGender(member.gender) ? member.gender : null }), at).run();
   let row = await operation(db, memberId);
   if (!row || row.idempotency_key !== input.idempotencyKey || row.mode !== input.mode || row.target_student_id !== target) {
     throw conflict('enrollment_conflict', '진행 중인 학생 등록이 있습니다. 목록을 새로고침해 기존 등록 결과를 확인해주세요.');
@@ -325,7 +349,7 @@ async function listMembers(url, env) {
       || cursor.at.length > 40 || !Number.isFinite(Date.parse(cursor.at))) throw new StudentMemberError(400, 'invalid_member_cursor', '회원 목록을 다시 불러와주세요.');
   }
   const escaped = query.replace(/[\\%_]/g, character => '\\' + character);
-  const result = await env.GAME_DB.prepare(`SELECT m.id,m.name,m.email,m.phone,m.provider,m.created_at,
+  const result = await env.GAME_DB.prepare(`SELECT m.id,m.name,m.email,m.phone,m.gender,m.provider,m.created_at,
       e.state AS enrollment_state,COALESCE(e.student_id,e.target_student_id) AS enrollment_student_id,e.mode AS enrollment_mode,e.idempotency_key AS enrollment_key
     FROM site_members m LEFT JOIN site_student_links l ON l.member_id=m.id
     LEFT JOIN site_student_enrollments e ON e.member_id=m.id

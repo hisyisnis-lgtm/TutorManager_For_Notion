@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeAll, beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { siteD1 } from './helpers/siteD1.js';
 import { handleSiteAuthRoutes, hashSitePassword } from '../lib/siteAuth.js';
@@ -5,6 +6,8 @@ import { handleSiteMemberReviewRoutes } from '../lib/siteMemberReviews.js';
 import { handleReviewRoutes } from '../lib/reviews.js';
 import { handleSiteCommerceRoutes } from '../lib/siteCommerce.js';
 import { signTypedToken, verifyTypedToken } from '../lib/auth.js';
+import { handleSiteAdminReviewRoutes } from '../lib/siteAdminReviews.js';
+import { fixtureReviewPhotoStorage, reviewMultipart } from './helpers/reviewPhotoFixture.js';
 
 const ORIGIN = 'https://tiantianchinese.com';
 const TARGET_A = '11111111-1111-4111-8111-111111111111';
@@ -18,12 +21,12 @@ const fixture = extra => ({ nickname: '참여 회원', experienceType: 'external
 let database, env, alice, bob, credential, teacher;
 
 const cookie = response => response.headers.get('Set-Cookie')?.split(';')[0];
-function request(path, { method = 'GET', body, session = alice, origin = ORIGIN, token, headers = {}, raw } = {}) {
+function request(path, { method = 'GET', body, session = alice, origin = ORIGIN, token, headers = {}, raw, form } = {}) {
   return new Request(`${ORIGIN}${path}`, { method, headers: { ...(origin ? { Origin: origin } : {}),
     'CF-Connecting-IP': '198.51.100.24', ...(session?.cookie ? { Cookie: session.cookie } : {}),
     ...(session?.csrfToken ? { 'X-CSRF-Token': session.csrfToken } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(body || raw ? { 'Content-Type': 'application/json' } : {}), ...headers },
-    ...(body || raw ? { body: raw || JSON.stringify(body) } : {}) });
+    ...(body || raw || form ? { body: form || raw || JSON.stringify(body) } : {}) });
 }
 const memberSend = (path = '', options) => handleSiteMemberReviewRoutes(request(`/api/site/reviews${path}`, options), env);
 const commerceSend = (path, options) => handleSiteCommerceRoutes(request(`/api/site${path}`, options), env, {});
@@ -86,12 +89,50 @@ beforeEach(async () => {
     (id,name,experience_type,class_type_id,student_required,time_ledger_mode,unit_price,created_at,updated_at)
     VALUES(?,?,'special',?,0,'none',0,?,?)`).run(id, name, crypto.randomUUID(), at, at);
   alice = await account('alice'); bob = await account('bob');
-  teacher = await signTypedToken(env.JWT_SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+  teacher = await teacherSession(env, 600);
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('No external service in review fixtures'); }));
 });
 afterEach(() => { database.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('member review ownership, input and retry contracts', () => {
+  it('serves draft photos only to their member owner or an authorized administrator', async () => {
+    env.SITE_SHOP_FILES = fixtureReviewPhotoStorage(database.sqlite);
+    const input = fixture({ idempotencyKey: crypto.randomUUID(), photoIds: [null] });
+    const submit = options => memberSend('', { method: 'POST', form: reviewMultipart(input), ...options });
+    expect((await submit({ session: { cookie: alice.cookie } })).status).toBe(403);
+    expect(env.SITE_SHOP_FILES.objects.size).toBe(0);
+    const response = await submit();
+    expect(response.status).toBe(201);
+    const { review } = await response.json();
+    const [photoId] = review.photoIds;
+    expect((await submit()).status).toBe(200);
+    expect(env.SITE_SHOP_FILES.objects.size).toBe(1);
+    const photoPath = `/${review.id}/photos/${photoId}`;
+    expect((await memberSend(photoPath)).status).toBe(200);
+    expect((await memberSend(photoPath, { session: bob })).status).toBe(404);
+    expect((await guestSend(photoPath)).status).toBe(404);
+    const thumbnailPath = `${photoPath}?variant=thumbnail`;
+    const thumbnailInput = vi.fn(stream => ({ transform: () => ({ output: async () => {
+      await new Response(stream).arrayBuffer();
+      return { response: () => new Response('preview', { headers: { 'Content-Type': 'image/webp' } }) };
+    } }) }));
+    env.REVIEW_IMAGES = { input: thumbnailInput };
+    expect((await memberSend(thumbnailPath, { session: bob })).status).toBe(404);
+    expect(thumbnailInput).not.toHaveBeenCalled();
+    const thumbnail = await memberSend(thumbnailPath);
+    expect(thumbnail.headers.get('Content-Type')).toBe('image/webp');
+    expect(thumbnail.headers.get('Cache-Control')).toBe('private, no-store');
+    const admin = options => handleSiteAdminReviewRoutes(request(`/api/site/admin/reviews${photoPath}`, options),
+      env, {}, { authorizeTeacher: teacherAccess });
+    expect((await admin({ session: alice })).status).toBe(401);
+    expect((await admin({ session: null, token: teacher })).status).toBe(200);
+    const approved = await moderate(review);
+    expect((await guestSend(photoPath)).status).toBe(200);
+    await moderate(approved, 'hide', { reason: '사진을 잠시 숨깁니다.' });
+    expect((await guestSend(photoPath)).status).toBe(404);
+    expect((await memberSend(photoPath)).status).toBe(200);
+  });
+
   it('accepts body-only titles on create and edit while keeping idempotent retries and approved snapshots', async () => {
     const body = '중국어  수업에서\n\n새로운 표현을 배우고\t자신 있게 말할 수 있었어요.';
     const title = '중국어 수업에서 새로운 표현을 배우고 자신 있게 말할 수 있었어요.';
@@ -181,6 +222,36 @@ describe('member review ownership, input and retry contracts', () => {
     expect(current.nickname).toBe('최하늘');
     expect(current.publishedContent.nickname).toBe('최하늘');
     expect((await (await guestSend(`/${current.id}`)).json()).review).toMatchObject({ nickname: '최*늘', title: submitted.title });
+  });
+  it('marks only a valid teacher-approved student link without requiring student app access', async () => {
+    const linked = await moderate(await create());
+    const unlinked = await moderate(await create({ title: '수강생 연결이 없는 회원 후기' }, bob));
+    const read = async () => {
+      const publicList = (await (await guestSend()).json()).reviews;
+      const publicDetail = (await (await guestSend(`/${linked.id}`)).json()).review;
+      const ownList = (await (await memberSend()).json()).reviews;
+      const ownDetail = (await (await memberSend(`/${linked.id}`)).json()).review;
+      expect(publicList.find(review => review.id === unlinked.id).studentVerified).toBe(false);
+      return [publicList.find(review => review.id === linked.id), publicDetail, ownList[0], ownDetail];
+    };
+    expect((await read()).every(review => review.studentVerified === false)).toBe(true);
+
+    const studentId = crypto.randomUUID();
+    const verifiedAt = new Date().toISOString();
+    const link = database.sqlite.prepare('INSERT INTO site_student_links(member_id,student_id,verified_at,verified_by) VALUES(?,?,?,?)');
+    link.run(alice.member.id, studentId, verifiedAt, 'import');
+    expect((await read()).every(review => review.studentVerified === false)).toBe(true);
+    database.sqlite.prepare("UPDATE site_student_links SET verified_by='teacher', verified_at='invalid'").run();
+    expect((await read()).every(review => review.studentVerified === false)).toBe(true);
+    database.sqlite.prepare('UPDATE site_student_links SET verified_at=?').run(verifiedAt);
+    expect(database.sqlite.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='student_app_access'").get()).toBeUndefined();
+    const reviews = await read();
+    expect(reviews.every(review => review.studentVerified === true && review.purchaseConfirmed === false)).toBe(true);
+    expect(JSON.stringify(reviews)).not.toContain(studentId);
+    expect(JSON.stringify(reviews)).not.toMatch(/studentVerifiedManually|studentVerifiedByLink|student_id|verified_by|verified_at/);
+
+    link.run(bob.member.id, studentId.replaceAll('-', '').toUpperCase(), verifiedAt, 'teacher');
+    expect((await read()).every(review => review.studentVerified === false)).toBe(true);
   });
   it('publishes registered names for legacy member snapshots and falls back safely when a name is missing', async () => {
     database.sqlite.prepare('UPDATE site_members SET name=? WHERE id=?').run('남궁하늘', alice.member.id);
@@ -296,6 +367,34 @@ describe('member review ownership, input and retry contracts', () => {
 });
 
 describe('approved rating and purchase snapshots', () => {
+  it('samples home reviews only from approved five-star snapshots and preserves canonical public fields', async () => {
+    const eligible = await moderate(await create({ rating: 5 }));
+    const excluded = await moderate(await create({ rating: 4 }));
+    expect((await memberSend(`/${eligible.id}`, { method: 'PUT',
+      body: { ...fixture({ rating: 4 }), version: eligible.version } })).status).toBe(200);
+    expect((await memberSend(`/${excluded.id}`, { method: 'PUT',
+      body: { ...fixture({ rating: 5 }), version: excluded.version } })).status).toBe(200);
+    const canonical = await moderate(await create({ rating: 1 }));
+    database.sqlite.prepare('UPDATE reviews SET published_rating=5,latest_rating=1 WHERE id=?').run(canonical.id);
+    const unrated = await moderate(await create({ rating: 5 }));
+    database.sqlite.prepare('UPDATE reviews SET published_rating=NULL WHERE id=?').run(unrated.id);
+    const hidden = await moderate(await create({ rating: 5 }));
+    await moderate(hidden, 'hide', { reason: '격리된 숨김 검증' });
+    await create({ rating: 5 });
+
+    const response = await guestSend('?home=1'), page = await response.json();
+    expect(response.status).toBe(200);
+    expect(page.nextCursor).toBeNull();
+    expect(page.totalReviews).toBe(4);
+    expect(page.reviews.map(review => review.id).sort()).toEqual([eligible.id, canonical.id].sort());
+    expect(page.reviews.every(review => review.rating === 5)).toBe(true);
+    expect(page.reviews.find(review => review.id === eligible.id).body).toBe(eligible.publishedContent.body);
+    expect(page.reviews.every(review => review.nickname === 'a***e')).toBe(true);
+    expect(JSON.stringify(page)).not.toMatch(/public_sort_rating|published_rating|latest_rating|member_id|memberId|order_id|purchase_item|password_/);
+    const complete = (await (await guestSend()).json()).reviews;
+    expect(complete.find(review => review.id === excluded.id).rating).toBe(4);
+    expect(complete.find(review => review.id === unrated.id).rating).toBeNull();
+  });
   it('sorts modern public reviews using the approved rating column even when JSON differs or the column is null', async () => {
     const highest = await moderate(await create({ rating: 1 }));
     const middle = await moderate(await create({ rating: 4 }));

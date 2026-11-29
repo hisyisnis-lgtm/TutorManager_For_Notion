@@ -20,10 +20,27 @@ export const transitionDigest = value => createHash('sha256').update(JSON.string
 function optionsOf({ batchId, actor = 'operator', at } = {}) { return { batchId: reference(batchId), actor: reference(actor), at: instant(at) }; }
 
 export function validateStudentTransitionSnapshot(snapshot) {
-  keys(snapshot, ['schema', 'environment', 'capturedAt', 'storageState', 'complete', ...sections]);
+  keys(snapshot, ['schema', 'environment', 'capturedAt', 'storageState', 'complete', 'guestAccess', ...sections]);
   if (snapshot.schema !== 1 || !['production', 'synthetic'].includes(snapshot.environment) || !['not-installed', 'installed'].includes(snapshot.storageState)) throw new Error('Invalid transition snapshot version/environment/storage state');
   instant(snapshot.capturedAt); keys(snapshot.complete, sections);
   if (sections.some(key => typeof snapshot.complete[key] !== 'boolean' || !Array.isArray(snapshot[key]))) throw new Error('Every section needs rows and an explicit completeness flag');
+  // Optional, non-personal evidence of the deployed signup-free path. Local code
+  // or a member link count alone cannot certify that existing students can enter.
+  if (snapshot.guestAccess !== undefined) {
+    const guest = snapshot.guestAccess;
+    keys(guest, ['available', 'complete', 'verifiedAt', 'evidenceId', 'students']);
+    if (typeof guest.available !== 'boolean' || typeof guest.complete !== 'boolean' || !Array.isArray(guest.students)) throw new Error('Invalid guest access evidence');
+    if (guest.available) { instant(guest.verifiedAt); reference(guest.evidenceId); }
+    if (guest.verifiedAt !== null && guest.verifiedAt !== undefined && Date.parse(instant(guest.verifiedAt)) > Date.parse(snapshot.capturedAt)) throw new Error('Guest verification must precede the snapshot');
+    const seen = new Set();
+    for (const row of guest.students) {
+      keys(row, ['studentId', 'phoneMatch']);
+      const id = identifier(row.studentId);
+      if (seen.has(id)) throw new Error('Duplicate guest student evidence');
+      seen.add(id);
+      if (!['unique', 'missing', 'ambiguous', 'unknown'].includes(row.phoneMatch)) throw new Error('Invalid guest phone match evidence');
+    }
+  }
   const shapes = {
     students: ['studentId', 'vip', 'archived', 'sharedAt', 'status'],
     legacy: ['studentId', 'allowed', 'evidence', 'evidenceId', 'reviewedAt'],
@@ -63,6 +80,7 @@ export function createStudentTransitionPlan(input, options) {
   const byStudent = section => new Map(snapshot[section].map(row => [identifier(row.studentId || row.student_id), row]));
   const students = byStudent('students'), legacy = byStudent('legacy'), access = byStudent('access'), sync = byStudent('sync');
   const members = new Map(snapshot.members.map(row => [identifier(row.memberId), row]));
+  const guestStudents = new Map((snapshot.guestAccess?.students || []).map(row => [identifier(row.studentId), row]));
   const allIds = [...new Set([...students.keys(), ...legacy.keys(), ...access.keys(), ...sync.keys(), ...snapshot.links.map(row => identifier(row.student_id)), ...snapshot.claims.map(row => identifier(row.student_id))])].sort();
   const blockers = sections.filter(section => !snapshot.complete[section]).map(section => `incomplete_${section}_snapshot`);
   if (snapshot.storageState !== 'installed') blockers.push('additive_migrations_required');
@@ -76,10 +94,11 @@ export function createStudentTransitionPlan(input, options) {
     const conflicts = links.length > 1 || claims.length > 1 || links.some(link => snapshot.links.some(other => identifier(other.member_id) === identifier(link.member_id) && identifier(other.student_id) !== studentId))
       || claims.some(claim => linkedId && identifier(claim.member_id) !== linkedId || snapshot.claims.some(other => identifier(other.member_id) === identifier(claim.member_id) && identifier(other.student_id) !== studentId));
     const memberReady = !conflicts && links.length === 1 && links[0].verified_by === 'teacher' && !!links[0].verified_at && member?.status === 'active' && member.profileComplete && member.phoneVerified;
+    const guestReady = !conflicts && snapshot.guestAccess?.available === true && snapshot.guestAccess.complete === true && guestStudents.get(studentId)?.phoneMatch === 'unique';
     const relevant = old?.allowed === true || grant?.allowed === 1 || !!student?.sharedAt;
     const row = { ref: `S${String(index + 1).padStart(3, '0')}`, studentId, currentAllowed: grant?.allowed === 1,
       expectedRevision: grant?.revision || 0, vip: student?.vip ?? null, legacyEvidence: old?.evidence || 'unknown',
-      memberReady: !!memberReady, action: 'none', blockers: [] };
+      memberReady: !!memberReady, guestReady: !!guestReady, action: 'none', blockers: [] };
     if (grant?.allowed === 0) { if (old?.allowed === true) row.blockers.push('explicit_revocation_conflicts_with_legacy_list'); return { ...row, action: 'preserve_revocation' }; }
     if (old?.allowed === false && !grant) return { ...row, action: 'preserve_revocation' };
     if (!relevant) return { ...row, action: 'no_explicit_permission' };
@@ -88,13 +107,29 @@ export function createStudentTransitionPlan(input, options) {
     if (old?.allowed !== true && grant?.allowed !== 1) row.blockers.push('current_permission_unverified');
     if (old?.allowed === false && grant?.allowed === 1) row.blockers.push('explicit_legacy_revocation_conflicts_with_grant');
     if (conflicts) row.blockers.push('identity_ownership_conflict');
-    if (links.length && !memberReady) row.blockers.push('verified_active_member_required');
+    if (links.length && !memberReady && !guestReady) row.blockers.push('verified_active_member_required');
     if (provision && provision.state !== 'synced') row.blockers.push('provision_recovery_required');
     if (snapshot.enrollments.some(enrollment => identifier(enrollment.student_id) === studentId && enrollment.state !== 'granted')) row.blockers.push('enrollment_in_progress');
     if (row.blockers.length) return { ...row, action: 'manual_review_required' };
     const ready = grant?.allowed === 1 && provision?.state === 'synced' && provision.result_revision === grant.revision && provision.verified_allowed === 1;
     return { ...row, action: ready ? 'preserve_current' : 'review_provision_request' };
   });
+  // Signup is optional. A verified member path or the verified signup-free phone
+  // path must cover each current student, alongside the same entitlement checks.
+  const currentUsers = rows.filter(row => row.currentAllowed || legacy.get(row.studentId)?.allowed === true && access.get(row.studentId)?.allowed !== 0);
+  const verifiedMembers = currentUsers.filter(row => row.memberReady).length;
+  const guestReadyStudents = currentUsers.filter(row => row.guestReady).length;
+  const authenticationReadyStudents = currentUsers.filter(row => row.memberReady || row.guestReady).length;
+  const provisionReadyStudents = currentUsers.filter(row => row.action === 'preserve_current').length;
+  const legacyReviewedStudents = currentUsers.filter(row => legacy.get(row.studentId)?.allowed === true && row.legacyEvidence === 'teacher-reviewed').length;
+  const preflightBlockers = [...blockers];
+  if (rows.some(row => row.blockers.length)) preflightBlockers.push('student_review_required');
+  if (!currentUsers.length) preflightBlockers.push('current_student_inventory_required');
+  if (authenticationReadyStudents !== currentUsers.length) preflightBlockers.push('current_student_authentication_required');
+  if (provisionReadyStudents !== currentUsers.length) preflightBlockers.push('current_permission_sync_required');
+  if (legacyReviewedStudents !== currentUsers.length) preflightBlockers.push('current_legacy_permission_review_required');
+  const singleAppPreflight = { target: 'https://tiantianchinese.com/personal/', ready: preflightBlockers.length === 0,
+    blockers: preflightBlockers, currentStudents: currentUsers.length, verifiedMembers, guestReadyStudents, authenticationReadyStudents, provisionReadyStudents, legacyReviewedStudents };
   const plan = { schema: 1, mode: 'student-transition-plan', environment: snapshot.environment, ...config,
     capturedAt: instant(snapshot.capturedAt), snapshotDigest: transitionDigest(snapshot), blockers, rows,
     summary: { students: snapshot.students.length, vip: snapshot.students.filter(row => row.vip).length,
@@ -104,10 +139,10 @@ export function createStudentTransitionPlan(input, options) {
       permissionUnverified: rows.filter(row => row.blockers.includes('current_permission_unverified')).length,
       blockingStudents: rows.filter(row => row.blockers.length).length, provisionCandidates: rows.filter(row => row.action === 'review_provision_request').length,
       legacyOnlyStudents: rows.filter(row => ['preserve_current', 'review_provision_request'].includes(row.action) && !row.memberReady).length },
-    rollout: { applied: false, canReplaceExistingStudentApp: false, requiresPostflightEvidence: true,
+    rollout: { applied: false, canReplaceExistingStudentApp: false, requiresPostflightEvidence: true, singleAppPreflight,
       memberCoverageComplete: blockers.length === 0 && rows.every(row => row.blockers.length === 0 && (!['preserve_current', 'review_provision_request'].includes(row.action) || row.memberReady)),
-      legacyAppMustRemain: rows.some(row => !row.memberReady && (row.currentAllowed || row.legacyEvidence === 'historical-share' || row.action === 'review_provision_request')),
-      instructions: ['Keep the existing student-app deployment and authenticated OTP/JWT route until each current user has a phone-verified member account and a teacher-verified student link.', 'Apply additive migrations and reviewed entitlement provision requests before enabling new Worker grant checks.', 'Never replace the old PWA with the member-only build while any current user is unresolved.'] } };
+      legacyAppMustRemain: !singleAppPreflight.ready,
+      instructions: ['Keep the existing student entry available until every current user can enter the canonical app through a verified member session or signup-free student phone authentication. Never require member signup for the transition.', 'Apply additive migrations and reviewed entitlement provision requests before enabling new Worker grant checks.', 'Verify the deployed signup-free path, phone match coverage, current permissions and postflight evidence before switching old entry links. Deployment remains a separate user instruction.'] } };
   return { ...plan, planDigest: transitionDigest(plan) };
 }
 
@@ -148,7 +183,7 @@ export function createStudentTransitionPackage(snapshot, options, review, { at: 
 export function redactedStudentTransitionReport(plan) {
   return { schema: plan.schema, mode: plan.mode, environment: plan.environment, batchId: plan.batchId, at: plan.at,
     snapshotDigest: plan.snapshotDigest, planDigest: plan.planDigest, summary: plan.summary, blockers: plan.blockers, rollout: plan.rollout,
-    students: plan.rows.map(({ ref, currentAllowed, expectedRevision, vip, legacyEvidence, memberReady, action, blockers }) => ({ ref, currentAllowed, expectedRevision, vip, legacyEvidence, memberReady, action, blockers })) };
+    students: plan.rows.map(({ ref, currentAllowed, expectedRevision, vip, legacyEvidence, memberReady, guestReady, action, blockers }) => ({ ref, currentAllowed, expectedRevision, vip, legacyEvidence, memberReady, guestReady, action, blockers })) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

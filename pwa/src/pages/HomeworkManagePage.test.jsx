@@ -31,10 +31,10 @@ describe('숙제 관리 집계의 확인 전·오류·캐시 상태', () => {
     useData.mockReturnValue({ students: [], remainingByStudent: {}, studentsLoading: true, studentsReady: false, loading: true, error: null, refresh: refreshStudents });
     queryAll.mockResolvedValueOnce([]);
     renderPage();
-    expect(screen.getByRole('status').textContent).toBe('불러오는 중...');
+    expect(screen.getByRole('status').textContent).toBe('불러오는 중이에요');
     expect(screen.queryByText('학생이 없습니다')).toBeNull();
     await act(async () => {});
-    expect(screen.getByRole('status').textContent).toBe('불러오는 중...');
+    expect(screen.getByRole('status').textContent).toBe('불러오는 중이에요');
   });
 
   it('확인한 빈 학생 목록은 다른 리소스나 숙제 집계가 조회 중이어도 바로 표시한다', async () => {

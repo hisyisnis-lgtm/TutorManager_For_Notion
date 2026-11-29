@@ -1,0 +1,98 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { webcrypto } from 'node:crypto';
+import { authorizeOldStudentHandoff, bootstrapStudentHandoff, captureCanonicalStudentHandoff, createStudentHandoffPkce } from './studentHandoff.js';
+import { completeStudentHandoff, startStudentHandoff } from '../api/studentApp.js';
+import { HANDOFF_ATTEMPT_KEY, HANDOFF_PENDING_KEY, HANDOFF_SUPPRESS_KEY, LEGACY_STUDENT_APP_ORIGIN } from './studentHandoffState.js';
+import { STUDENT_APP_ORIGIN } from './studentAppPaths.js';
+import { fixtureSession } from '../api/authFixtures.js';
+vi.mock('../api/studentApp.js', () => ({ startStudentHandoff: vi.fn(), completeStudentHandoff: vi.fn() }));
+const id = '11111111-1111-4111-8111-111111111111';
+const ticket = 't'.repeat(43);
+function target(hash = '') {
+  const storage = () => { const values = new Map(); return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)), removeItem: key => values.delete(key) }; };
+  return { location: { origin: STUDENT_APP_ORIGIN, pathname: '/personal/homework/22222222-2222-4222-8222-222222222222', hash, replace: vi.fn() }, history: { replaceState: vi.fn() }, sessionStorage: storage(), localStorage: storage() };
+}
+const pending = (browser, extra = {}) => browser.sessionStorage.setItem(HANDOFF_PENDING_KEY, JSON.stringify({ requestId: id, verifier: 'v'.repeat(43), returnPath: browser.location.pathname, expiresAt: Date.now() + 120_000, ...extra }));
+beforeEach(() => { vi.resetAllMocks(); vi.stubGlobal('crypto', webcrypto); startStudentHandoff.mockResolvedValue({ ok: true, requestId: id, expiresIn: 120 }); completeStudentHandoff.mockResolvedValue({ allowed: true }); });
+afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear(); });
+describe('통합 학생앱 PKCE 이관', () => {
+  it('CSPRNG verifier를 S256 challenge로 묶는다', async () => {
+    const first = await createStudentHandoffPkce(webcrypto), second = await createStudentHandoffPkce(webcrypto);
+    expect(first.verifier).toMatch(/^[A-Za-z0-9_-]{43}$/); expect(first.challenge).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(first.verifier).not.toBe(second.verifier); expect(first.challenge).not.toBe(first.verifier);
+  });
+  it('미인증 직접 방문도 한 번만 old first-party bridge로 보내며 verifier는 URL에 싣지 않는다', async () => {
+    const browser = target();
+    expect(await bootstrapStudentHandoff({ allowed: false, reason: 'login_required' }, browser)).toBe(true);
+    const saved = JSON.parse(browser.sessionStorage.getItem(HANDOFF_PENDING_KEY));
+    expect(startStudentHandoff).toHaveBeenCalledWith(expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), browser.location.pathname, undefined);
+    expect(browser.location.replace).toHaveBeenCalledWith(`${LEGACY_STUDENT_APP_ORIGIN}/student-session-transfer?requestId=${id}`);
+    expect(browser.location.replace.mock.calls[0][0]).not.toContain(saved.verifier);
+    await bootstrapStudentHandoff({ allowed: false }, browser);
+    expect(startStudentHandoff).toHaveBeenCalledOnce(); expect(browser.sessionStorage.getItem(HANDOFF_PENDING_KEY)).toBeNull();
+  });
+  it('callback 주소를 먼저 정리하고 같은 탭 verifier로 complete 한 번만 보낸다', async () => {
+    const browser = target(`#student-transfer=${id}.${ticket}`); pending(browser);
+    captureCanonicalStudentHandoff(browser);
+    expect(browser.history.replaceState).toHaveBeenCalledWith(null, '', browser.location.pathname);
+    await bootstrapStudentHandoff({ allowed: false }, browser);
+    expect(completeStudentHandoff).toHaveBeenCalledWith(id, ticket, 'v'.repeat(43), undefined);
+    expect(browser.sessionStorage.getItem(HANDOFF_PENDING_KEY)).toBeNull();
+  });
+  it.each([{ expiresAt: 0 }, { requestId: '33333333-3333-4333-8333-333333333333' }, { returnPath: 'https://attacker.invalid' }, { verifier: 'bad' }])('만료·다른 요청·외부 복귀·잘못된 verifier는 거부한다: %j', extra => {
+    const browser = target(`#student-transfer=${id}.${ticket}`); pending(browser, extra);
+    return bootstrapStudentHandoff({ allowed: false }, browser).then(() => expect(completeStudentHandoff).not.toHaveBeenCalled());
+  });
+  it('pending 없는 다른 탭 callback은 이관하지 않는다', async () => {
+    await bootstrapStudentHandoff({ allowed: false }, target(`#student-transfer=${id}.${ticket}`));
+    expect(completeStudentHandoff).not.toHaveBeenCalled(); expect(startStudentHandoff).not.toHaveBeenCalled();
+  });
+  it('기존 member/guest 세션은 callback이나 옛 인증으로 자동 덮어쓰지 않는다', async () => {
+    const browser = target(`#student-transfer=${id}.${ticket}`); pending(browser);
+    await bootstrapStudentHandoff({ allowed: true, authKind: 'member' }, browser);
+    expect(completeStudentHandoff).not.toHaveBeenCalled(); expect(startStudentHandoff).not.toHaveBeenCalled();
+  });
+  it('복수 학생 안내 뒤 정확한 옛 링크로 다시 방문하면 한번 새로 시작하고 suppression은 유지한다', async () => {
+    const browser = target('#student-transfer-ready'); browser.sessionStorage.setItem(HANDOFF_ATTEMPT_KEY, '1');
+    expect(await bootstrapStudentHandoff({ allowed: false }, browser)).toBe(true);
+    expect(startStudentHandoff).toHaveBeenCalledOnce();
+    const suppressed = target('#student-transfer-ready'); suppressed.localStorage.setItem(HANDOFF_SUPPRESS_KEY, '1');
+    await bootstrapStudentHandoff({ allowed: false }, suppressed);
+    expect(startStudentHandoff).toHaveBeenCalledOnce();
+  });
+  it('로그아웃·회원 선택 억제와 연결 실패는 자동 이관 루프를 만들지 않는다', async () => {
+    const suppressed = target(); suppressed.localStorage.setItem(HANDOFF_SUPPRESS_KEY, '1');
+    await bootstrapStudentHandoff({ allowed: false }, suppressed); expect(startStudentHandoff).not.toHaveBeenCalled();
+    const failed = target(); startStudentHandoff.mockRejectedValueOnce(new Error('handoff_suppressed'));
+    await bootstrapStudentHandoff({ allowed: false }, failed); await bootstrapStudentHandoff({ allowed: false }, failed);
+    expect(startStudentHandoff).toHaveBeenCalledOnce(); expect(failed.sessionStorage.getItem(HANDOFF_ATTEMPT_KEY)).toBe('1');
+  });
+  it('old bridge는 선택된 학생 JWT만 Authorization에 붙이고 StrictMode 중복 호출을 공유한다', async () => {
+    const browser = target(); browser.location.origin = LEGACY_STUDENT_APP_ORIGIN; browser.localStorage = localStorage; browser.sessionStorage = sessionStorage;
+    const student = fixtureSession('student', 'personal:STUDENT_A');
+    localStorage.setItem('student_session_STUDENT_A', student); localStorage.setItem('auth_token', fixtureSession());
+    const fetch = vi.fn(async () => Response.json({ ok: true, requestId: id, ticket, expiresIn: 60 })); vi.stubGlobal('fetch', fetch);
+    const [first, second] = await Promise.all([authorizeOldStudentHandoff(id, browser), authorizeOldStudentHandoff(id, browser)]);
+    expect(fetch).toHaveBeenCalledOnce(); expect(first).toEqual(second);
+    expect(first.target).toBe(`${STUDENT_APP_ORIGIN}/personal/#student-transfer=${id}.${ticket}`);
+    expect(fetch.mock.calls[0][1]).toMatchObject({ method: 'POST', credentials: 'omit', redirect: 'error', body: JSON.stringify({ requestId: id }), headers: { Authorization: `Bearer ${student}` } });
+    expect(first.target).not.toContain('STUDENT_A'); expect(first.target).not.toContain(student);
+  });
+  it('teacher JWT만 저장한 기기는 학생 이관 authorize 요청을 보내지 않는다', async () => {
+    const browser = target(); browser.location.origin = LEGACY_STUDENT_APP_ORIGIN; browser.localStorage = localStorage; browser.sessionStorage = sessionStorage;
+    localStorage.setItem('auth_token', fixtureSession());
+    vi.stubGlobal('fetch', vi.fn());
+    expect(await authorizeOldStudentHandoff('33333333-3333-4333-8333-333333333333', browser)).toEqual({ state: 'missing' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it.each([['55555555-5555-4555-8555-555555555555', 503], ['66666666-6666-4666-8666-666666666666', null]])('유효한 기존 인증의 서버/네트워크 실패는 인증 없음으로 바꾸지 않는다: %s', async (requestId, status) => {
+    const browser = target(); browser.location.origin = LEGACY_STUDENT_APP_ORIGIN; browser.localStorage = localStorage; browser.sessionStorage = sessionStorage;
+    const student = fixtureSession('student', 'personal:STUDENT_A'); localStorage.setItem('student_session_STUDENT_A', student);
+    const fetch = vi.fn();
+    if (status) fetch.mockResolvedValue(new Response(null, { status })); else fetch.mockRejectedValue(new TypeError('offline'));
+    vi.stubGlobal('fetch', fetch);
+    expect(await authorizeOldStudentHandoff(requestId, browser)).toEqual({ state: 'unavailable' });
+    expect(localStorage.getItem('student_session_STUDENT_A')).toBe(student);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+});

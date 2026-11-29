@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { authorizeSiteMember, siteOrigin, siteJson, checkSiteOrigin } from './siteAuth.js';
 import { rateLimitCheck } from './securityStore.js';
-import { validateSiteLedgerReferences, verifySiteNotionPage, SITE_LEDGER_DATABASES, runSiteNotionSync, reconcileSiteNotionItem } from './siteNotionSync.js';
+import { validateSiteLedgerReferences, validateSiteCatalogKind, verifySiteNotionPage, SITE_LEDGER_DATABASES, runSiteNotionSync, reconcileSiteNotionItem } from './siteNotionSync.js';
 import { linkSiteStudentMember, readSiteStudentMemberLink, siteStudentMemberErrorResponse } from './siteStudentMembers.js';
 
 const UUID = z.string().uuid();
@@ -493,7 +493,7 @@ async function adminRoutes(request,env,url,ctx) {
     if(method==='GET'){const result=await db.prepare('SELECT * FROM site_targets ORDER BY created_at DESC LIMIT 200').all();return siteJson({targets:result.results.map(row=>targetDto(row,true))});}
     if(method==='POST'){const parsed=await bodyOf(request,targetSchema);if(parsed.response)return parsed.response;const input=parsed.value;
       if(input.timeLedgerMode==='hours'&&(input.unitPrice<=0||!input.studentRequired))return error(400,'시간 장부 대상은 학생 연결과 양수 단가가 필요합니다.');
-      try{await verifySiteNotionPage(env,input.classTypeId,SITE_LEDGER_DATABASES.classType);}catch{return error(409,'Notion 수업 종류를 확인해주세요.');}
+      try{const catalog=await verifySiteNotionPage(env,input.classTypeId,SITE_LEDGER_DATABASES.classType);validateSiteCatalogKind(catalog,input);}catch{return error(409,'Notion 수업 종류와 시간 장부 구분을 확인해주세요.');}
       const at=now(),row=await db.prepare(`INSERT INTO site_targets(id,name,experience_type,class_type_id,student_required,time_ledger_mode,unit_price,active,created_at,updated_at)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9) RETURNING *`).bind(crypto.randomUUID(),input.name,input.experienceType,input.classTypeId,input.studentRequired?1:0,input.timeLedgerMode,input.unitPrice,input.active?1:0,at).first();
       return siteJson({target:targetDto(row,true)},{status:201});}

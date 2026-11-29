@@ -1,9 +1,11 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import worker from '../src/index.js';
 import { signTypedToken } from '../lib/auth.js';
 import { MAX_FILE_BYTES } from '../lib/upload.js';
 import { siteD1 } from './helpers/siteD1.js';
+import { fixturePhoneEnvironment, verifiedSignupPhone } from './helpers/siteSignupPhone.js';
 
 const ORIGIN = 'https://tiantianchinese.com';
 const TEACHER_ORIGIN = 'http://localhost:5173';
@@ -69,7 +71,8 @@ async function registered(email = 'member@fixture.invalid') {
   const { challengeId } = await response.json(), code = mail.at(-1).text.match(/\b\d{6}\b/)[0];
   response = await site('/auth/email/verify', { method: 'POST', session: guest, body: { challengeId, code } }); expect(response.status).toBe(200);
   const { registrationToken } = await response.json();
-  response = await site('/auth/signup', { method: 'POST', session: guest, body: { registrationToken,
+  const phoneProof = await verifiedSignupPhone({ env, session: guest });
+  response = await site('/auth/signup', { method: 'POST', session: guest, body: { registrationToken, ...phoneProof,
     password: PASSWORD, passwordConfirm: PASSWORD, name: '합성 회원', termsAccepted: true, privacyAccepted: true } });
   expect(response.status).toBe(201);
   expect(response.headers.get('Set-Cookie')).toContain('HttpOnly');
@@ -120,18 +123,18 @@ function seedPaidOrder(memberId) {
 }
 
 beforeEach(async () => {
-  local = siteD1();
+  local = siteD1({ signupPhoneAuth: true });
   for (const migration of ['0003_notification_followups.sql', '0005_student_panda.sql', '0006_panda_transition.sql', '0011_student_app_access.sql']) {
     local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   }
   mail = []; calls = []; background = []; notionHook = null;
   students = new Map([[normalized(STUDENT), studentPage(STUDENT, CODE)], [normalized(OTHER_STUDENT), studentPage(OTHER_STUDENT, OTHER_CODE)]]);
   homework = new Map([[HOMEWORK, homeworkPage(HOMEWORK, STUDENT)], [OTHER_HOMEWORK, homeworkPage(OTHER_HOMEWORK, OTHER_STUDENT)]]);
-  env = { GAME_DB: local.db, JWT_SECRET: 'fixture-student-app-jwt-secret', NOTION_TOKEN: 'synthetic-notion',
+  env = fixturePhoneEnvironment({ GAME_DB: local.db, JWT_SECRET: 'fixture-student-app-jwt-secret', NOTION_TOKEN: 'synthetic-notion',
     SITE_ADMIN_ENABLED: 'true', AUTH_PASSWORD: 'Synthetic-admin-fixture-42',
     SITE_SESSION_SECRET: 'fixture-site-session-secret-32-characters', SITE_PASSWORD_SECRET: 'fixture-site-password-secret-32-characters',
-    SITE_EMAIL_FROM: 'sender@fixture.invalid', SITE_EMAIL: { send: vi.fn(async message => { mail.push(message); return { messageId: 'fixture' }; }) } };
-  teacher = await signTypedToken(env.JWT_SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+    SITE_EMAIL_FROM: 'sender@fixture.invalid', SITE_EMAIL: { send: vi.fn(async message => { mail.push(message); return { messageId: 'fixture' }; }) } });
+  teacher = await teacherSession(env, 600);
   legacy = await signTypedToken(env.JWT_SECRET, 'student', `personal:${CODE}`, 180 * 24 * 60 * 60);
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -245,7 +248,7 @@ describe('student app uses explicit access separate from website membership', ()
     const data = await context.json();
     expect(data).toMatchObject({ allowed: true, memberId: session.member.id, studentId: normalized(STUDENT), revision: access.revision });
     expect(data.studentScope).toBeTruthy();
-    expect(Object.keys(data).sort()).toEqual(['allowed', 'memberId', 'revision', 'studentId', 'studentScope']);
+    expect(Object.keys(data).sort()).toEqual(['allowed', 'authKind', 'capabilities', 'memberId', 'revision', 'studentId', 'studentScope']);
     expect(JSON.stringify(data)).not.toContain(CODE);
     for (const route of reads) {
       const response = await app(route, session); expect(response.status, route).toBe(200);

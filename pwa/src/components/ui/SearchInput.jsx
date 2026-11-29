@@ -1,4 +1,4 @@
-import { MagnifyingGlassIcon, XCircleIcon } from '@phosphor-icons/react';
+import { MagnifyingGlassIcon, XIcon } from '@phosphor-icons/react';
 import { Input } from '../shadcn/input';
 import { cn } from '@/lib/utils';
 import { TEXT_TERTIARY } from '../../constants/theme.js';
@@ -19,8 +19,8 @@ export default function SearchInput({ value, onChange, placeholder = '검색', c
   return (
     <div className={cn('relative', className)}>
       <MagnifyingGlassIcon
-        size={16} weight="fill" aria-hidden
-        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+        size={22} weight="bold" aria-hidden
+        className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2"
         style={{ color: TEXT_TERTIARY }}
       />
       <Input
@@ -28,7 +28,8 @@ export default function SearchInput({ value, onChange, placeholder = '검색', c
         value={value}
         onChange={onChange}
         placeholder={placeholder}
-        className={cn('pl-9', hasValue && 'pr-11', inputClassName)}
+        aria-label={props['aria-label'] || placeholder}
+        className={cn('h-12 border-transparent bg-muted pl-12 text-sm md:text-sm', hasValue && 'pr-12', inputClassName)}
         {...props}
       />
       {hasValue && (
@@ -37,9 +38,9 @@ export default function SearchInput({ value, onChange, placeholder = '검색', c
           type="button"
           aria-label="검색어 지우기"
           onClick={() => onChange?.({ target: { value: '' } })}
-          className="absolute right-0.5 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-lg"
+          className="absolute right-0.5 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-lg"
         >
-          <XCircleIcon size={16} weight="fill" style={{ color: TEXT_TERTIARY }} />
+          <XIcon size={20} weight="bold" style={{ color: TEXT_TERTIARY }} />
         </button>
       )}
     </div>

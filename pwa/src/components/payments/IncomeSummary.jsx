@@ -3,34 +3,25 @@ import {
   useEffect,
   forwardRef,
   useImperativeHandle } from 'react';
-import { Card, CardContent } from '../shadcn/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../shadcn/dialog';
 import { useCachedResource } from '../../hooks/useCachedResource.js';
-import { CaretRightIcon } from '@phosphor-icons/react';
 import { useData } from '../../context/DataContext.jsx';
 import { queryPage,
   queryAll } from '../../api/notionClient.js';
 import { CLASSES_DB,
   parseClass } from '../../api/classes.js';
 import { PAYMENTS_DB,
-  parsePayment } from '../../api/payments.js';
-import { formatKRW,
+  parsePayment,
+  isSpecialPayment,
+  isTimePayment } from '../../api/payments.js';
+import { formatKRW, formatManwon,
   getMonthStart,
   getMonthEnd,
   getTodayStart,
   KST } from '../../utils/dateUtils.js';
 import { stripEmoji } from '../../utils/stringUtils.js';
 import { isFixedPriceTitle } from '../../utils/classTypeKind.js';
-import SectionHeading from '../ui/SectionHeading.jsx';
-import {
-  PRIMARY,
-  PRIMARY_BG,
-  TEXT_PRIMARY,
-  TEXT_TERTIARY,
-  TEXT_DISABLED,
-  GRAY_100,
-  GRAY_200,
-  BG_APP } from '../../constants/theme.js';
+import { BG_SECTION_ALT, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY } from '../../constants/theme.js';
 
 // 순 결제액(매출) = 실제 결제 − 환불. 확정 매출 집계에만 사용.
 // ⚠️ forecast(예상 수익)의 기준액(lastPayment.actualAmount)에는 적용하지 않음 — 다음 정기결제 예측 왜곡 방지.
@@ -141,7 +132,7 @@ const IncomeSummary = forwardRef(function IncomeSummary({ paymentsResource } = {
       // 학생별 결제 이력 (paymentDate desc 유지) — 원데이클래스 결제는 정기 결제 추정에서 제외
       const paymentsByStudent = new Map();
       for (const pmt of payments) {
-        if (!pmt.paymentDate) continue;
+        if (!pmt.paymentDate || !isTimePayment(pmt)) continue;
         const ct = classTypeMap[pmt.classTypeId];
         if (isFixedPriceTitle(ct?.title)) continue; // 일회성·체험 결제 제외
         for (const sid of pmt.studentIds) {
@@ -168,7 +159,7 @@ const IncomeSummary = forwardRef(function IncomeSummary({ paymentsResource } = {
       // 이번 달에 이미 정기 결제한 학생 — 이번 달 예상(forecast)에서 제외 (원데이클래스 결제는 제외 판단에서 빼고 정기 결제만)
       const paidThisMonthIds = new Set();
       for (const pmt of payments) {
-        if (!pmt.paymentDate) continue;
+        if (!pmt.paymentDate || !isTimePayment(pmt)) continue;
         const ct = classTypeMap[pmt.classTypeId];
         if (isFixedPriceTitle(ct?.title)) continue;
         const py = parseInt(new Date(pmt.paymentDate).toLocaleString('en-CA', { timeZone: KST, year: 'numeric' }), 10);
@@ -312,250 +303,60 @@ const IncomeSummary = forwardRef(function IncomeSummary({ paymentsResource } = {
     reload: () => Promise.all([...(paymentsResource ? [] : [monthRes.refresh()]), forecastRes.refresh()]),
   }));
 
-  return (
-    <>
-      {/* 차트와 붙지 않게 20 — 이 페이지는 영역 사이 20 / 도구끼리 8이 규칙이다(2026-08-27) */}
-      <div className="px-4 pt-5">
-        <SectionHeading style={{ marginBottom: 12 }}>수입 현황</SectionHeading>
-        <Card>
-          <CardContent>
-          <button
-            type="button"
-            onClick={() => { setBreakdownBucket('thisMonth'); setBreakdownModalOpen(true); }}
-            disabled={monthLoading || monthError}
-            className="flex items-center justify-between w-full transition-[background-color] duration-150 ease-out"
-            style={{
-              background: 'none', border: 'none', textAlign: 'left', padding: 0,
-              cursor: monthLoading || monthError ? 'default' : 'pointer' }}
-          >
-            <span className="text-sm flex items-center gap-1" style={{ color: TEXT_TERTIARY }}>
-              이번 달 결제 수입
-              <CaretRightIcon size={12} weight="bold" />
-            </span>
-            <span className="tabular-nums" style={{ fontSize: 14, fontWeight: 600, color: TEXT_PRIMARY }}>
-              {monthLoading ? '확인 중…' : monthError ? '확인 실패 · 새로고침' : formatKRW(monthPayments.reduce((s, p) => s + netPaid(p), 0))}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => { setBreakdownBucket('thisMonth'); setBreakdownModalOpen(true); }}
-            disabled={showThisMonthLoading || monthError}
-            className="flex items-center justify-between w-full transition-[background-color] duration-150 ease-out"
-            style={{
-              marginTop: 10, paddingTop: 10,
-              background: 'none', textAlign: 'left', padding: '10px 0 0',
-              // border:none 을 먼저 둬야 한다 — 뒤에 오면 borderTop 을 덮어써서 구분선이 사라진다.
-              border: 'none', borderTop: `1px solid ${GRAY_100}`,
-              cursor: showThisMonthLoading ? 'default' : 'pointer' }}
-          >
-            <span className="text-sm flex items-center gap-1" style={{ color: TEXT_TERTIARY }}>
-              예상 이번 달
-              <CaretRightIcon size={12} weight="bold" />
-            </span>
-            {showThisMonthLoading ? (
-              <span className="w-1.5 h-1.5 rounded-full bg-brand-400 animate-pulse" />
-            ) : forecastError || monthError ? (
-              <span style={{ fontSize: 13, color: TEXT_TERTIARY }}>계산 실패 · 새로고침</span>
-            ) : (() => {
-              const confirmed = monthPayments.reduce((s, p) => s + netPaid(p), 0);
-              const totalThisMonth = confirmed + forecastThisMonth;
-              return (
-                <span className="tabular-nums" style={{ fontSize: 14, fontWeight: 600, color: TEXT_PRIMARY }}>
-                  {formatKRW(totalThisMonth) || '₩0'}
-                </span>
-              );
-            })()}
-          </button>
-          <button
-            type="button"
-            onClick={() => { setBreakdownBucket('nextMonth'); setBreakdownModalOpen(true); }}
-            disabled={showForecastLoading}
-            className="flex items-center justify-between w-full transition-[background-color] duration-150 ease-out"
-            style={{
-              marginTop: 6,
-              background: 'none', border: 'none', textAlign: 'left', padding: 0,
-              cursor: showForecastLoading ? 'default' : 'pointer' }}
-          >
-            <span className="text-sm flex items-center gap-1" style={{ color: TEXT_TERTIARY }}>
-              예상 다음 달
-              <CaretRightIcon size={12} weight="bold" />
-            </span>
-            {showForecastLoading ? (
-              <span className="w-1.5 h-1.5 rounded-full bg-brand-400 animate-pulse" />
-            ) : forecastError ? (
-              <span style={{ fontSize: 13, color: TEXT_TERTIARY }}>계산 실패 · 새로고침</span>
-            ) : (
-              <span className="tabular-nums" style={{ fontSize: 14, fontWeight: 600, color: TEXT_TERTIARY }}>
-                {formatKRW(forecastNextMonth) || '₩0'}
-              </span>
-            )}
-          </button>
-          </CardContent>
-        </Card>
-      </div>
+  const confirmedAmount = monthPayments.reduce((sum, payment) => sum + netPaid(payment), 0);
+  const forecastRows = forecastBreakdown.filter(entry => entry.bucket === breakdownBucket);
+  const forecastAmount = breakdownBucket === 'thisMonth' ? forecastThisMonth : forecastNextMonth;
+  const modalTotal = breakdownBucket === 'thisMonth' ? confirmedAmount + forecastAmount : forecastAmount;
+  const openBreakdown = bucket => { setBreakdownBucket(bucket); setBreakdownModalOpen(true); };
+  const summary = [
+    { label: '이번 달 결제 수입', value: monthLoading ? '확인 중…' : monthError ? '확인 실패 · 새로고침' : formatManwon(confirmedAmount), disabled: monthLoading || monthError, bucket: 'thisMonth' },
+    { label: '예상 이번 달', value: showThisMonthLoading ? '확인 중…' : forecastError || monthError ? '계산 실패 · 새로고침' : formatManwon(confirmedAmount + forecastThisMonth), disabled: showThisMonthLoading || monthError, bucket: 'thisMonth' },
+    { label: '예상 다음 달', value: showForecastLoading ? '확인 중…' : forecastError ? '계산 실패 · 새로고침' : formatManwon(forecastNextMonth), disabled: showForecastLoading, bucket: 'nextMonth' },
+  ];
 
-      {/* 예상 결제 수익 상세 모달 */}
-      <Dialog open={breakdownModalOpen} onOpenChange={setBreakdownModalOpen}>
-        <DialogContent className="w-[92vw] max-w-[480px] pb-0">
-          <DialogHeader>
-            <DialogTitle>{breakdownBucket === 'thisMonth' ? '예상 이번 달 상세' : '예상 다음 달 상세'}</DialogTitle>
-            <DialogDescription className="sr-only">예상 결제 수익의 학생별 내역입니다.</DialogDescription>
-          </DialogHeader>
-          <div
-            style={{
-              maxHeight: 'calc(85vh - 110px)',
-              overflowY: 'auto',
-              overscrollBehavior: 'contain',
-              WebkitOverflowScrolling: 'touch',
-              paddingRight: 4,
-            }}
-          >
-        {(() => {
-          const entries = forecastBreakdown.filter((e) => e.bucket === breakdownBucket);
-          const confirmedThisMonth = monthPayments.reduce((s, p) => s + netPaid(p), 0);
-          const forecastTotal = breakdownBucket === 'thisMonth' ? forecastThisMonth : forecastNextMonth;
-          const grandTotal = breakdownBucket === 'thisMonth' ? confirmedThisMonth + forecastTotal : forecastTotal;
+  return <>
+    <section className="mx-5 mt-6 grid grid-cols-3 gap-2 rounded-xl bg-white px-3 py-4" aria-label="수입 현황">
+      {summary.map((item, index) => <button key={item.label} type="button" disabled={item.disabled} onClick={() => openBreakdown(item.bucket)} className="flex min-h-[72px] min-w-0 flex-col items-center justify-center gap-2 text-center">
+        <span className="text-xs leading-[18px]" style={{ color: TEXT_TERTIARY }}>{item.label}</span>
+        <span className={'break-keep font-semibold leading-7 tabular-nums ' + (index ? 'text-lg' : 'text-2xl')} style={{ color: index ? TEXT_SECONDARY : TEXT_PRIMARY }}>{item.value}</span>
+      </button>)}
+    </section>
 
-          return (
-            <div>
-              {/* 합계 헤더 */}
-              <div style={{
-                padding: '12px 14px', borderRadius: 12,
-                background: PRIMARY_BG,
-                marginBottom: 14 }}>
-                <div className="flex items-center justify-between">
-                  <span style={{ fontSize: 13, color: TEXT_PRIMARY }}>
-                    {breakdownBucket === 'thisMonth' ? '이번 달 총 예상' : '다음 달 예상'}
-                  </span>
-                  <span className="tabular-nums" style={{ fontSize: 18, fontWeight: 700, color: PRIMARY }}>
-                    {formatKRW(grandTotal)}
-                  </span>
-                </div>
-                {breakdownBucket === 'thisMonth' && (
-                  <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(127,0,5,0.12)', display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <div className="flex items-center justify-between">
-                      <span style={{ fontSize: 12, color: TEXT_TERTIARY }}>확정 결제</span>
-                      <span className="tabular-nums" style={{ fontSize: 12, color: TEXT_PRIMARY, fontWeight: 600 }}>
-                        {formatKRW(confirmedThisMonth)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span style={{ fontSize: 12, color: TEXT_TERTIARY }}>예상 추가 ({entries.length}명)</span>
-                      <span className="tabular-nums" style={{ fontSize: 12, color: TEXT_PRIMARY, fontWeight: 600 }}>
-                        +{formatKRW(forecastTotal) || '₩0'}
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* 이번 달: 확정 결제 섹션 */}
-              {breakdownBucket === 'thisMonth' && (() => {
-                const sortedPayments = [...monthPayments]
-                  .filter((p) => p.paymentDate)
-                  .sort((a, b) => (b.paymentDate || '').localeCompare(a.paymentDate || ''));
-                return (
-                  <div style={{ marginBottom: 16 }}>
-                    <div style={{ fontSize: 13, fontWeight: 600, color: TEXT_PRIMARY, marginBottom: 8 }}>
-                      확정 결제 {sortedPayments.length > 0 && <span className="tabular-nums" style={{ color: TEXT_TERTIARY, fontWeight: 400 }}>· {sortedPayments.length}건</span>}
-                    </div>
-                    {sortedPayments.length === 0 ? (
-                      <p style={{ fontSize: 13, color: TEXT_TERTIARY, textAlign: 'center', margin: '12px 0' }}>
-                        이번 달 결제 내역이 없습니다.
-                      </p>
-                    ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                        {sortedPayments.map((p) => {
-                          const studentName = p.studentIds
-                            .map((id) => studentNameMap[id])
-                            .filter(Boolean)
-                            .map((n) => stripEmoji(n))
-                            .join(', ') || '—';
-                          const ctTitle = classTypeMap[p.classTypeId]?.title || '';
-                          const paymentDateStr = p.paymentDate
-                            ? new Date(p.paymentDate).toLocaleDateString('ko-KR', { timeZone: KST })
-                            : '';
-                          return (
-                            <div
-                              key={p.id}
-                              style={{
-                                padding: '12px 14px', borderRadius: 12,
-                                background: BG_APP, border: `1px solid ${GRAY_200}` }}
-                            >
-                              <div className="flex items-center justify-between">
-                                <span style={{ fontSize: 14, fontWeight: 600, color: TEXT_PRIMARY }}>
-                                  {studentName}
-                                </span>
-                                <span className="tabular-nums" style={{ fontSize: 14, fontWeight: 700, color: TEXT_PRIMARY }}>
-                                  {formatKRW(netPaid(p))}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between" style={{ marginTop: 4 }}>
-                                <span style={{ fontSize: 12, color: TEXT_TERTIARY }}>
-                                  결제일 {paymentDateStr}
-                                </span>
-                                {ctTitle && (
-                                  <span style={{ fontSize: 11, color: TEXT_DISABLED }}>
-                                    {ctTitle}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-
-              {/* 예상 추가 섹션 */}
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 600, color: TEXT_PRIMARY, marginBottom: 8 }}>
-                  예상 추가 {entries.length > 0 && <span className="tabular-nums" style={{ color: TEXT_TERTIARY, fontWeight: 400 }}>· {entries.length}명</span>}
-                </div>
-                {entries.length === 0 ? (
-                  <p style={{ fontSize: 13, color: TEXT_TERTIARY, textAlign: 'center', margin: '12px 0' }}>
-                    예상되는 학생이 없습니다.
-                  </p>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {entries.map((e) => (
-                      <div
-                        key={`${e.studentId}-${e.expectedDateRaw}`}
-                        style={{
-                          padding: '12px 14px', borderRadius: 12,
-                          background: BG_APP, border: `1px solid ${GRAY_200}` }}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span style={{ fontSize: 14, fontWeight: 600, color: TEXT_PRIMARY }}>
-                            {e.studentName}
-                          </span>
-                          <span className="tabular-nums" style={{ fontSize: 14, fontWeight: 700, color: TEXT_PRIMARY }}>
-                            {formatKRW(e.expectedAmount)}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between" style={{ marginTop: 4 }}>
-                          <span style={{ fontSize: 12, color: TEXT_TERTIARY }}>
-                            예상일 {e.expectedStr}
-                          </span>
-                          <span style={{ fontSize: 11, color: TEXT_DISABLED }}>
-                            {e.basis}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })()}
+    <Dialog open={breakdownModalOpen} onOpenChange={setBreakdownModalOpen}>
+      <DialogContent className="flex max-h-[85dvh] w-[92vw] max-w-[480px] flex-col gap-5 overflow-hidden bg-white p-6">
+        <DialogHeader className="shrink-0">
+          <DialogTitle>{breakdownBucket === 'thisMonth' ? '예상 이번 달 상세' : '예상 다음 달 상세'}</DialogTitle>
+          <DialogDescription className="sr-only">예상 결제 수익의 학생별 내역입니다.</DialogDescription>
+        </DialogHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <div className={'mb-6 grid gap-2 rounded-xl px-3 py-4 text-center ' + (breakdownBucket === 'thisMonth' ? 'grid-cols-3' : 'grid-cols-1')} style={{ background: BG_SECTION_ALT }}>
+            <div><p className="text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>{breakdownBucket === 'thisMonth' ? '이번 달 총 예상' : '다음 달 예상'}</p><p className="mt-2 text-xl font-semibold tabular-nums">{formatManwon(modalTotal)}</p></div>
+            {breakdownBucket === 'thisMonth' && <><div><p className="text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>확정 결제</p><p className="mt-2 text-base font-semibold tabular-nums">{formatManwon(confirmedAmount)}</p></div><div><p className="text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>예상 추가</p><p className="mt-2 text-base font-semibold tabular-nums">+{formatManwon(forecastAmount)}</p></div></>}
           </div>
-        </DialogContent>
-      </Dialog>
-    </>
-  );
+          {breakdownBucket === 'thisMonth' && <section className="mb-6">
+            <h3 className="mb-2 text-lg font-semibold">확정 결제 · {monthPayments.length}건</h3>
+            {monthPayments.length ? <div className="divide-y divide-gray-200">{[...monthPayments].filter(payment => payment.paymentDate).sort((a, b) => (b.paymentDate || '').localeCompare(a.paymentDate || '')).map(payment => {
+              const names = payment.studentIds?.map(id => studentNameMap[id]).filter(Boolean).join(', ') || payment.guestName || payment.note || '학생 없음';
+              const special = isSpecialPayment(payment);
+              const classTitle = stripEmoji(special ? payment.specialName || '결제 항목' : classTypeMap[payment.classTypeId]?.title || '');
+              return <div key={payment.id} className="py-3">
+                <div className="flex items-start justify-between gap-3"><p className="min-w-0 text-base font-semibold">{stripEmoji(names)}</p><span className="shrink-0 text-sm font-semibold tabular-nums">{formatKRW(netPaid(payment))}</span></div>
+                <p className="mt-1 text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>결제일 {payment.paymentDate?.replaceAll('-', '.')}{classTitle ? ' · ' + classTitle : ''}</p>
+                {special && payment.specialDate && <p className="mt-1 text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>항목 일자 {payment.specialDate.replaceAll('-', '.')}</p>}
+              </div>;
+            })}</div> : <p className="py-4 text-center text-sm" style={{ color: TEXT_SECONDARY }}>확정된 결제가 없어요</p>}
+          </section>}
+          <section>
+            <h3 className="mb-2 text-lg font-semibold">예상 추가 · {forecastRows.length}명</h3>
+            {forecastRows.length ? <div className="divide-y divide-gray-200">{forecastRows.map(entry => <div key={entry.studentId + '-' + entry.expectedDateRaw} className="py-3">
+              <div className="flex items-start justify-between gap-3"><p className="min-w-0 text-base font-semibold">{entry.studentName}</p><span className="shrink-0 text-sm font-semibold tabular-nums">{formatKRW(entry.expectedAmount)}</span></div>
+              <p className="mt-1 text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>예상일 {entry.expectedStr}{entry.basis ? ' · ' + entry.basis : ''}</p>
+            </div>)}</div> : <p className="py-4 text-center text-sm" style={{ color: TEXT_SECONDARY }}>예상되는 결제가 없어요</p>}
+          </section>
+        </div>
+      </DialogContent>
+    </Dialog>
+  </>;
 });
 
 export default IncomeSummary;

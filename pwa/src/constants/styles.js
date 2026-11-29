@@ -33,17 +33,15 @@ export const BADGE_MEDIUM = {
 // ── 전역 BottomNav 회피 오프셋 ────────────────────────────
 /**
  * 페이지가 자체 하단 고정 바(선택 삭제 바·CTA 등)를 둘 때 쓰는 bottom 값.
- * BottomNav는 `fixed; bottom:0; zIndex:50`이고 실제 렌더 높이는 **62.3px**(+safe-area)다.
- * CLAUDE.md의 "60px"은 어림값이라 그대로 쓰면 2px 겹친다(2026-08-26 실측으로 확인).
+ * 2026-11 리뉴얼 BottomNav는 전체폭64px 바와 safe-area를 차지한다.
+ * 페이지 컨트롤·고정 행동은 바 위16px을 확보한다.
  * 이 값을 쓰는 요소의 zIndex는 반드시 50 미만으로 둘 것.
  */
-// 2026-08-31 플로팅 캡슐 탭바로 리디자인 — 점유 높이 = 하단 여백 10 + 캡슐 56 = 66px(+safe).
-// 그 위 8px 숨쉴 틈을 더해 74. (이전 붙은 바 시절 실측값 62의 산식은 캡슐과 함께 폐기)
-export const ABOVE_BOTTOM_NAV = 'calc(74px + env(safe-area-inset-bottom))';
+export const ABOVE_BOTTOM_NAV = 'calc(80px + env(safe-area-inset-bottom))';
 
 /**
  * FAB(원형 56px, 하단 우측 고정)가 목록 마지막 내용을 가리지 않게 하는 **페이지 추가** 하단 패딩.
- * 하단탭 여유 96px은 전역 `.page-container`(index.css `pb-24`)가 이미 깔아준다 — 이 값을 더하면
+ * 하단탭 여유 96px+safe는 전역 `.page-container`가 이미 깔아준다 — 이 값을 더하면
  * 총 ≈152px. 예전엔 페이지마다 152를 통째로 넣어 전역 96과 겹쳐 스크롤 끝에 ~250px 빈공간이
  * 생겼다(2026-08-31 검수). FAB 없는 페이지는 아무것도 더하지 않는다(전역 96이면 충분).
  */

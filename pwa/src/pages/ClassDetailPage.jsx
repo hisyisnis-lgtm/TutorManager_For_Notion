@@ -4,7 +4,6 @@ import {
   Link } from 'react-router-dom';
 import { useCachedResource } from '../hooks/useCachedResource.js';
 import { Button } from '../components/shadcn/button';
-import { Card, CardContent } from '../components/shadcn/card';
 import { CaretRightIcon } from '@phosphor-icons/react';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
@@ -13,27 +12,24 @@ import Badge from '../components/ui/Badge.jsx';
 import { getPage, queryPage } from '../api/notionClient.js';
 import { parseLessonLog, isEmpty, fetchLogsByClassIds } from '../api/lessonLogs.js';
 import LessonLogBody from '../components/lessonLogs/LessonLogBody.jsx';
-import { formatDuration } from '../utils/dateUtils.js';
+import StudentDetailAvatar from '../components/students/StudentDetailAvatar.jsx';
+import { formatDuration, formatDateTime, formatTime } from '../utils/dateUtils.js';
 import { parseClass,
-  classStatusColor,
   notesColor,
   CLASSES_DB } from '../api/classes.js';
 import { useData } from '../context/DataContext.jsx';
 import { stripEmoji } from '../utils/stringUtils.js';
-import { isOnlineGroupTitle } from '../utils/classTypeKind.js';
+import { isOnlineGroupTitle, isSpecialClassType } from '../utils/classTypeKind.js';
 import {
-  PRIMARY,
   TEXT_PRIMARY,
-  TEXT_TERTIARY,
-  GRAY_100 } from '../constants/theme.js';
-import { SECTION_HEADING } from '../constants/styles.js';
+  TEXT_SECONDARY } from '../constants/theme.js';
 
 function Row({ label, value }) {
   if (value === null || value === undefined || value === '' ) return null;
   return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '12px 0', borderBottom: `1px solid ${GRAY_100}` }}>
-      <span style={{ fontSize: 13, color: TEXT_TERTIARY, flexShrink: 0 }}>{label}</span>
-      <span style={{ fontSize: 14, color: TEXT_PRIMARY, fontWeight: 600, textAlign: 'right', wordBreak: 'break-word' }}>{value}</span>
+    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '5px 0' }}>
+      <span style={{ fontSize: 14, color: TEXT_SECONDARY, flexShrink: 0 }}>{label}</span>
+      <span style={{ fontSize: 14, color: TEXT_PRIMARY, fontWeight: 400, textAlign: 'right', wordBreak: 'break-word' }}>{value}</span>
     </div>
   );
 }
@@ -86,7 +82,7 @@ async function loadPrepSlides(cls) {
 export default function ClassDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { studentNameMap, classTypeMap } = useData();
+  const { studentNameMap, classTypeMap, students = [] } = useData();
   // 수업 정보 + 수업 준비를 **한 캐시에 함께** 담는다.
   //  - 따로 두면 정보가 먼저 뜨고 준비 카드만 몇 초 뒤 튀어나온다(2026-08-27 지적).
   //  - 한 덩어리면 재방문 때 localStorage에서 **둘 다 즉시** 그려진다(로딩 없음).
@@ -104,96 +100,59 @@ export default function ClassDetailPage() {
   const error = res.error;
 
   if (loading) return <><PageHeader title="수업 상세" back /><LoadingSpinner /></>;
-  if (error || !cls) return <><PageHeader title="수업 상세" back /><ErrorMessage message={error || '불러올 수 없습니다'} /></>;
+  if (error || !cls) return <><PageHeader title="수업 상세" back /><ErrorMessage variant="page" message={error || '불러올 수 없습니다'} /></>;
 
   const studentNames = cls.studentIds.map((sid) => studentNameMap[sid]).filter(Boolean).join(', ');
   const ct = classTypeMap[cls.classTypeId];
   const isGroup = isOnlineGroupTitle(ct?.title);
-  const dt = cls.datetime
-    ? new Date(cls.datetime).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', year: 'numeric', month: 'long', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' })
-    : '';
-  const sc = classStatusColor(cls.status);
+  const isSpecial = isSpecialClassType(ct);
+  const dt = cls.datetime ? `${formatDateTime(cls.datetime)}${cls.endTime ? `–${formatTime(cls.endTime)}` : ''}` : '';
   const nc = notesColor(cls.notes);
   const locationText = [cls.location, cls.locationMemo].filter(Boolean).join(' · ');
+  const linkedParticipants = cls.studentIds.map(studentId => {
+    const student = students.find(item => item.id === studentId);
+    return { studentId, name: stripEmoji(studentNameMap[studentId] || student?.name || '학생'), gender: student?.gender };
+  });
+  // 명단의 이름은 학생 ID가 아니다. 같은 이름의 등록 학생 사진에 연결하지 않는다.
+  const guests = (isGroup || isSpecial) ? (cls.roster || '').split(/[,\n]+/).map(name => name.trim()).filter(Boolean).map((name, i) => ({ key: 'guest:' + i, name })) : [];
+  const participants = [...linkedParticipants, ...guests];
+  const showClassTitle = isGroup || isSpecial || participants.length === 0;
 
-  return (
-    <>
-      <PageHeader title="수업 상세" back />
-      <div className="px-4 pt-4 pb-24">
-        <Card>
-          <CardContent className="py-4 px-[18px]">
-          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, marginBottom: 14 }}>
-            <p style={{ fontSize: 18, fontWeight: 700, color: TEXT_PRIMARY, margin: 0 }}>
-              {cls.title || studentNames || '수업'}
-            </p>
-            <Link to={`/classes/${id}/edit`} style={{ flexShrink: 0 }}>
-              <Button variant="ghost" size="sm" className="px-2 text-primary hover:text-primary">편집</Button>
-            </Link>
-          </div>
-          <Row label="상태" value={cls.status ? <Badge label={stripEmoji(cls.status)} bg={sc.bg} text={sc.text} /> : null} />
-          {studentNames && <Row label="학생" value={studentNames} />}
-          {isGroup && cls.roster && <Row label="수강생" value={cls.roster} />}
-          <Row label="수업 유형" value={ct?.title} />
-          <Row label="일시" value={dt} />
-          <Row label="수업 시간" value={cls.duration ? formatDuration(parseInt(cls.duration)) : null} />
-          <Row label="장소" value={locationText} />
-          <Row label="특이사항" value={cls.notes ? <Badge label={stripEmoji(cls.notes)} bg={nc?.bg || 'bg-gray-100'} text={nc?.text || 'text-gray-500'} /> : null} />
-          {cls.datetime && new Date(cls.datetime) <= new Date() && !cls.notes?.includes('취소') && (
-            <Row label="수업 일지" value={
-              logInfo?.writtenLogId
-                ? <Link to={`/logs/${logInfo.writtenLogId}`} style={{ color: PRIMARY, fontWeight: 600, textDecoration: 'none' }}>작성됨 · 보기</Link>
-                : logInfo?.anyLogId
-                  ? <Link to={`/logs/${logInfo.anyLogId}/edit`} style={{ color: PRIMARY, fontWeight: 600, textDecoration: 'none' }}>미작성 · 작성하기</Link>
-                  : <span style={{ color: TEXT_TERTIARY }}>미작성</span>
-            } />
-          )}
-          <Row label="메모" value={cls.noteMemo} />
-          <Row label="전화번호" value={cls.phone} />
-          </CardContent>
-        </Card>
-
-        {/* 수업 준비 — 직전 수업 일지. 위 정보와 같은 캐시라 따로 로딩 문구가 필요 없다.
-            자료가 없으면 카드째 안 그린다(빈 카드 금지). */}
-        {prep.map((slide) => (
-          <Card key={slide.studentId} className="mt-3">
-            <CardContent className="py-4 px-[18px]">
-            <p style={{ ...SECTION_HEADING, marginBottom: 4 }}>
-              수업 준비{prep.length > 1 && studentNameMap[slide.studentId] ? ` · ${stripEmoji(studentNameMap[slide.studentId])}` : ''}
-            </p>
-            <p className="tabular-nums" style={{ fontSize: 12, color: TEXT_TERTIARY, margin: '0 0 12px' }}>
-              직전 수업: {new Date(slide.prevClassDate).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short' })}
-            </p>
-            {/* 수업이 끝나면 빈 일지가 자동 생성된다 — '일지가 있다 = 내용이 있다'가 아니다 */}
-            {!slide.log || isEmpty(slide.log) ? (
-              <p style={{ fontSize: 14, color: TEXT_TERTIARY, textAlign: 'center', padding: '16px 0', margin: 0 }}>
-                직전 수업 일지가 아직 작성되지 않았어요.
-              </p>
-            ) : (
-              <LessonLogBody log={slide.log} />
-            )}
-            </CardContent>
-          </Card>
-        ))}
-
-        {/* 학생별 수업 관리로 — 학생 상세의 '학생 결제 페이지' 버튼과 같은 어법(중립 면).
-            2:1이면 학생마다 하나씩. 학생 없는 수업(그룹)은 갈 곳이 없어 안 그린다. */}
-        {cls.studentIds.map((sid) => (
-          <Button
-            key={sid}
-            type="button"
-            variant="secondary"
-            block
-            onClick={() => navigate(`/students/${sid}/classes`)}
-            className="mt-3 gap-1 text-muted-foreground"
-            style={{ fontSize: 13 }}
-          >
-            {cls.studentIds.length > 1 && studentNameMap[sid]
-              ? `${stripEmoji(studentNameMap[sid])} 수업 전체보기`
-              : '학생 수업 전체보기'}
-            <CaretRightIcon size={16} weight="bold" color={TEXT_TERTIARY} />
-          </Button>
-        ))}
-      </div>
-    </>
-  );
+  return <>
+    <PageHeader title="수업 상세" back action={<Button variant="ghost" className="px-2" onClick={() => navigate(`/classes/${id}/edit`)}>편집</Button>} />
+    <div className="px-5 pt-5 pb-8 space-y-6">
+      <section className="text-center">
+        {showClassTitle && <h1 className="mb-4 text-xl font-semibold leading-8">{cls.title || ct?.title || '수업'}</h1>}
+        {participants.length > 0 && <div className="mb-1 flex flex-wrap justify-center gap-x-5 gap-y-4">
+          {participants.map(participant => <div key={participant.studentId || participant.key} className="min-w-0 flex-1 basis-[88px] max-w-[175px]">
+            <StudentDetailAvatar studentId={participant.studentId} name={participant.name} gender={participant.gender} />
+            <h1 className="break-words text-xl font-semibold leading-8">{participant.name}</h1>
+          </div>)}
+        </div>}
+        <p className="text-sm leading-[22px] text-muted-foreground">{dt}</p>
+        <p className="mt-1 text-[13px] leading-5 text-muted-foreground">{stripEmoji(cls.status)}</p>
+      </section>
+      <section className="text-sm leading-[22px]">
+        <Row label="수업 유형" value={ct?.title} />
+        <Row label="수업 시간" value={cls.duration ? formatDuration(parseInt(cls.duration)) : null} />
+        <Row label="장소" value={locationText} />
+        <Row label="특이사항" value={cls.notes ? <Badge label={stripEmoji(cls.notes)} bg={nc?.bg || 'bg-gray-100'} text={nc?.text || 'text-gray-500'} /> : null} />
+        {cls.noteMemo && <div className="pt-3"><p className="text-muted-foreground">메모</p><p className="mt-1 whitespace-pre-wrap">{cls.noteMemo}</p></div>}
+        <Row label="전화번호" value={cls.phone} />
+      </section>
+      {(logInfo?.writtenLogId || logInfo?.anyLogId) && <section>
+        <h2 className="mb-3 text-lg font-semibold leading-7">수업 일지</h2>
+        <Link to={logInfo.writtenLogId ? `/logs/${logInfo.writtenLogId}` : `/logs/${logInfo.anyLogId}/edit`} className="press flex min-h-[68px] items-start gap-3 rounded-xl bg-white p-4">
+          <span className="min-w-0 flex-1"><span className="block text-base font-semibold leading-[26px]">{studentNames || '수업'} 일지</span><span className="mt-1 block text-sm leading-[22px] text-muted-foreground">{logInfo.writtenLogId ? '작성한 수업 내용을 확인해요.' : '수업 후 작성할 내용을 확인해요.'}</span></span>
+          <CaretRightIcon size={18} weight="bold" className="mt-1 shrink-0" />
+        </Link>
+      </section>}
+      {prep.map(slide => <section key={slide.studentId}>
+        <h2 className="mb-3 text-lg font-semibold leading-7">직전 수업 일지{prep.length > 1 && studentNameMap[slide.studentId] ? ` · ${stripEmoji(studentNameMap[slide.studentId])}` : ''}</h2>
+        <p className="mb-4 text-sm leading-[22px] text-muted-foreground">{new Date(slide.prevClassDate).toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric', weekday: 'short' })}</p>
+        {!slide.log || isEmpty(slide.log) ? <p className="py-5 text-center text-sm text-muted-foreground">직전 수업 일지가 아직 작성되지 않았어요.</p> : <LessonLogBody log={slide.log} />}
+      </section>)}
+      {cls.studentIds.map(sid => <Button key={sid} type="button" variant="outline" block size="lg" onClick={() => navigate(`/students/${sid}/classes`)}>{cls.studentIds.length > 1 && studentNameMap[sid] ? `${stripEmoji(studentNameMap[sid])} 수업 관리` : '학생 수업 관리'}</Button>)}
+    </div>
+  </>;
 }

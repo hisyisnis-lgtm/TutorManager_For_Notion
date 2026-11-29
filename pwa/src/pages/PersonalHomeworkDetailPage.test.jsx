@@ -7,8 +7,6 @@ import { fetchMyHomework, markFeedbackSeen, submitHomework, uploadStudentFile, f
 import { compressExternalFile } from '../utils/fileCompression.js';
 import { normalizeStudentAppContext, setStudentAppContext, getStudentAppContext } from '../api/studentAppState.js';
 import { clearStudentAppMemory } from '../api/studentAppMemory.js';
-import { setStudentSession } from '../api/studentAuth.js';
-import { fixtureSession } from '../api/authFixtures.js';
 import { StudentAppContext } from '../context/StudentAppContext.jsx';
 import { captureAuthScope, notifyAuthChange } from '../api/authState.js';
 import { peekCache, writeCacheValue } from '../hooks/useCachedResource.js';
@@ -429,12 +427,12 @@ describe('학생 숙제 전용 제출·수정 화면과 삭제 초안', () => {
     expect(screen.queryByRole('button', { name: '파일 추가' })).toBeNull();
     expect(screen.queryByRole('button', { name: '삭제' })).toBeNull();
     expect(screen.getByText('선생님의 숙제 안내')).toBeTruthy();
-    expect(screen.getByText(/등록일:/)).toBeTruthy();
+    expect(screen.getByText(/등록/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: cta }));
     expect(screen.getByRole('heading', { name: heading })).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole('heading', { name: heading }));
     expect(screen.queryByText('선생님의 숙제 안내')).toBeNull();
-    expect(screen.queryByText(/등록일:/)).toBeNull();
+    expect(screen.queryByText(/등록/)).toBeNull();
     expect(screen.queryByText('문제.pdf')).toBeNull();
     expect(screen.queryByRole('button', { name: '숙제 내용 보기' })).toBeNull();
     expect(screen.getByRole('button', { name: '녹음하기' })).toBeTruthy();
@@ -679,42 +677,6 @@ describe('학생 숙제 전용 제출·수정 화면과 삭제 초안', () => {
 });
 
 describe('숙제 저장 성공 후 완료 화면', () => {
-  it('기존 토큰 경로에서 제출한 뒤 확인하면 원래 학생 토큰 홈으로 돌아간다', async () => {
-    const legacyToken = 'HOMEWORK12345';
-    const saved = homework({ properties: {}, status: '제출완료', submitFiles: [stored(receivedName)] });
-    setStudentAppContext(null);
-    setStudentSession(legacyToken, fixtureSession('student', `personal:${legacyToken}`));
-    submitHomework.mockResolvedValueOnce(saved);
-    function LegacyStudentHomeProbe() {
-      const location = useLocation();
-      return <main>
-        <h1>레거시 학생 홈</h1>
-        <output data-testid="legacy-home-path">{location.pathname}</output>
-        <output data-testid="legacy-home-tab">{location.state?.tab}</output>
-      </main>;
-    }
-    render(<MemoryRouter initialEntries={[
-      `/personal/${legacyToken}`, `/personal/${legacyToken}/homework/${homeworkId}`,
-    ]}>
-      <Routes>
-        <Route path="/personal/:studentToken/homework/:hwId" element={<PersonalHomeworkDetailPage />} />
-        <Route path="/personal/:studentToken" element={<LegacyStudentHomeProbe />} />
-      </Routes>
-    </MemoryRouter>);
-    fireEvent.click(await attachDocuments([pdf()]));
-    expect(await screen.findByRole('heading', { name: '숙제를 제출했어요' })).toBeTruthy();
-    expect(fetchMyHomework).toHaveBeenCalledWith(legacyToken);
-    expect(uploadStudentFile.mock.calls[0][0]).toBe(legacyToken);
-    expect(submitHomework).toHaveBeenCalledWith(legacyToken, homeworkId, [uploaded], []);
-    fireEvent.click(screen.getByRole('button', { name: '확인' }));
-    expect(await screen.findByRole('heading', { name: '레거시 학생 홈' })).toBeTruthy();
-    expect(screen.getByTestId('legacy-home-path').textContent).toBe(`/personal/${legacyToken}`);
-    expect(screen.getByTestId('legacy-home-tab').textContent).toBe('홈');
-    expect(peekCache(`student:homework:${legacyToken}`)).toEqual([saved]);
-    expect(uploadStudentFile).toHaveBeenCalledOnce();
-    expect(submitHomework).toHaveBeenCalledOnce();
-  });
-
   it('완료 제목에 포커스를 두고 자동으로 닫거나 다시 전송하지 않으며 확인 후 갱신된 홈 목록으로 이동한다', async () => {
     let finishSave;
     const saved = homework({ properties: {}, status: '제출완료', submitFiles: [stored(receivedName)] });

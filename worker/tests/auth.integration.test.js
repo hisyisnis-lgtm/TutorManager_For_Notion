@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
 import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
@@ -31,6 +32,70 @@ beforeEach(() => {
 afterEach(() => { local.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('production auth handlers with isolated data', () => {
+  it('allows the existing insights login origin to revoke its teacher session without broadening route access', async () => {
+    const origin = 'https://hanul-insights.pages.dev';
+    const login = await request('/auth/login', { origin, body: { password: env.AUTH_PASSWORD } });
+    expect(login.status).toBe(200);
+    const { token } = await login.json();
+    const logout = await request('/auth/logout', { origin, token, method: 'POST' });
+    expect(logout.status).toBe(200);
+    expect(logout.headers.get('Access-Control-Allow-Origin')).toBe(origin);
+    expect((await request('/booking/time-slots', { token })).status).toBe(401);
+    expect((await request('/notifications', { origin, token })).status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('login creates a revocable session and logout blocks every teacher middleware path', async () => {
+    const login = await request('/auth/login', { body: { password: env.AUTH_PASSWORD } });
+    expect(login.status).toBe(200);
+    const { token } = await login.json();
+    expect(await verifyTypedToken(SECRET, token, 'teacher')).toMatchObject({ sid: expect.any(String) });
+    expect((await request('/booking/time-slots', { token })).status).toBe(200);
+    expect((await request('/auth/logout', { token, method: 'POST' })).status).toBe(200);
+    for (const path of ['/booking/time-slots', '/v1/pages/12345678-1234-1234-1234-123456789abc', '/notice/student/student-a']) {
+      expect((await request(path, { token })).status).toBe(401);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects the old stateless teacher token and a session issued before a password change', async () => {
+    const legacy = await signTypedToken(SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+    expect((await request('/booking/time-slots', { token: legacy })).status).toBe(401);
+    const token = await teacherSession(env);
+    env.AUTH_PASSWORD = 'changed-synthetic-password';
+    expect((await request('/booking/time-slots', { token })).status).toBe(401);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('fails closed before upstream access when the session database or migration is missing', async () => {
+    const token = await teacherSession(env);
+    delete env.GAME_DB;
+    // Booking's public request limiter runs first and also denies a missing store.
+    expect((await request('/booking/time-slots', { token })).status).toBe(429);
+    expect((await request('/v1/pages/12345678-1234-1234-1234-123456789abc', { token })).status).toBe(503);
+    env.GAME_DB = local.db;
+    local.sqlite.exec('DROP TABLE teacher_sessions');
+    expect((await request('/booking/time-slots', { token })).status).toBe(503);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('collects bounded first-party student diagnostics before login without cookie authority', async () => {
+    env.SITE_ORIGIN = ORIGIN; env.SITE_ENVIRONMENT = 'development';
+    const path = '/api/site/error-log';
+    const response = await request(path, { body: { message: 'synthetic before-login error' } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect((await request(path, { body: {}, origin: 'https://evil.fixture.invalid' })).status).toBe(403);
+    expect((await request(path, { body: {}, origin: '' })).status).toBe(403);
+    expect((await request(path, { body: [] })).status).toBe(400);
+    const malformed = await worker.fetch(new Request(`https://worker.test${path}`, {
+      method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: 'null',
+    }), env, ctx);
+    expect(malformed.status).toBe(400);
+    expect((await request(path)).status).toBe(405);
+    expect((await request(path, { body: { message: 'x'.repeat(33 * 1024) } })).status).toBe(413);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('only teacher tokens pass the teacher middleware; student/game/state cannot call upstream', async () => {
     const tokens = [
       await signTypedToken(SECRET, 'student', 'personal:student-a', 600),
@@ -42,7 +107,7 @@ describe('production auth handlers with isolated data', () => {
       expect((await request('/v1/pages/12345678-1234-1234-1234-123456789abc', { token })).status).toBe(401);
     }
     expect(fetch).not.toHaveBeenCalled();
-    const teacher = await signTypedToken(SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+    const teacher = await teacherSession(env, 600);
     expect((await request('/booking/time-slots', { token: teacher })).status).toBe(200);
   });
 
@@ -125,11 +190,11 @@ describe('production auth handlers with isolated data', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     delete env.GAME_DB;
     const response = await request('/auth/login', { body: { password: env.AUTH_PASSWORD } });
-    expect(response.status).toBe(429);
+    expect(response.status).toBe(503);
     expect((await response.json()).token).toBeUndefined();
     env.GAME_DB = local.db;
     delete env.JWT_SECRET;
-    expect((await request('/auth/login', { body: { password: env.AUTH_PASSWORD } })).status).toBe(429);
+    expect((await request('/auth/login', { body: { password: env.AUTH_PASSWORD } })).status).toBe(503);
     expect(fetch).not.toHaveBeenCalled();
   });
 });

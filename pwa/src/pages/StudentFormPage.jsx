@@ -1,24 +1,24 @@
-import { SITE_ORIGIN } from '../constants.js';
 import { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 import { useNavigate, useParams } from 'react-router-dom';
-import { WarningCircleIcon } from '@phosphor-icons/react';
-import { Alert, AlertDescription } from '../components/shadcn/alert';
 import { Button } from '../components/shadcn/button';
 import { Input } from '../components/shadcn/input';
 import { Textarea } from '../components/shadcn/textarea';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/shadcn/select';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import SubmitButton from '../components/ui/SubmitButton.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import ErrorMessage from '../components/ui/ErrorMessage.jsx';
-import { createStudent, updateStudent, parseStudent, STATUS_OPTIONS, markStudentSharedIfEmpty } from '../api/students.js';
+import { createStudent, updateStudent, parseStudent, STATUS_OPTIONS } from '../api/students.js';
 import { fetchUnlinkedConsults, matchConsults, linkConsultToStudent } from '../api/consults.js';
 import ConfirmDialog from '../components/ui/ConfirmDialog.jsx';
+import useUnsavedChanges from '../hooks/useUnsavedChanges.js';
 import { invalidateCache } from '../hooks/useCachedResource.js';
-import { getPage } from '../api/notionClient.js';
+import { getPage, deletePage } from '../api/notionClient.js';
+import { stripEmoji } from '../utils/stringUtils.js';
+import { STUDENT_GENDER_OPTIONS } from '../utils/studentGender.js';
 import { useData } from '../context/DataContext.jsx';
-import { PRIMARY, TEXT_PRIMARY, TEXT_SECONDARY } from '../constants/theme.js';
-import { LinkIcon } from '@phosphor-icons/react';
+import { TEXT_PRIMARY, TEXT_SECONDARY } from '../constants/theme.js';
 
 // 0/O, 1/I/l 제외 — 혼동 없는 대문자+숫자 32자
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -39,6 +39,7 @@ function emptyStudentForm(isEdit) {
     name: '',
     phone: '',
     email: '',
+    gender: '',
     level: '',
     goal: '',
     status: '🟢 수강중',
@@ -56,9 +57,10 @@ export default function StudentFormPage() {
   const [form, setForm] = useState(() => emptyStudentForm(isEdit));
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [error, setError] = useState(null);
   const [initial, setInitial] = useState(null);
-  const [savedCode, setSavedCode] = useState('');
   const [loadError, setLoadError] = useState(null);
   const [loadedId, setLoadedId] = useState(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -71,7 +73,6 @@ export default function StudentFormPage() {
       setError(null);
       setLoadedId(null);
       setInitial(null);
-      setSavedCode('');
       return;
     }
     let cancelled = false;
@@ -85,11 +86,11 @@ export default function StudentFormPage() {
         const page = await getPage(id);
         if (cancelled) return;
         const s = parseStudent(page);
-        setSavedCode(s.bookingCode || '');
         const loaded = {
           name: s.name,
           phone: s.phone || '',
           email: s.email || '',
+          gender: s.gender || '',
           level: s.level || '',
           goal: s.goal || '',
           status: s.status || '🟢 수강중',
@@ -116,7 +117,9 @@ export default function StudentFormPage() {
   // 바뀐 값이 없으면 저장할 것도 없다 → 수정 버튼 비활성.
   // 키 순서가 같은 리터럴로 만든 객체끼리 비교라 JSON 문자열 비교로 충분하다.
   const canEdit = !isEdit || (!loading && loadedId === id && initial !== null);
-  const isDirty = !isEdit || (canEdit && JSON.stringify(form) !== JSON.stringify(initial));
+  const isDirty = canEdit && (isEdit ? JSON.stringify(form) !== JSON.stringify(initial)
+    : Object.entries(form).some(([key, value]) => key !== 'bookingCode' && value !== (key === 'status' ? '🟢 수강중' : '')));
+  const leaveGuard = useUnsavedChanges(isDirty || saving || deleting);
   // 비활성 버튼을 눌렀을 때 무엇이 모자란지 말해주려고 이유를 문자열로 들고 있는다.
   const blockedReason = !form.name.trim() ? '이름을 입력하세요.' : !isDirty ? '변경된 내용이 없어요.' : null;
 
@@ -162,6 +165,22 @@ export default function StudentFormPage() {
     }
   };
 
+  const handleDelete = async () => {
+    if (!isEdit || !canEdit || deleting || saving) return;
+    setDeleting(true);
+    try {
+      await deletePage(id);
+      invalidateCache('student:');
+      refreshAll();
+      toast.success('학생을 삭제했어요.');
+      leaveGuard.markSaved();
+      navigate('/students');
+    } catch (cause) {
+      toast.error(`삭제 실패: ${cause.message}`);
+      setShowDeleteConfirm(false);
+    } finally { setDeleting(false); }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!canEdit || saving || (isEdit && !isDirty)) return;
@@ -173,11 +192,16 @@ export default function StudentFormPage() {
     setError(null);
     try {
       if (isEdit) {
-        await updateStudent(id, { ...form, name: form.name.trim() });
+        const updated = { ...form, name: form.name.trim() };
+        // 다른 필드만 수정할 때 기존 성별(알 수 없는 옵션 포함)을 지우지 않는다.
+        if (form.gender === initial.gender) delete updated.gender;
+        await updateStudent(id, updated);
         refreshAll();
+        leaveGuard.markSaved();
         navigate(-1);
       } else {
         const created = await createStudent({ ...form, name: form.name.trim() });
+        leaveGuard.markSaved();
         refreshAll();
         // 무료상담 자동 연결(2026-09-04) — 같은 전화번호의 신청을 찾아 학생을 붙이고 '완료'로.
         // 이름만 같으면 묻는다(동명이인). 연결 실패는 등록 자체를 막지 않는다.
@@ -195,7 +219,7 @@ export default function StudentFormPage() {
   if (!canEdit) return (
     <>
       <PageHeader title="학생 수정" back />
-      <ErrorMessage
+      <ErrorMessage variant="page"
         message={loadError || '학생 정보를 불러오지 못했어요.'}
         onRetry={() => setLoadAttempt((attempt) => attempt + 1)}
       />
@@ -208,35 +232,48 @@ export default function StudentFormPage() {
 
       {/* 필드가 9개 연속으로 같은 간격이면 어디까지가 한 묶음인지 안 보인다(2026-08-26 정리).
           그룹 안은 16px, 그룹 사이는 28px로 리듬을 준다. 하단은 BottomNav를 피해 96px. */}
-      <form onSubmit={handleSubmit} className="px-4 pt-4 pb-24" style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
-        {error && (
-          <Alert variant="destructive">
-            <WarningCircleIcon size={16} weight="fill" aria-hidden />
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
+      <form onSubmit={handleSubmit} className="px-5 pt-5 pb-8" style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+        <fieldset disabled={saving || deleting || linking || Boolean(nameMatch)} className="contents">
+        {error && <p role="alert" className="text-sm leading-[22px] text-destructive">{error}</p>}
 
         {/* ── 누구인가 ───────────────────────── */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         {/* 이름 */}
         <div>
-          <span style={{ fontSize: 14, fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 6 }}>
+          <label htmlFor="student-name" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, display: 'block', marginBottom: 8 }}>
             이름 *
-          </span>
+          </label>
           <Input
+            id="student-name"
             value={form.name}
             onChange={set('name')}
-            placeholder="홍길동"
+            placeholder="이름을 입력해 주세요"
             required
           />
         </div>
 
+        {/* 성별은 기본 프로필 표시용 선택 정보다. */}
+        <div>
+          <label htmlFor="student-gender" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, display: 'block', marginBottom: 8 }}>
+            성별 (선택)
+          </label>
+          <Select value={form.gender || 'unset'} onValueChange={(value) => setForm((f) => ({ ...f, gender: value === 'unset' ? '' : value }))}>
+            <SelectTrigger id="student-gender"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {STUDENT_GENDER_OPTIONS.map((option) => (
+                <SelectItem key={option.value || 'unset'} value={option.value || 'unset'}>{option.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
         {/* 전화번호 */}
         <div>
-          <span style={{ fontSize: 14, fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 6 }}>
+          <label htmlFor="student-phone" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, display: 'block', marginBottom: 8 }}>
             전화번호 (선택)
-          </span>
+          </label>
           <Input
+            id="student-phone"
             type="tel"
             value={form.phone}
             onChange={set('phone')}
@@ -246,10 +283,11 @@ export default function StudentFormPage() {
 
         {/* 이메일 */}
         <div>
-          <span style={{ fontSize: 14, fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 6 }}>
+          <label htmlFor="student-email" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, display: 'block', marginBottom: 8 }}>
             이메일 (선택)
-          </span>
+          </label>
           <Input
+            id="student-email"
             type="email"
             value={form.email}
             onChange={set('email')}
@@ -260,13 +298,14 @@ export default function StudentFormPage() {
         </div>
 
         {/* ── 학습 정보 (서술형) ───────────────── */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         {/* 레벨 */}
         <div>
-          <span style={{ fontSize: 14, fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 6 }}>
+          <label htmlFor="student-level" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, display: 'block', marginBottom: 8 }}>
             레벨 (선택)
-          </span>
+          </label>
           <Textarea
+            id="student-level"
             value={form.level}
             onChange={set('level')}
             placeholder="예: 초급, 중급, 고급"
@@ -276,10 +315,11 @@ export default function StudentFormPage() {
 
         {/* 목표 */}
         <div>
-          <span style={{ fontSize: 14, fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 6 }}>
+          <label htmlFor="student-goal" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, display: 'block', marginBottom: 8 }}>
             목표 (선택)
-          </span>
+          </label>
           <Textarea
+            id="student-goal"
             value={form.goal}
             onChange={set('goal')}
             placeholder="예: 수능 1등급, 회화 향상"
@@ -289,10 +329,11 @@ export default function StudentFormPage() {
 
         {/* 메모 */}
         <div>
-          <span style={{ fontSize: 14, fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 6 }}>
+          <label htmlFor="student-memo" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, display: 'block', marginBottom: 8 }}>
             메모 (선택)
-          </span>
+          </label>
           <Textarea
+            id="student-memo"
             value={form.memo}
             onChange={set('memo')}
             placeholder="특이사항, 참고 정보 등"
@@ -305,17 +346,18 @@ export default function StudentFormPage() {
         {/* ── 분류·액션 ───────────────────────
             상태는 원래 이름 바로 밑에 있었는데, 신규 등록 시 항상 기본값(수강중)이고
             수정도 드물어 연락처보다 앞설 이유가 없었다(2026-08-26 정리). */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         {/* 상태 */}
         <div>
-          <span style={{ fontSize: 14, fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 6 }}>
+          <span style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, display: 'block', marginBottom: 8 }}>
             상태
           </span>
-          <div className="flex gap-2">
+          <div className="flex gap-2" role="group" aria-label="학생 상태">
             {STATUS_OPTIONS.map((s) => (
               <button
                 key={s}
                 type="button"
+                aria-pressed={form.status === s}
                 onClick={() => setForm((f) => ({ ...f, status: s }))}
                 className="px-2 py-3 rounded-xl text-sm bg-white"
                 style={{
@@ -325,70 +367,32 @@ export default function StudentFormPage() {
                   border: 'none',
                   boxShadow: form.status === s ? 'var(--shadow-border-selected)' : 'var(--shadow-border)',
                   color: form.status === s ? TEXT_PRIMARY : TEXT_SECONDARY,
-                  fontWeight: form.status === s ? 700 : 500,
+                  fontWeight: form.status === s ? 600 : 400,
                   cursor: 'pointer',
                   transitionProperty: 'box-shadow, color',
                   transitionDuration: '150ms',
                   transitionTimingFunction: 'var(--ease-out)',
                 }}
               >
-                {s}
+                {stripEmoji(s)}
               </button>
             ))}
           </div>
         </div>
 
-        <p className="text-xs leading-relaxed" style={{ color: TEXT_SECONDARY }}>학생앱 제공은 학생 상세에서 설정할 수 있어요. 켜면 숙제 관리도 함께 시작해요.</p>
-
-        <p className="text-xs leading-relaxed" style={{ color: TEXT_SECONDARY }}>홈페이지 학생앱은 계정 연결을 마친 학생에게 안내해 주세요.</p>
-        {/* 학생앱은 홈페이지 계정으로 로그인한다. 내부 예약 코드는 전달하지 않는다. */}
-        {isEdit && (
-          <Button
-            type="button"
-            block
-            variant="outline"
-            disabled={saving}
-            onClick={async () => {
-              const text = 'https://tiantianchinese.com/personal/\n홈페이지 계정으로 로그인해 주세요. 선생님이 학생앱을 제공한 계정에서 이용할 수 있어요.';
-              try {
-                await navigator.clipboard.writeText(text);
-                toast.success('학생앱 로그인 안내를 복사했어요.');
-                // 첫 안내 공유 시점은 기존과 같이 먹이 계산의 시작점으로 유지한다.
-                markStudentSharedIfEmpty(id).catch(() => toast.warning('로그인 안내는 복사했지만 공유일을 기록하지 못했어요.'));
-              } catch {
-                toast.error('로그인 안내를 복사하지 못했어요.');
-              }
-            }}
-          >
-            {/* antd의 icon prop 대신 children으로 넣는다 — 우리 Button은 gap-2로 간격을 준다.
-                사슬 모양은 획으로 읽히는 구조 아이콘이라 fill이면 뭉갠다 → bold(§19.3).
-                크기는 버튼 안 아이콘 토큰 20px(§19.2, 16은 인라인 메타용). */}
-            <LinkIcon weight="bold" size={20} color={PRIMARY} />
-            홈페이지 학생앱 안내 복사
-          </Button>
-        )}
 
         </div>
 
-
-        {isEdit && savedCode && (
-          <Button type="button" block variant="outline" disabled={saving} onClick={async () => {
-            const personalUrl = SITE_ORIGIN + '/personal/' + encodeURIComponent(savedCode);
-            const cleanName = form.name.replace(/[\u200B-\u200D\uFE0F\uFEFF]/g, '').replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '').trim();
-            try {
-              await navigator.clipboard.writeText(personalUrl + '\n[' + cleanName + '님 학생코드 - ' + savedCode + ']');
-              toast.success('기존 접속 링크를 복사했어요.');
-              markStudentSharedIfEmpty(id).catch(() => toast.warning('링크는 복사했지만 공유일을 기록하지 못했어요.'));
-            } catch { toast.error('기존 접속 링크를 복사하지 못했어요.'); }
-          }}>
-            <LinkIcon weight="bold" size={20} color={PRIMARY} />
-            기존 접속 링크 복사
-          </Button>
-        )}
-        <SubmitButton htmlType="submit" loading={saving} blockedReason={blockedReason}>
+        <SubmitButton htmlType="submit" loading={saving || deleting} blockedReason={blockedReason}>
           {isEdit ? '수정 완료' : '학생 추가'}
         </SubmitButton>
+        {isEdit && <Button type="button" variant="ghost" block className="min-h-11 text-destructive" disabled={saving || deleting} onClick={() => setShowDeleteConfirm(true)}>학생 삭제</Button>}
+        </fieldset>
       </form>
+      {leaveGuard.showLeaveConfirm && <ConfirmDialog title="작성 중인 내용을 두고 나갈까요?" message="저장하지 않은 변경 내용이 사라져요."
+        confirmLabel="나가기" cancelLabel="계속 작성" danger={false} loading={saving || deleting || linking}
+        onConfirm={leaveGuard.confirmLeave} onCancel={leaveGuard.cancelLeave} />}
+      {showDeleteConfirm && <ConfirmDialog title="학생을 삭제하시겠습니까?" message="삭제한 데이터는 복구할 수 없습니다." onConfirm={handleDelete} onCancel={() => setShowDeleteConfirm(false)} loading={deleting} />}
       {nameMatch && (
         <ConfirmDialog
           title="무료상담 신청 기록이 있어요"

@@ -1,16 +1,18 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
 import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
 import { signTypedToken } from '../lib/auth.js';
 import { localD1 } from './helpers/localD1.js';
 import { readFileSync } from 'node:fs';
+import { studentAppRedirectTarget } from '../../pwa/src/utils/studentAppPaths.js';
 
 const STUDENT = '11111111-1111-1111-1111-111111111111';
 const HOMEWORK = '22222222-2222-2222-2222-222222222222';
 const HOMEWORK_DB = '5ce7d5ef-7b80-4795-843f-325f4ca868e2';
 const CODE = 'ABCDEF123456';
 const SOLAPI = 'https://api.solapi.com/messages/v4/send';
-let local, env, teacher, responseFactory, executionContext, background;
+let local, env, teacher, responseFactory, executionContext, background, studentToken;
 const call = (path, body, token) => worker.fetch(new Request(`https://worker.test${path}`, {
   method: 'POST', headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   body: JSON.stringify(body),
@@ -20,13 +22,14 @@ const solapiCalls = () => fetch.mock.calls.filter(([url]) => url === SOLAPI);
 
 beforeEach(async () => {
   local = localD1(); allowSyntheticStudentApps(local, [STUDENT]);
+  studentToken = CODE;
   background = [];
   executionContext = { waitUntil: vi.fn(function (promise) { expect(this).toBe(executionContext); background.push(promise); }) };
   env = { GAME_DB: local.db, JWT_SECRET: 'isolated-secret', NOTION_TOKEN: 'isolated-notion',
     SOLAPI_API_KEY: 'isolated-api-key', SOLAPI_API_SECRET: 'isolated-api-secret', SOLAPI_SENDER: '0212345678',
     KAKAO_PFID: 'isolated-profile', KAKAO_TPL_PERSONAL_OTP: 'isolated-otp', KAKAO_TPL_HW_ASSIGN: 'isolated-assign', KAKAO_TPL_HW_FEEDBACK: 'isolated-feedback',
     KAKAO_TPL_HW_ASSIGN_MEMBER: 'isolated-member-assign', KAKAO_TPL_HW_FEEDBACK_MEMBER: 'isolated-member-feedback' };
-  teacher = await signTypedToken(env.JWT_SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+  teacher = await teacherSession(env, 600);
   responseFactory = () => Response.json({ statusCode: '2000', statusMessage: 'private-response', to: '01012345678' });
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -36,7 +39,7 @@ beforeEach(async () => {
       expect(init.redirect).toBe('manual');
       return responseFactory();
     }
-    const student = { id: STUDENT, properties: { '이름': { title: [{ plain_text: '가상학생' }] }, '전화번호': { phone_number: '01012345678' }, '예약 코드': { rich_text: [{ plain_text: CODE }] } } };
+    const student = { id: STUDENT, properties: { '이름': { title: [{ plain_text: '가상학생' }] }, '전화번호': { phone_number: '01012345678' }, '예약 코드': { rich_text: [{ plain_text: studentToken }] } } };
     if (url.startsWith('https://api.notion.com/v1/databases/') && url.endsWith('/query')) return Response.json({ results: [student], has_more: false });
     if (url === `https://api.notion.com/v1/pages/${STUDENT}`) return Response.json(student);
     if (url === `https://api.notion.com/v1/pages/${HOMEWORK}`) return Response.json({ id: HOMEWORK, parent: { database_id: HOMEWORK_DB }, properties: { '제목': { title: [{ plain_text: '가상숙제' }] }, '학생': { relation: [{ id: STUDENT }] } } });
@@ -89,9 +92,9 @@ describe('Worker Solapi callers distinguish acceptance from failure', () => {
     expect(await response.json()).toEqual({ ok: true, sent: true, delivery: 'accepted' });
     expect(solapiCalls()).toHaveLength(1);
     const message = JSON.parse(solapiCalls()[0][1].body).message;
-    expect(message.kakaoOptions.templateId).toBe(kind === 'assign' ? 'isolated-member-assign' : 'isolated-member-feedback');
-    expect(message.kakaoOptions.variables['#{학생앱주소}']).toBe('https://tiantianchinese.com/personal/');
-    expect(JSON.stringify(message)).not.toContain(CODE);
+    expect(message.kakaoOptions.templateId).toBe(`isolated-${kind}`);
+    expect(message.kakaoOptions.variables).toEqual({ '#{이름}': '가상학생', '#{숙제제목}': '가상숙제', '#{token}': CODE });
+    expect(JSON.stringify(message)).not.toContain('isolated-member-');
   });
   it.each([
     ['rejected', () => Response.json({ statusCode: '3101' }), 'failed'],
@@ -104,17 +107,17 @@ describe('Worker Solapi callers distinguish acceptance from failure', () => {
     expect(solapiCalls()).toHaveLength(1);
     expect(fetch.mock.calls.some(([url, init]) => url.startsWith('https://api.notion.com') && init?.method === 'PATCH')).toBe(false);
   });
-  it('homework missing template is not sent:true', async () => {
-    delete env.KAKAO_TPL_HW_ASSIGN_MEMBER; // The old token template must never be a fallback.
-    const response = await call('/homework/notify-assign', { homeworkId: HOMEWORK }, teacher);
+  it.each(['assign', 'feedback'])('homework missing approved %s template never uses a member template', async kind => {
+    delete env[kind === 'assign' ? 'KAKAO_TPL_HW_ASSIGN' : 'KAKAO_TPL_HW_FEEDBACK'];
+    const response = await call(`/homework/notify-${kind}`, { homeworkId: HOMEWORK }, teacher);
     expect(response.status).toBe(503);
-    expect(await response.json()).toMatchObject({ ok: false, sent: false, reason: 'solapi_not_configured' });
+    expect(await response.json()).toMatchObject({ ok: false, sent: false, reason: 'student_notice_not_configured' });
     expect(solapiCalls()).toHaveLength(0);
   });
   function legacyRollout(linked = false) {
     env.SITE_LEGACY_STUDENT_APP_ENABLED = 'true';
     env.SITE_LEGACY_STUDENT_APP_ORIGIN = 'https://tiantian-chinese.pages.dev';
-    for (const name of ['0007_reviews.sql', '0008_site_auth.sql', '0009_site_commerce.sql']) {
+    for (const name of ['0007_reviews.sql', '0008_site_auth.sql', '0009_site_commerce.sql','0038_site_member_gender.sql']) {
       local.sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
     }
     if (linked) {
@@ -125,23 +128,53 @@ describe('Worker Solapi callers distinguish acceptance from failure', () => {
         VALUES('linked-member',?,'2026-10-15T00:00:00Z','teacher')`).run(STUDENT);
     }
   }
-  it.each(['assign','feedback'])('preserves the legacy %s template and token for a reviewed unlinked student', async kind => {
-    legacyRollout();
-    expect((await call(`/homework/notify-${kind}`, { homeworkId: HOMEWORK }, teacher)).status).toBe(200);
+  it.each([
+    ['assign', false], ['feedback', false], ['assign', true], ['feedback', true],
+  ])('one approved %s message for linked=%s leads to the same canonical student app', async (kind, linked) => {
+    legacyRollout(linked);
+    delete env.KAKAO_TPL_HW_ASSIGN_MEMBER;
+    delete env.KAKAO_TPL_HW_FEEDBACK_MEMBER;
+    const response = await call(`/homework/notify-${kind}`, { homeworkId: HOMEWORK }, teacher);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, sent: true, delivery: 'accepted' });
+    expect(solapiCalls()).toHaveLength(1);
     const message = JSON.parse(solapiCalls()[0][1].body).message;
     expect(message.kakaoOptions.templateId).toBe(`isolated-${kind}`);
     expect(message.kakaoOptions.variables).toEqual({ '#{이름}': '가상학생', '#{숙제제목}': '가상숙제', '#{token}': CODE });
+    // Exact approved template button shape. The PWA production branch routes
+    // this token-bearing old link to the one code-free canonical student app.
+    const button = new URL(`https://tiantian-chinese.pages.dev/#/personal/${message.kakaoOptions.variables['#{token}']}`);
+    expect(studentAppRedirectTarget(button)).toBe('https://tiantianchinese.com/personal/');
+    expect(fetch.mock.calls.some(([url, init]) => url.startsWith('https://api.notion.com') && init?.method === 'PATCH')).toBe(false);
   });
-  it('never sends a reservation code for a verified member during rollout', async () => {
+  it.each(['assign', 'feedback'])('ignores disabled legacy rollout flags for a linked student %s notice', async kind => {
     legacyRollout(true);
-    expect((await call('/homework/notify-assign', { homeworkId: HOMEWORK }, teacher)).status).toBe(200);
+    env.SITE_LEGACY_STUDENT_APP_ENABLED = 'false';
+    env.SITE_LEGACY_STUDENT_APP_ORIGIN = 'https://ignored.example.invalid';
+    expect((await call(`/homework/notify-${kind}`, { homeworkId: HOMEWORK }, teacher)).status).toBe(200);
+    expect(solapiCalls()).toHaveLength(1);
     const message = JSON.parse(solapiCalls()[0][1].body).message;
-    expect(message.kakaoOptions.templateId).toBe('isolated-member-assign');
-    expect(JSON.stringify(message)).not.toContain(CODE);
+    expect(message.kakaoOptions.templateId).toBe(`isolated-${kind}`);
+    expect(message.kakaoOptions.variables['#{token}']).toBe(CODE);
+    expect(JSON.stringify(message)).not.toContain('ignored.example.invalid');
   });
-  it('does not send when rollout link lookup fails', async () => {
+  it('does not depend on membership lookup tables to send a granted student notice', async () => {
     env.SITE_LEGACY_STUDENT_APP_ENABLED = 'true';
-    expect((await call('/homework/notify-assign', { homeworkId: HOMEWORK }, teacher)).status).toBe(503);
+    expect((await call('/homework/notify-assign', { homeworkId: HOMEWORK }, teacher)).status).toBe(200);
+    expect(solapiCalls()).toHaveLength(1);
+  });
+  it.each(['assign', 'feedback'])('does not send %s when the server-held student token is invalid', async kind => {
+    studentToken = '';
+    const response = await call(`/homework/notify-${kind}`, { homeworkId: HOMEWORK }, teacher);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ ok: false, sent: false, reason: 'student_notice_not_configured' });
+    expect(solapiCalls()).toHaveLength(0);
+  });
+  it.each(['assign', 'feedback'])('does not send %s after the student app grant is revoked', async kind => {
+    local.sqlite.prepare("UPDATE student_app_access SET allowed=0,revision=revision+1,revoked_at='2026-11-29T00:00:00Z',revoked_by='fixture'").run();
+    const response = await call(`/homework/notify-${kind}`, { homeworkId: HOMEWORK }, teacher);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ ok: false, sent: false, reason: 'student_app_not_provided' });
     expect(solapiCalls()).toHaveLength(0);
   });
   it.each(['consult-kakao', 'homework-kakao', 'consult-relay'])('%s failure schedules a private-safe critical warning without awaiting it', async kind => {

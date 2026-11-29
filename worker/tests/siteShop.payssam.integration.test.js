@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { siteD1 } from './helpers/siteD1.js';
+import { fixturePhoneEnvironment, verifiedSignupPhone } from './helpers/siteSignupPhone.js';
 import { handleSiteAuthRoutes } from '../lib/siteAuth.js';
 import { handleSiteShopRoutes, reconcileSiteShopPayments } from '../lib/siteShop.js';
 
@@ -22,7 +23,8 @@ async function member(email = 'payssam-member@fixture.invalid') {
   const requested = await response.json(), code = mail.at(-1).text.match(/\b\d{6}\b/)[0];
   response = await send('/auth/email/verify', { method: 'POST', session, body: { challengeId: requested.challengeId, code } });
   const verified = await response.json();
-  response = await send('/auth/signup', { method: 'POST', session, body: { registrationToken: verified.registrationToken,
+  const phoneProof = await verifiedSignupPhone({ env, session });
+  response = await send('/auth/signup', { method: 'POST', session, body: { registrationToken: verified.registrationToken, ...phoneProof,
     password: 'Synthetic-payssam-42', passwordConfirm: 'Synthetic-payssam-42', name: '합성 구매자', nickname: '구매자', termsAccepted: true, privacyAccepted: true } });
   expect(response.status).toBe(201); return { cookie: cookie(response), ...(await response.json()) };
 }
@@ -71,13 +73,13 @@ async function callback(order, overrides = {}, tokenOverride) {
     body: JSON.stringify({ apiKey: env.SITE_PAYSSAM_API_KEY, billId: row.payssam_bill_id, apprState: 'F', apprPrice: String(row.amount), ...overrides }) }), env, {});
 }
 beforeEach(() => {
-  local = siteD1();
+  local = siteD1({ signupPhoneAuth: true });
   for (const migration of ['0012_site_shop.sql', '0013_site_shop_payssam.sql', '0015_site_content.sql', '0016_site_shop_smartstore.sql', '0017_site_shop_thumbnails.sql', '0020_site_shop_coupons.sql','0021_site_shop_shipping_note.sql','0022_site_shop_regional_shipping.sql','0023_site_shop_free_shipping.sql','0024_site_shop_bundle_orders.sql','0029_site_shop_recovery.sql']) local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   mail = []; bills = new Map(); calls = []; loseCreate = false; loseCancel = false; failDestroy = false; destroyAckOnly = false;
   createUrl = null; readOverride = null; cancelGate = null; cancelStarted = null;
   readFailures = new Set();
   files = new Map([['shop/synthetic.pdf', '%PDF-private-synthetic']]); fileReads = [];
-  env = { GAME_DB: local.db, JWT_SECRET: 'synthetic-shop-security-secret', SITE_SESSION_SECRET: 'synthetic-shop-session-secret-32-characters',
+  env = fixturePhoneEnvironment({ GAME_DB: local.db, JWT_SECRET: 'synthetic-shop-security-secret', SITE_SESSION_SECRET: 'synthetic-shop-session-secret-32-characters',
     SITE_PASSWORD_SECRET: 'synthetic-shop-password-secret-32-characters', SITE_ENVIRONMENT: 'development', SITE_ORIGIN: ORIGIN,
     SITE_EMAIL_FROM: 'sender@fixture.invalid', SITE_EMAIL: { send: async message => { mail.push(message); return { messageId: 'fixture' }; } },
     SITE_SHOP_ENABLED: 'true', SITE_SHOP_SALES_MODE: 'direct', SITE_PAYSSAM_MODE: 'test', SITE_PAYSSAM_API_KEY: 'synthetic_key_12345678',
@@ -85,7 +87,7 @@ beforeEach(() => {
     SITE_PAYSSAM_API_BASE_URL: API, SITE_PAYSSAM_CHECKOUT_ORIGIN: ORIGIN, SITE_PAYSSAM_CALLBACK_ORIGIN: CALLBACK,
     SITE_SHOP_FILES: { head: async key => files.has(key) ? { key } : null,
       get: async key => { fileReads.push(key); return files.has(key) ? { body: new Response(files.get(key)).body } : null; },
-      put: async (key, value) => { files.set(key, new TextDecoder().decode(value)); return { key }; }, delete: async key => files.delete(key) } };
+      put: async (key, value) => { files.set(key, new TextDecoder().decode(value)); return { key }; }, delete: async key => files.delete(key) } });
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubGlobal('fetch', vi.fn(async (raw, options = {}) => {
     const url = new URL(raw); if (url.origin !== new URL(API).origin || options.method !== 'POST') throw new Error('external_http_blocked');

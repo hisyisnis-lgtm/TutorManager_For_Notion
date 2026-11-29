@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider, Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import HomeworkDetailPage from './HomeworkDetailPage.jsx';
@@ -74,8 +74,8 @@ describe('강사 피드백의 전용 편집 화면', () => {
     await screen.findByText('문장을 세 번 읽고 녹음해주세요.');
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.queryByRole('button', { name: '파일 추가' })).toBeNull();
-    const download = screen.getAllByRole('button', { name: '다운로드' });
-    fireEvent.click(download[0]);
+    const assignment = screen.getByRole('heading', { name: '과제 참고' }).closest('section');
+    fireEvent.click(within(assignment).getByRole('button', { name: '다운로드' }));
     expect(downloadHomeworkFileTeacher).toHaveBeenCalledWith(id, '숙제.pdf', 'assignment');
     await edit();
     expect(screen.getByRole('heading', { name: '피드백 작성' })).toBeTruthy();

@@ -2,13 +2,11 @@ import {
   useMemo,
   useState } from 'react';
 import { PRIMARY,
-  PRIMARY_BG,
   TEXT_PRIMARY,
   TEXT_TERTIARY,
-  TEXT_DISABLED,
   GRAY_200 } from '../../constants/theme.js';
 
-import { KST } from '../../utils/dateUtils.js';
+import { KST, formatManwon } from '../../utils/dateUtils.js';
 
 /**
  * 최근 6개월 결제 추이 꺾은선 그래프.
@@ -54,11 +52,12 @@ export default function PaymentTrendChart({ payments, studentFilter, loading }) 
   }, [months, payments, studentFilter]);
 
   const maxVal = Math.max(...data.map((d) => d.total), 1);
+  const minVal = Math.min(...data.map((d) => d.total), 0);
   const total6m = data.reduce((s, d) => s + d.total, 0);
 
   // SVG 좌표계
   const W = 320;
-  const H = 180;
+  const H = 132;
   const padX = 24;
   const padTop = 24;
   const padBottom = 30;
@@ -67,55 +66,34 @@ export default function PaymentTrendChart({ payments, studentFilter, loading }) 
 
   const points = data.map((d, i) => ({
     x: padX + (innerW * i) / (data.length - 1),
-    y: padTop + innerH * (1 - d.total / maxVal),
+    y: padTop + innerH * (1 - (d.total - minVal) / (maxVal - minVal)),
     value: d.total,
     label: d.label,
     isCurrent: i === data.length - 1, // 마지막 점 = 이번 달
   }));
 
   const pathD = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
-  // 영역 채움용 path (아래 그라데이션)
-  const areaD = `${pathD} L${points[points.length - 1].x},${padTop + innerH} L${points[0].x},${padTop + innerH} Z`;
-
-  const fmtShort = (n) => {
-    if (n >= 10000) return `${(n / 10000).toFixed(n >= 100000 ? 0 : 1)}만`;
-    if (n === 0) return '0';
-    return n.toLocaleString('ko-KR');
-  };
 
   return (
-    <div style={{
-      background: '#fff',
-      borderRadius: 12,
-      boxShadow: 'var(--shadow-border)',
-      padding: '14px 16px 4px',
-    }}>
+    <section>
       {/* 헤더 */}
-      <div className="flex items-center justify-between" style={{ marginBottom: 4 }}>
-        <span style={{ fontSize: 14, fontWeight: 600, color: TEXT_PRIMARY }}>
+      <div className="mb-4">
+        <h2 className="text-lg font-semibold leading-7" style={{ color: TEXT_PRIMARY }}>
           최근 6개월 결제 추이
-        </span>
-        <span className="tabular-nums" style={{ fontSize: 12, color: TEXT_TERTIARY }}>
-          합계 ₩{total6m.toLocaleString('ko-KR')}
-        </span>
+        </h2>
+        <div className="mt-4 flex items-center justify-between"><span className="text-sm" style={{ color: TEXT_TERTIARY }}>합계</span><span className="text-base font-semibold tabular-nums" style={{ color: TEXT_PRIMARY }}>{formatManwon(total6m)}</span></div>
       </div>
 
       {loading ? (
         <div style={{ height: H, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <span className="w-2 h-2 rounded-full bg-brand-400 animate-pulse" />
         </div>
-      ) : total6m === 0 ? (
+      ) : data.every(month => month.total === 0) ? (
         <div style={{ height: H, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <span style={{ fontSize: 13, color: TEXT_TERTIARY }}>최근 6개월 결제 내역이 없습니다.</span>
         </div>
       ) : (
         <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: H, display: 'block' }}>
-          <defs>
-            <linearGradient id="payment-area" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={PRIMARY} stopOpacity="0.18" />
-              <stop offset="100%" stopColor={PRIMARY} stopOpacity="0" />
-            </linearGradient>
-          </defs>
 
           {/* 그리드 라인 (4등분 가로선) */}
           {[0, 1, 2, 3, 4].map((i) => (
@@ -130,8 +108,6 @@ export default function PaymentTrendChart({ payments, studentFilter, loading }) 
             />
           ))}
 
-          {/* 영역 (그라데이션) */}
-          <path d={areaD} fill="url(#payment-area)" />
 
           {/* 라인 */}
           <path
@@ -153,16 +129,16 @@ export default function PaymentTrendChart({ payments, studentFilter, loading }) 
                 width={innerW / data.length}
                 height={innerH + padBottom}
                 fill="transparent"
+                role="button"
+                tabIndex={0}
+                aria-label={`${p.label} ${formatManwon(p.value)} 보기`}
+                aria-pressed={activeIdx === i}
                 onClick={() => setActiveIdx(activeIdx === i ? null : i)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setActiveIdx(activeIdx === i ? null : i); }
+                }}
                 style={{ cursor: 'pointer' }}
               />
-              {/* 이번 달 펄스 — 한 방향 퍼지는 ripple */}
-              {p.isCurrent && (
-                <circle cx={p.x} cy={p.y} r="6" fill={PRIMARY} opacity="0" style={{ pointerEvents: 'none' }}>
-                  <animate attributeName="r" values="6;16" dur="1.8s" repeatCount="indefinite" />
-                  <animate attributeName="opacity" values="0.4;0" dur="1.8s" repeatCount="indefinite" />
-                </circle>
-              )}
               <circle
                 cx={p.x}
                 cy={p.y}
@@ -173,23 +149,23 @@ export default function PaymentTrendChart({ payments, studentFilter, loading }) 
                 style={{ pointerEvents: 'none' }}
               />
               {/* 활성 점 위 툴팁 */}
-              {activeIdx === i && p.value > 0 && (
+              {activeIdx === i && p.value !== 0 && (
                 <g style={{ pointerEvents: 'none' }}>
                   <rect
-                    x={Math.max(padX, Math.min(W - padX - 60, p.x - 30))}
+                    x={Math.max(padX, Math.min(W - padX - 80, p.x - 40))}
                     y={Math.max(2, p.y - 28)}
-                    width={60}
+                    width={80}
                     height={20}
                     rx={6}
-                    fill={PRIMARY}
+                    fill="white"
                   />
                   <text
-                    x={Math.max(padX + 30, Math.min(W - padX - 30, p.x))}
+                    x={Math.max(padX + 40, Math.min(W - padX - 40, p.x))}
                     y={Math.max(16, p.y - 14)}
                     textAnchor="middle"
-                    style={{ fontSize: 11, fontWeight: 700, fill: '#fff' }}
+                    style={{ fontSize: 11, fontWeight: 600, fill: TEXT_TERTIARY }}
                   >
-                    {fmtShort(p.value)}
+                    {p.label} {formatManwon(p.value)}
                   </text>
                 </g>
               )}
@@ -205,8 +181,9 @@ export default function PaymentTrendChart({ payments, studentFilter, loading }) 
               textAnchor="middle"
               style={{
                 fontSize: 11,
-                fill: activeIdx === i ? PRIMARY : TEXT_TERTIARY,
+                fill: TEXT_TERTIARY,
                 fontWeight: activeIdx === i ? 600 : 400,
+                pointerEvents: 'none',
               }}
             >
               {p.label}
@@ -214,6 +191,6 @@ export default function PaymentTrendChart({ payments, studentFilter, loading }) 
           ))}
         </svg>
       )}
-    </div>
+    </section>
   );
 }

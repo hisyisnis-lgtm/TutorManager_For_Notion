@@ -1,7 +1,5 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { WarningCircleIcon } from '@phosphor-icons/react';
-import { Alert, AlertDescription } from '../components/shadcn/alert';
 import { Button } from '../components/shadcn/button';
 import { Textarea } from '../components/shadcn/textarea';
 import PageHeader from '../components/layout/PageHeader.jsx';
@@ -12,16 +10,17 @@ import { getPage, deletePage } from '../api/notionClient.js';
 import { invalidateCache } from '../hooks/useCachedResource.js';
 import useUnsavedChanges from '../hooks/useUnsavedChanges.js';
 import ConfirmDialog from '../components/ui/ConfirmDialog.jsx';
+import StudentDetailAvatar from '../components/students/StudentDetailAvatar.jsx';
 import { parseLessonLog, updateLessonLog, ENGAGEMENT_OPTIONS } from '../api/lessonLogs.js';
 import { useData } from '../context/DataContext.jsx';
-import { TEXT_SECONDARY, TEXT_TERTIARY } from '../constants/theme.js';
+import { TEXT_PRIMARY } from '../constants/theme.js';
 
-const LABEL_STYLE = { fontSize: 14, color: TEXT_SECONDARY, display: 'block', marginBottom: 6, fontWeight: 600 };
+const LABEL_STYLE = { fontSize: 16, lineHeight: '26px', color: TEXT_PRIMARY, display: 'block', marginBottom: 8, fontWeight: 600 };
 
 export default function LessonLogFormPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { studentNameMap } = useData();
+  const { studentNameMap, students = [] } = useData();
 
   const [log, setLog] = useState(null);
   const [form, setForm] = useState({
@@ -123,34 +122,40 @@ export default function LessonLogFormPage() {
   if (!canEdit) return (
     <>
       <PageHeader title="수업 일지" back />
-      <ErrorMessage
+      <ErrorMessage variant="page"
         message={loadError || '수업 일지를 불러오지 못했어요.'}
         onRetry={() => setLoadAttempt((attempt) => attempt + 1)}
       />
     </>
   );
 
-  const studentNames = log?.studentIds?.map((sid) => studentNameMap[sid] || '').filter(Boolean).join(', ');
+  const participants = (log?.studentIds || []).map(studentId => {
+    const student = students.find(item => item.id === studentId);
+    return { studentId, name: studentNameMap[studentId] || student?.name || '학생', gender: student?.gender };
+  });
 
   return (
     <>
-      <PageHeader title={log?.title || '수업 일지'} back />
+      <PageHeader title="수업 일지 편집" back />
 
-      <form onSubmit={handleSubmit} className="px-4 pt-4 pb-8 space-y-5">
-        {studentNames && (
-          <span style={{ fontSize: 14, color: TEXT_TERTIARY }}>학생: {studentNames}</span>
+      <form onSubmit={handleSubmit} className="px-5 pt-5 pb-8 space-y-5">
+        {participants.length > 0 && (
+          <div className="pb-1 text-center">
+            <div className="flex flex-wrap justify-center gap-x-5 gap-y-4">
+              {participants.map(participant => <div key={participant.studentId} className="min-w-0 flex-1 basis-[88px] max-w-[175px]">
+                <StudentDetailAvatar studentId={participant.studentId} name={participant.name} gender={participant.gender} />
+                <h1 className="break-words text-xl font-semibold leading-8">{participant.name}</h1>
+              </div>)}
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">수업 일지</p>
+          </div>
         )}
 
-        {error && (
-          <Alert variant="destructive">
-            <WarningCircleIcon size={16} weight="fill" aria-hidden />
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
-        )}
+        {error && <p role="alert" className="text-sm leading-[22px] text-destructive">{error}</p>}
 
         <div>
-          <span style={LABEL_STYLE}>오늘 내용</span>
-          <Textarea
+          <label htmlFor="lesson-content" style={LABEL_STYLE}>오늘 내용</label>
+          <Textarea id="lesson-content"
             disabled={saving || deleting}
             value={form.content}
             onChange={set('content')}
@@ -160,8 +165,8 @@ export default function LessonLogFormPage() {
         </div>
 
         <div>
-          <span style={LABEL_STYLE}>숙제</span>
-          <Textarea
+          <label htmlFor="lesson-homework" style={LABEL_STYLE}>숙제</label>
+          <Textarea id="lesson-homework"
             disabled={saving || deleting}
             value={form.homework}
             onChange={set('homework')}
@@ -171,8 +176,8 @@ export default function LessonLogFormPage() {
         </div>
 
         <div>
-          <span style={LABEL_STYLE}>다음 수업 준비</span>
-          <Textarea
+          <label htmlFor="lesson-next-prepare" style={LABEL_STYLE}>다음 수업 준비</label>
+          <Textarea id="lesson-next-prepare"
             disabled={saving || deleting}
             value={form.nextPrepare}
             onChange={set('nextPrepare')}
@@ -183,11 +188,12 @@ export default function LessonLogFormPage() {
 
         <div>
           <span style={LABEL_STYLE}>학생 참여도</span>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-2" role="group" aria-label="학생 참여도">
             <button
               type="button"
               disabled={saving || deleting}
               onClick={() => setForm((f) => ({ ...f, engagement: '' }))}
+              aria-pressed={!form.engagement}
               className={`seg-option py-3 rounded-xl text-sm font-semibold ${
                 !form.engagement ? 'seg-on-neutral' : 'seg-off'
               }`}
@@ -197,12 +203,13 @@ export default function LessonLogFormPage() {
             {ENGAGEMENT_OPTIONS.map((opt) => (
               <button
                 key={opt}
+                aria-pressed={form.engagement === opt}
                 type="button"
                 disabled={saving || deleting}
                 onClick={() => setForm((f) => ({ ...f, engagement: opt }))}
                 className={`seg-option py-3 rounded-xl text-sm font-semibold ${
                   form.engagement === opt
-                    ? 'seg-on'
+                    ? 'seg-on-neutral'
                     : 'seg-off'
                 }`}
               >
@@ -213,8 +220,8 @@ export default function LessonLogFormPage() {
         </div>
 
         <div>
-          <span style={LABEL_STYLE}>메모 (특이사항)</span>
-          <Textarea
+          <label htmlFor="lesson-memo" style={LABEL_STYLE}>메모 (특이사항)</label>
+          <Textarea id="lesson-memo"
             disabled={saving || deleting}
             value={form.memo}
             onChange={set('memo')}
@@ -228,11 +235,11 @@ export default function LessonLogFormPage() {
         </SubmitButton>
 
         <Button
-          variant="destructiveOutline"
+          variant="ghost"
           block
           disabled={saving || deleting}
           onClick={() => setShowDeleteConfirm(true)}
-          className="mt-1"
+          className="mt-1 min-h-11 text-destructive"
         >
           수업 일지 삭제
         </Button>

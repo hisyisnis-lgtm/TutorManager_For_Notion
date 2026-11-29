@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
 import { signTypedToken } from '../lib/auth.js';
@@ -10,7 +11,7 @@ const ID = '11111111-1111-4111-8111-111111111111';
 let local, env, teacher, student;
 beforeEach(async () => {
   local = localD1(); env = { GAME_DB: local.db, JWT_SECRET: 'isolated-jwt', NTFY_TOKEN: 'isolated-ntfy', SOLAPI_API_SECRET: 'isolated-solapi' };
-  teacher = await signTypedToken(env.JWT_SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+  teacher = await teacherSession(env, 600);
   student = await signTypedToken(env.JWT_SECRET, 'student', 'personal:TEST12345678', 600);
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('Live network denied'); }));
   vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {}); vi.spyOn(console, 'log').mockImplementation(() => {});

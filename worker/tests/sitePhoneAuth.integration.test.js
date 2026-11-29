@@ -25,7 +25,7 @@ async function verified(session, phone = PHONE, purpose = 'signin') {
 }
 async function registered(phone = PHONE) {
   const anonymous = await guest(), proof = await verified(anonymous, phone);
-  const response = await send('/auth/phone/signup', { session: anonymous, body: { registrationToken: proof.registrationToken, name: '합성 회원', termsAccepted: true, privacyAccepted: true } });
+  const response = await send('/auth/phone/signup', { session: anonymous, body: { registrationToken: proof.registrationToken, name: '합성 회원', email: 'phone-contact@fixture.invalid', termsAccepted: true, privacyAccepted: true } });
   expect(response.status).toBe(201); return { cookie: cookie(response), ...await response.json() };
 }
 async function social(phone = '') {
@@ -39,8 +39,8 @@ async function social(phone = '') {
 function releaseCooldown() { local.sqlite.exec('UPDATE site_phone_send_cooldowns SET expires_at=0'); }
 
 beforeEach(() => {
-  local = siteD1(); local.sqlite.exec('BEGIN IMMEDIATE');
-  local.sqlite.exec(readFileSync(new URL('../migrations/0028_site_phone_auth.sql', import.meta.url), 'utf8')); local.sqlite.exec('COMMIT');
+  local = siteD1({ memberGender: false }); local.sqlite.exec('BEGIN IMMEDIATE');
+  local.sqlite.exec(readFileSync(new URL('../migrations/0028_site_phone_auth.sql', import.meta.url), 'utf8')); local.sqlite.exec(readFileSync(new URL('../migrations/0032_site_signup_phone_auth.sql', import.meta.url), 'utf8')); local.sqlite.exec('COMMIT'); local.sqlite.exec(readFileSync(new URL('../migrations/0038_site_member_gender.sql', import.meta.url), 'utf8'));
   sms = []; sendSms = vi.fn(async (to, text) => { sms.push({ to, text }); return { ok: true, state: 'accepted' }; });
   env = { GAME_DB: local.db, SITE_SESSION_SECRET: 'synthetic-phone-session-secret-longer-than-32', SITE_PHONE_ENABLED: 'true',
     SOLAPI_API_KEY: 'synthetic-key', SOLAPI_API_SECRET: 'synthetic-secret', SOLAPI_SENDER: '01000000000' };
@@ -141,13 +141,32 @@ describe('phone OTP configuration and cost boundaries', () => {
 });
 
 describe('phone registration, recovery and canonical identities', () => {
-  it('creates a genuine phone provider without invented email/password and logs into the same ID later', async () => {
+  it('keeps a genuine phone provider with a contact email, no password and the same ID at next login', async () => {
     const member = await registered(), row = local.sqlite.prepare('SELECT * FROM site_members').get();
-    expect(row.provider).toBe('phone'); expect(row.email).toBeNull(); expect(row.password_hash).toBeNull(); expect(row.provider_subject).toBe('+821012345678');
+    expect(row.provider).toBe('phone'); expect(row.email).toBe('phone-contact@fixture.invalid'); expect(row.password_hash).toBeNull(); expect(row.provider_subject).toBe('+821012345678');
     releaseCooldown(); const session = await guest(), proof = await verified(session);
     expect(proof.authenticated).toBe(true); expect(proof.member.id).toBe(member.member.id); expect(cookie(proof.response)).toMatch(/^__Host-/);
     expect(local.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(1);
     expect((await send('/me', { session })).status).toBe(401);
+  });
+  it('requires a contact email without consuming valid phone proof and never claims email login ownership', async () => {
+    const session = await guest(), proof = await verified(session);
+    const good = { registrationToken: proof.registrationToken, name: '합성 회원', email: ' CONTACT@EXAMPLE.INVALID ', termsAccepted: true, privacyAccepted: true };
+    for (const email of [undefined, null, '', ' ', 'not-an-email']) {
+      expect((await send('/auth/phone/signup', { session, body: { ...good, email } })).status).toBe(400);
+      expect(local.sqlite.prepare('SELECT consumed_at FROM site_phone_proofs').get().consumed_at).toBeNull();
+      expect(local.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(0);
+    }
+    const created = await send('/auth/phone/signup', { session, body: good });
+    expect(created.status).toBe(201);
+    const member = (await created.json()).member;
+    expect(member).toMatchObject({ email: 'contact@example.invalid', phone: PHONE, provider: 'phone' });
+    expect(local.sqlite.prepare('SELECT provider,email FROM site_member_identities WHERE member_id=?').all(member.id))
+      .toEqual([{ provider: 'phone', email: null }]);
+    env.SITE_PASSWORD_SECRET = 'synthetic-contact-password-pepper-longer-than-32';
+    const anonymous = await guest();
+    expect((await send('/auth/login', { session: anonymous, body: { email: 'contact@example.invalid', password: 'Synthetic-password42' } })).status).toBe(401);
+    expect(fetch).not.toHaveBeenCalled();
   });
   it('links to the current Google account only after verification and preserves its member/customer IDs', async () => {
     const session = await social(), proof = await verified(session, PHONE, 'link');
@@ -164,6 +183,34 @@ describe('phone registration, recovery and canonical identities', () => {
     const existing = await social(PHONE), member = await registered(); expect(member.member.id).not.toBe(existing.member.id);
     expect(local.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(2);
   });
+  it('logs into the same email account only through the phone identity verified during signup', async () => {
+    const mail = [], password = 'Synthetic-email-contact42';
+    Object.assign(env, { SITE_PASSWORD_SECRET: 'synthetic-contact-password-pepper-longer-than-32',
+      SITE_EMAIL_FROM: 'sender@fixture.invalid', SITE_EMAIL: { send: async message => { mail.push(message); return { messageId: 'synthetic-contact-mail' }; } } });
+    const anonymous = await guest();
+    const requested = await send('/auth/email/request', { session: anonymous, body: { email: 'contact@fixture.invalid' } });
+    expect(requested.status).toBe(200);
+    const emailProof = await send('/auth/email/verify', { session: anonymous, body: {
+      challengeId: (await requested.json()).challengeId, code: mail.at(-1).text.match(/\b\d{6}\b/)[0],
+    } });
+    expect(emailProof.status).toBe(200);
+    const signupPhone = await verified(anonymous, PHONE, 'signup');
+    const created = await send('/auth/signup', { session: anonymous, body: {
+      registrationToken: (await emailProof.json()).registrationToken, password, passwordConfirm: password,
+      name: '연락처 회원', phone: PHONE, phoneRegistrationToken: signupPhone.registrationToken, termsAccepted: true, privacyAccepted: true,
+    } });
+    expect(created.status).toBe(201);
+    const member = (await created.json()).member;
+    releaseCooldown();
+    const newcomer = await guest(), phoneProof = await verified(newcomer);
+    expect(phoneProof.authenticated).toBe(true);
+    expect(phoneProof.member.id).toBe(member.id);
+    expect((await send('/me', { session: newcomer })).status).toBe(401);
+    expect(local.sqlite.prepare('SELECT provider,provider_subject FROM site_member_identities WHERE member_id=? ORDER BY provider').all(member.id))
+      .toEqual([{ provider: 'email', provider_subject: 'contact@fixture.invalid' }, { provider: 'phone', provider_subject: '+821012345678' }]);
+    expect(local.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it('does not transfer another member phone or replace an already connected number', async () => {
     const owner = await registered(), other = await social(); releaseCooldown(); const proof = await verified(other, PHONE, 'link');
     expect((await send('/auth/phone/link', { session: other, body: { registrationToken: proof.registrationToken } })).status).toBe(409);
@@ -173,7 +220,7 @@ describe('phone registration, recovery and canonical identities', () => {
   });
   it('requires name and consent and consumes new registration proof once under concurrent signups', async () => {
     const session = await guest(), proof = await verified(session);
-    const body = { registrationToken: proof.registrationToken, name: '합성 회원', termsAccepted: true, privacyAccepted: true };
+    const body = { registrationToken: proof.registrationToken, name: '합성 회원', email: 'phone-contact@fixture.invalid', termsAccepted: true, privacyAccepted: true };
     expect((await send('/auth/phone/signup', { session, body: { ...body, termsAccepted: false } })).status).toBe(400);
     const responses = await Promise.all([send('/auth/phone/signup', { session, body }), send('/auth/phone/signup', { session, body })]);
     expect(responses.map(response => response.status).filter(status => status === 201)).toHaveLength(1);
@@ -181,10 +228,10 @@ describe('phone registration, recovery and canonical identities', () => {
   });
   it('rejects expired registration proof and never promotes link purpose into signup', async () => {
     const session = await guest(), proof = await verified(session); local.sqlite.exec('UPDATE site_phone_proofs SET expires_at=0');
-    expect((await send('/auth/phone/signup', { session, body: { registrationToken: proof.registrationToken, name: '합성 회원', termsAccepted: true, privacyAccepted: true } })).status).toBe(400);
+    expect((await send('/auth/phone/signup', { session, body: { registrationToken: proof.registrationToken, name: '합성 회원', email: 'phone-contact@fixture.invalid', termsAccepted: true, privacyAccepted: true } })).status).toBe(400);
     releaseCooldown(); const member = await social(), link = await verified(member, PHONE, 'link');
     local.sqlite.prepare('UPDATE site_sessions SET member_id=NULL WHERE member_id=?').run(member.member.id);
-    expect((await send('/auth/phone/signup', { session: member, body: { registrationToken: link.registrationToken, name: '다른 회원', termsAccepted: true, privacyAccepted: true } })).status).toBe(400);
+    expect((await send('/auth/phone/signup', { session: member, body: { registrationToken: link.registrationToken, name: '다른 회원', email: 'other-contact@fixture.invalid', termsAccepted: true, privacyAccepted: true } })).status).toBe(400);
     expect(local.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(1);
   });
 });
@@ -230,7 +277,7 @@ describe('OTP browser binding, races and session lifetime', () => {
   it('does not report a signup session if a suspension wins before the response', async () => {
     const session = await guest(), proof = await verified(session), original = local.db.batch;
     local.db.batch = async statements => { const result = await original(statements); local.sqlite.exec("UPDATE site_members SET status='suspended'"); return result; };
-    const response = await send('/auth/phone/signup', { session, body: { registrationToken: proof.registrationToken, name: '합성 회원', termsAccepted: true, privacyAccepted: true } });
+    const response = await send('/auth/phone/signup', { session, body: { registrationToken: proof.registrationToken, name: '합성 회원', email: 'phone-contact@fixture.invalid', termsAccepted: true, privacyAccepted: true } });
     expect(response.status).toBe(401); expect(response.headers.get('Set-Cookie')).toBeNull();
   });
   it('does not overwrite a newly verified phone with a stale profile snapshot', async () => {
@@ -250,5 +297,23 @@ describe('OTP browser binding, races and session lifetime', () => {
     expect((await cleanupSiteAuthState(env)).unavailable).toBeUndefined(); expect(local.sqlite.prepare('SELECT COUNT(*) n FROM site_sessions').get().n).toBe(1);
     local.sqlite.exec('UPDATE site_phone_challenges SET expires_at=0; UPDATE site_phone_proofs SET expires_at=0;');
     expect((await cleanupSiteAuthState(env)).unavailable).toBeUndefined(); expect(local.sqlite.prepare('SELECT COUNT(*) n FROM site_sessions').get().n).toBe(0);
+  });
+});
+
+
+describe('optional phone signup gender', () => {
+  it.each(['male', 'female', null])('stores %s without changing phone identity verification', async gender => {
+    const session = await guest(), proof = await verified(session);
+    const body = { registrationToken: proof.registrationToken, name: '합성 회원', email: 'phone-contact@fixture.invalid', termsAccepted: true, privacyAccepted: true, gender };
+    const invalid = await send('/auth/phone/signup', { session, body: { ...body, gender: '남성' } });
+    expect(invalid.status).toBe(400);
+    expect(local.sqlite.prepare('SELECT COUNT(*) n FROM site_members').get().n).toBe(0);
+    const response = await send('/auth/phone/signup', { session, body });
+    expect(response.status).toBe(201);
+    const result = await response.json(), entered = { cookie: cookie(response), csrfToken: result.csrfToken };
+    expect(result.member.gender).toBe(gender);
+    expect(local.sqlite.prepare('SELECT gender FROM site_members WHERE id=?').get(result.member.id).gender).toBe(gender);
+    expect((await (await send('/me', { session: entered })).json()).member.gender).toBe(gender);
+    expect(local.sqlite.prepare("SELECT count(*) n FROM site_member_identities WHERE member_id=? AND provider='phone'").get(result.member.id).n).toBe(1);
   });
 });

@@ -3,6 +3,10 @@
 export const SPECIAL_PAYMENT_FIELDS = Object.freeze({
   kind: '결제 구분', name: '특강명', date: '특강일', amount: '특강 금액',
 });
+// These catalog kinds use the existing flat-price payment ledger. Only 특강
+// represents a lesson; the other kinds must never enter a schedule or hours plan.
+export const ONE_OFF_CATALOG_KINDS = Object.freeze(['특강', '교재·자료', '행사', '기타']);
+export const isOneOffCatalogKind = value => ONE_OFF_CATALOG_KINDS.includes(value);
 
 const BASE_TYPES = Object.freeze({
   타이틀: 'title', 학생: 'relation', '수업 종류': 'relation', 전화번호: 'phone_number',
@@ -153,12 +157,13 @@ export function buildSpecialPaymentSchemaPlan(schemaOrProperties) {
 }
 
 /** Catalog rows reuse the existing class-type page ID; no separate ID field/DB. */
-export function checkSpecialClassSchema(schemaOrProperties) {
+export function checkSpecialClassSchema(schemaOrProperties, { includePaymentItems = false } = {}) {
   const properties = propertiesOf(schemaOrProperties), errors = [];
   for (const [name, type] of Object.entries({ ...CLASS_TYPES, 특강일: 'date' })) {
     if (!typeMatches(properties[name], type)) errors.push(`property_type:${name}:${type}`);
   }
-  if (!optionsOf(properties['수업 유형']).some(option => option?.name === '특강')) errors.push('select_options:수업 유형');
+  const names = optionsOf(properties['수업 유형']).map(option => option?.name);
+  if ((includePaymentItems ? ONE_OFF_CATALOG_KINDS : ['특강']).some(name => !names.includes(name))) errors.push('select_options:수업 유형');
   return { ok: errors.length === 0, errors };
 }
 
@@ -169,11 +174,12 @@ export function buildSpecialClassSchemaPlan(schemaOrProperties) {
   }
   if (typeMatches(properties['수업 유형'], 'select')) {
     const options = optionsOf(properties['수업 유형']);
-    if (!options.some(option => option?.name === '특강')) {
+    const missing = ONE_OFF_CATALOG_KINDS.filter(name => !options.some(option => option?.name === name));
+    if (missing.length) {
       patch['수업 유형'] = { select: { options: [...options.map(option => ({ name: option.name,
         ...(option.id ? { id: option.id } : {}), ...(option.color ? { color: option.color } : {}) })),
-      { name: '특강', color: 'default' }] } };
-      propertyChanges.push({ name: '수업 유형', action: 'add_options', options: ['특강'] });
+      ...missing.map(name => ({ name, color: 'default' }))] } };
+      propertyChanges.push({ name: '수업 유형', action: 'add_options', options: missing });
     }
   }
   if (!properties['특강일']) {
@@ -183,7 +189,7 @@ export function buildSpecialClassSchemaPlan(schemaOrProperties) {
   for (const [name, definition] of Object.entries(patch)) {
     projected[name] = { ...properties[name], type: name === '수업 유형' ? 'select' : 'date', ...definition };
   }
-  return { version: 1, ready: checkSpecialClassSchema(properties).ok,
-    readyAfterApply: !blockers.length && checkSpecialClassSchema(projected).ok,
+  return { version: 1, ready: checkSpecialClassSchema(properties, { includePaymentItems: true }).ok,
+    readyAfterApply: !blockers.length && checkSpecialClassSchema(projected, { includePaymentItems: true }).ok,
     blockers, propertyChanges, formulaChanges: [], patch: { properties: patch } };
 }

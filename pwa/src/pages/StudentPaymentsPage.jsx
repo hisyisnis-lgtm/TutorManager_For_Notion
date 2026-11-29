@@ -9,10 +9,10 @@ import PaymentCard from '../components/payments/PaymentCard.jsx';
 import MonthRangeFilter, { yearsOf, filterByMonthRange } from '../components/ui/MonthRangeFilter.jsx';
 import { getPage } from '../api/notionClient.js';
 import { parseStudent } from '../api/students.js';
-import { fetchAllPayments, parsePayment, formatSessions } from '../api/payments.js';
+import { fetchAllPayments, parsePayment, formatSessions, isTimePayment, paymentDisplayAmount } from '../api/payments.js';
 import { formatKRW, formatManwon } from '../utils/dateUtils.js';
 import { useData } from '../context/DataContext.jsx';
-import { TEXT_PRIMARY, TEXT_TERTIARY, STATUS_ERROR_TEXT, BORDER_NEUTRAL, GRAY_200 } from '../constants/theme.js';
+import { TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY, BORDER_NEUTRAL, BG_SECTION_ALT } from '../constants/theme.js';
 
 /**
  * 학생별 결제 내역 — 학생 상세의 '결제 정보 › 자세히'로 진입.
@@ -49,15 +49,16 @@ export default function StudentPaymentsPage() {
   useEffect(() => { load(); }, [load]);
 
   if (loading) return <><PageHeader title="결제" back /><LoadingSpinner /></>;
-  if (error) return <><PageHeader title="결제" back /><ErrorMessage message={error} onRetry={load} /></>;
+  if (error) return <><PageHeader title="결제" back /><ErrorMessage variant="page" message={error} onRetry={load} /></>;
 
   const years = yearsOf(payments.map((p) => p.paymentDate));
   const list = filterByMonthRange(payments, (p) => p.paymentDate, range, years);
 
   // 합계는 **화면에 보이는 목록 그대로** 더한다 — 필터를 걸면 그 기간의 합계가 된다.
   // 결제 시간은 환불 차감분(유효 시간 회차)이 아니라 '결제한 시간' 원값 — 이력 화면이라 있는 그대로.
-  const totalAmount = list.reduce((sum, p) => sum + (p.studentIds.length ? p.paymentAmount : p.actualAmount), 0);
-  const totalHours = list.reduce((sum, p) => sum + (p.sessionCount ?? 0), 0);
+  const totalAmount = list.reduce((sum, p) => sum + paymentDisplayAmount(p), 0);
+  const timePayments = list.filter(isTimePayment);
+  const totalHours = timePayments.reduce((sum, p) => sum + p.sessionCount, 0);
   const totalUnpaid = list.reduce((sum, p) => sum + (p.unpaid ?? 0), 0);
 
   return (
@@ -72,35 +73,31 @@ export default function StudentPaymentsPage() {
       ) : (
         <>
           {years.length > 0 && (
-            <div className="px-4 pt-4">
+            <div className="px-5 pt-5">
               <MonthRangeFilter years={years} value={range} onChange={setRange} />
             </div>
           )}
 
           {/* 합계 — 이력을 훑기 전에 "얼마를 냈고 못 받은 게 있나"를 먼저 */}
-          <div className="px-4 pt-3">
+          <div className="px-5 pt-4">
             <div
               style={{
                 display: 'flex', alignItems: 'center', gap: 12,
-                padding: '12px 16px', borderRadius: 12, background: '#fff',
-                boxShadow: 'var(--shadow-border)',
+                padding: '16px 12px', borderRadius: 12, background: '#fff',
               }}
             >
               <Total label="결제 건수" value={`${list.length}건`} />
-              <Divider />
-              <Total label="결제 시간" value={`${formatSessions(totalHours)}시간`} />
-              <Divider />
+              {timePayments.length > 0 && <Total label="결제 시간" value={`${formatSessions(totalHours)}시간`} />}
               {/* 세 칸을 나눠 쓰는 자리라 원 단위면 잘린다 — 만원 단위로(2026-08-27) */}
               <Total label="결제 금액" value={formatManwon(totalAmount)} />
             </div>
             {totalUnpaid > 0 && (
-              <p className="tabular-nums" style={{ fontSize: 13, fontWeight: 600, color: STATUS_ERROR_TEXT, margin: '8px 0 0' }}>
-                미수금 {formatKRW(totalUnpaid)}
-              </p>
+              <div className="mt-4 rounded-xl px-4 py-4" style={{ background: BG_SECTION_ALT }}><p className="text-base font-semibold">미수금</p><p className="mt-2 text-sm tabular-nums" style={{ color: TEXT_SECONDARY }}>{formatKRW(totalUnpaid)}</p></div>
             )}
           </div>
 
-          <ul className="px-4 pt-4 space-y-3 pb-24">
+          {list.length === 0 && <EmptyState title="조회 결과가 없어요" description="다른 기간을 선택해 보세요." />}
+          <ul className="mx-5 mt-4 rounded-xl bg-white">
             {list.map((p) => (
               <PaymentCard
                 key={p.id}
@@ -119,15 +116,11 @@ export default function StudentPaymentsPage() {
 
 function Total({ label, value }) {
   return (
-    <div style={{ flex: 1, minWidth: 0 }}>
-      <p style={{ fontSize: 11, color: TEXT_TERTIARY, margin: '0 0 2px' }}>{label}</p>
-      <p className="tabular-nums" style={{ fontSize: 14, fontWeight: 700, color: TEXT_PRIMARY, margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+    <div style={{ flex: 1, minWidth: 0, textAlign: 'center' }}>
+      <p className="tabular-nums" style={{ fontSize: 18, fontWeight: 600, color: TEXT_PRIMARY, margin: 0, lineHeight: '28px' }}>
         {value}
       </p>
+      <p style={{ fontSize: 12, color: TEXT_TERTIARY, margin: '2px 0 0', lineHeight: '18px' }}>{label}</p>
     </div>
   );
-}
-
-function Divider() {
-  return <span style={{ width: 1, alignSelf: 'stretch', background: GRAY_200, flexShrink: 0 }} aria-hidden="true" />;
 }

@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
 import { signTypedToken } from '../lib/auth.js';
@@ -12,7 +13,7 @@ const send = (path = `/v1/databases/${DB}/query`, bearer = token) => worker.fetc
   body: JSON.stringify({ page_size: 100 }),
 }), env, ctx);
 
-beforeEach(async () => { token = await signTypedToken(SECRET, 'teacher', 'teacher', 600, { role: 'teacher' }); });
+beforeEach(async () => { token = await teacherSession(env, 600); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('authenticated Notion proxy streaming', () => {

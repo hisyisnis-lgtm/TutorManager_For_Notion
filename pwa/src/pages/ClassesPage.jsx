@@ -1,27 +1,30 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Button } from '../components/shadcn/button';
 import SearchInput from '../components/ui/SearchInput.jsx';
 import SelectField from '../components/ui/SelectField.jsx';
 import { useCachedResource } from '../hooks/useCachedResource.js';
+import useClassMonthSchedule from '../hooks/useClassMonthSchedule.js';
 import dayjs from 'dayjs';
-import { CalendarBlankIcon, CalendarPlusIcon } from '@phosphor-icons/react';
+import { CalendarBlankIcon, PlusIcon, CaretRightIcon } from '@phosphor-icons/react';
 import { BORDER_NEUTRAL } from '../constants/theme.js';
 import { FAB_EXTRA_PB } from '../constants/styles.js';
-import { queryAll } from '../api/notionClient.js';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import ErrorMessage from '../components/ui/ErrorMessage.jsx';
 import EmptyState from '../components/ui/EmptyState.jsx';
 import LoadMoreButton from '../components/ui/LoadMoreButton.jsx';
 import MonthCalendar from '../components/ui/MonthCalendar.jsx';
-import { fetchClassesPage, parseClass, CLASSES_DB } from '../api/classes.js';
+import { fetchClassesPage, parseClass } from '../api/classes.js';
 import { formatTime, formatDuration, KST } from '../utils/dateUtils.js';
 import { useData } from '../context/DataContext.jsx';
 import PullToRefresh from '../components/ui/PullToRefresh.jsx';
 import ClassCard from '../components/classes/ClassCard.jsx';
+import ClassKindSheet from '../components/classes/ClassKindChoice.jsx';
 import MonthRangeFilter, { resolveMonthRange } from '../components/ui/MonthRangeFilter.jsx';
+import { stripEmoji } from '../utils/stringUtils.js';
+import { isSpecialClassType, isOneOffClassType } from '../utils/classTypeKind.js';
 import { ABOVE_BOTTOM_NAV } from '../constants/styles.js';
 
 function getKSTToday() {
@@ -53,9 +56,35 @@ function getDateRange(period) {
 }
 
 export default function ClassesPage() {
-  const { studentNameMap, classTypeMap, classTypes } = useData();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [choosingKind, setChoosingKind] = useState(location.state?.openClassKindChoice === true);
+  const addClassRef = useRef(null);
+  const consumedKindEntry = useRef(null);
+  useEffect(() => {
+    if (location.state?.openClassKindChoice !== true || consumedKindEntry.current === location.key) return;
+    consumedKindEntry.current = location.key;
+    setChoosingKind(true);
+    const nextState = { ...location.state };
+    delete nextState.openClassKindChoice;
+    // 이번 진입 의도만 소비해 뒤로가기 때 같은 선택 시트가 자동으로 열리지 않게 한다.
+    navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, {
+      replace: true, state: Object.keys(nextState).length ? nextState : null,
+    });
+  }, [location.key, location.pathname, location.search, location.hash, location.state, navigate]);
+  const { studentNameMap, studentsReady, classTypeMap, classTypes } = useData();
   const [period, setPeriod] = useState('upcoming');
   const [search, setSearch] = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
+  useEffect(() => {
+    const timeout = setTimeout(() => setSearchTerm(search.trim()), 300);
+    return () => clearTimeout(timeout);
+  }, [search]);
+  const matchingStudentIds = useMemo(() => searchTerm
+    ? Object.entries(studentNameMap).filter(([, name]) => name.toLocaleLowerCase().includes(searchTerm.toLocaleLowerCase())).map(([id]) => id).sort()
+    : undefined, [studentNameMap, searchTerm]);
+  const awaitingStudents = Boolean(searchTerm) && studentsReady === false;
+  const searchPending = search.trim() !== searchTerm;
   const [classTypeFilter, setClassTypeFilter] = useState('');
   // 날짜 범위 필터 (YYYY-MM-DD). 비어있으면 period 기본값 사용.
   const [dateFrom, setDateFrom] = useState('');
@@ -97,7 +126,10 @@ export default function ClassesPage() {
 
   // ── 수업 목록: 필터 조합별로 첫 페이지를 캐시(기억+갱신) → 재방문 즉시 표시.
   //    "더 보기"로 받은 다음 페이지는 라이브로 이어붙인다(extra). 필터가 바뀌면 리셋.
-  const listKey = `classes:list:${period}:${dateFrom}:${dateTo}:${classTypeFilter}`;
+  const listKey = awaitingStudents ? null : `classes:list:${JSON.stringify([period, dateFrom, dateTo, classTypeFilter, searchTerm, matchingStudentIds])}`;
+  const currentListKey = useRef(listKey);
+  currentListKey.current = listKey;
+  const moreRequest = useRef(0);
   const buildRange = () => {
     const range = getDateRange(period);
     return {
@@ -111,6 +143,7 @@ export default function ClassesPage() {
     const data = await fetchClassesPage({
       dateFrom: finalFrom, dateTo: finalTo, cursor: null,
       completedOnly, classTypeId: classTypeFilter || undefined,
+      matchingStudentIds,
     });
     return {
       classes: data.results.map(parseClass),
@@ -123,57 +156,53 @@ export default function ClassesPage() {
   const [pageCursor, setPageCursor] = useState(undefined);
   const [pageHasMore, setPageHasMore] = useState(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [extraKey, setExtraKey] = useState(null);
 
   // 필터 조합(listKey)이 바뀌면 페이지네이션 이어붙임 상태를 초기화.
   useEffect(() => {
+    const requests = moreRequest;
+    requests.current++;
     setExtra([]);
+    setExtraKey(listKey);
     setPageCursor(undefined);
     setPageHasMore(undefined);
+    setLoadingMore(false);
+    return () => { requests.current++; };
   }, [listKey]);
 
-  const firstClasses = listRes.data?.classes ?? [];
-  const classes = useMemo(() => [...firstClasses, ...extra], [firstClasses, extra]);
-  const hasMore = pageHasMore ?? listRes.data?.hasMore ?? false;
-  const nextCursor = pageCursor ?? listRes.data?.nextCursor ?? null;
-  const loading = listRes.loading;
-  const error = listRes.error;
+  const classes = useMemo(() => [...(listRes.data?.classes ?? []), ...(extraKey === listKey ? extra : [])], [listRes.data, extra, extraKey, listKey]);
+  const hasMore = (extraKey === listKey ? pageHasMore : undefined) ?? listRes.data?.hasMore ?? false;
+  const nextCursor = (extraKey === listKey ? pageCursor : undefined) ?? listRes.data?.nextCursor ?? null;
+  const loading = awaitingStudents || searchPending || listRes.loading;
+  const error = awaitingStudents || searchPending ? null : listRes.error;
 
   const loadMore = async () => {
-    if (!nextCursor) return;
+    if (!nextCursor || loadingMore || !listKey || loading) return;
+    const requestKey = listKey, request = ++moreRequest.current;
+    const current = () => currentListKey.current === requestKey && moreRequest.current === request;
     setLoadingMore(true);
     try {
       const { finalFrom, finalTo, completedOnly } = buildRange();
       const data = await fetchClassesPage({
         dateFrom: finalFrom, dateTo: finalTo, cursor: nextCursor,
         completedOnly, classTypeId: classTypeFilter || undefined,
+        matchingStudentIds,
       });
+      if (!current()) return;
       setExtra((prev) => [...prev, ...data.results.map(parseClass)]);
       setPageHasMore(data.has_more);
       setPageCursor(data.next_cursor);
     } catch (e) {
-      toast.error(e.message);
+      if (current()) toast.error(e.message);
     } finally {
-      setLoadingMore(false);
+      if (current()) setLoadingMore(false);
     }
   };
 
   // ── 월별 캘린더: 연-월별로 캐시. 같은 달 재방문 시 즉시 표시.
   //    queryAll: 자동 페이지네이션. 한 달 수업이 100건을 넘어도 월말까지 전부 가져온다.
   const mm = String(calMonth + 1).padStart(2, '0');
-  const calRes = useCachedResource(`classes:cal:${calYear}-${mm}`, async () => {
-    const dd = String(new Date(calYear, calMonth + 1, 0).getDate()).padStart(2, '0');
-    const results = await queryAll(
-      CLASSES_DB,
-      {
-        and: [
-          { property: '수업 일시', date: { on_or_after: `${calYear}-${mm}-01T00:00:00+09:00` } },
-          { property: '수업 일시', date: { on_or_before: `${calYear}-${mm}-${dd}T23:59:59+09:00` } },
-        ],
-      },
-      [{ property: '수업 일시', direction: 'ascending' }],
-    );
-    return (results ?? []).map(parseClass);
-  });
+  const calRes = useClassMonthSchedule(`${calYear}-${mm}`, true);
   const calClasses = calRes.data ?? [];
   const calLoading = calRes.loading;
 
@@ -204,13 +233,11 @@ export default function ClassesPage() {
     setSelectedDay((prev) => (prev === day ? null : day));
   };
 
-  const filteredClasses = classes.filter((cls) => {
-    if (!search.trim()) return true;
-    const names = cls.studentIds.map((id) => studentNameMap[id] || '').join(' ');
-    return names.toLowerCase().includes(search.trim().toLowerCase());
-  });
+  const filteredClasses = classes;
 
   const handleRefresh = async () => {
+    moreRequest.current++;
+    setLoadingMore(false);
     setExtra([]);
     setPageCursor(undefined);
     setPageHasMore(undefined);
@@ -222,109 +249,31 @@ export default function ClassesPage() {
       <PageHeader title="수업 캘린더" />
 
       {/* 월별 캘린더 */}
-      <div className="px-4 pt-4">
-        <MonthCalendar
-          year={calYear}
-          month={calMonth + 1}
-          todayStr={todayStr}
-          classCountMap={classCountMap}
-          selectedDay={selectedDay}
-          onDayClick={handleDayClick}
-          onPrevMonth={prevMonth}
-          onNextMonth={nextMonth}
-          loading={calLoading}
-          onDeselect={() => setSelectedDay(null)}
-          footer={selectedDay !== null && (
-            <div className="mt-3 pt-3 border-t border-gray-100">
-              <p className="text-xs font-semibold text-gray-500 mb-2">
-                {calMonth + 1}월 {selectedDay}일 수업
-              </p>
-              {selectedDayClasses.length === 0 ? (
-                <p className="text-sm text-gray-400 py-1 text-center">수업 없음</p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {selectedDayClasses.map((cls) => {
-                    const names = cls.studentIds
-                      .map((id) => studentNameMap[id])
-                      .filter(Boolean)
-                      .join(', ');
-                    const classType = classTypeMap[cls.classTypeId]?.classType ?? '';
-                    const timeStr = cls.datetime
-                      ? new Date(cls.datetime).toLocaleTimeString('ko-KR', {
-                          timeZone: KST, hour: '2-digit', minute: '2-digit', hour12: false,
-                        })
-                      : '';
-                    const endTimeStr = cls.endTime ? formatTime(cls.endTime) : '';
-                    return (
-                      <li key={cls.id}>
-                        <Link
-                          to={`/classes/${cls.id}`}
-                          className="press flex items-center gap-3 px-3 py-2 rounded-lg bg-gray-50 active:bg-gray-100 transition-[background-color] duration-150 ease-out"
-                        >
-                          <span className="text-xs font-semibold text-gray-900 shrink-0 tabular-nums">
-                            {timeStr}{endTimeStr && `~${endTimeStr}`}
-                          </span>
-                          <div className="flex-1 min-w-0">
-                            <span className="text-sm font-semibold text-gray-800 truncate block">
-                              {names || cls.title || '학생 미정'}
-                            </span>
-                            {(classType || cls.location) && (
-                              <span className="text-xs text-gray-500">
-                                {classType && `${classType} · `}{formatDuration(parseInt(cls.duration))}
-                                {cls.location && ` · ${cls.location}${cls.locationMemo ? ` — ${cls.locationMemo}` : ''}`}
-                              </span>
-                            )}
-                          </div>
-                          {cls.notes && (
-                            <span className="text-xs text-gray-500 shrink-0">{cls.notes}</span>
-                          )}
-                        </Link>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
-          )}
-        />
+      <div className="px-5 pt-5">
+        <MonthCalendar year={calYear} month={calMonth + 1} todayStr={todayStr} classCountMap={classCountMap} selectedDay={selectedDay} onDayClick={handleDayClick} onPrevMonth={prevMonth} onNextMonth={nextMonth} loading={calLoading} onDeselect={() => setSelectedDay(null)} />
       </div>
+      {selectedDay !== null && <div className="mx-5 mt-6 overflow-hidden rounded-xl bg-white px-4">
+        {selectedDayClasses.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">선택한 날짜에는 수업이 없어요.</p> : <ul>{selectedDayClasses.map(cls => {
+          const names = cls.studentIds.map(id => studentNameMap[id]).filter(Boolean).join(', ');
+          const type = classTypeMap[cls.classTypeId]?.title;
+          const title = isSpecialClassType(classTypeMap[cls.classTypeId]) ? cls.title || type : names || cls.title || '학생 미정';
+          return <li key={cls.id} className="border-b border-border last:border-0"><Link to={`/classes/${cls.id}`} className="press flex min-h-[68px] items-start gap-3 py-3">
+            <div className="min-w-0 flex-1"><p className="text-base font-semibold leading-[26px] tabular-nums">{formatTime(cls.datetime)}{cls.endTime && `–${formatTime(cls.endTime)}`} · {title}</p><p className="mt-1 text-sm leading-[22px] text-muted-foreground">{[type, cls.location, cls.duration && formatDuration(parseInt(cls.duration)), stripEmoji(cls.notes || cls.status)].filter(Boolean).join(' · ')}</p></div><CaretRightIcon size={18} weight="bold" className="mt-1 shrink-0 text-muted-foreground" aria-hidden />
+          </Link></li>;
+        })}</ul>}
+      </div>}
 
       {/* 기간 필터 */}
-      <div className="flex gap-2 px-4 pt-4 pb-3">
-        {PERIOD_TABS.map(({ key, label }) => (
-          <button
-            key={key}
-            onClick={() => setPeriod(key)}
-            className={`flex-1 py-3 rounded-full text-sm font-semibold transition-[background-color,color] duration-150 ease-out ${
-              period === key ? 'bg-brand-600 text-white' : 'bg-gray-100 text-gray-600'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+      <div className="mt-6 flex border-b border-border px-5">
+        {PERIOD_TABS.map(({ key, label }) => <button key={key} onClick={() => setPeriod(key)} aria-pressed={period === key} className={`relative flex h-[52px] flex-1 items-center justify-center text-sm ${period === key ? 'font-semibold text-foreground' : 'text-muted-foreground'}`}>{label}{period === key && <span className="absolute bottom-0 h-0.5 w-10 rounded-full bg-foreground" />}</button>)}
       </div>
 
-      {/* 학생 검색 + 수업 종류 */}
-      <div className="px-4 pb-3 space-y-2">
-        <SearchInput
-          placeholder="학생 이름으로 검색"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        {/* '상세 필터' 접이식은 없앴다(2026-08-27) — 안에 든 게 수업 종류 하나뿐이라
-            한 번 더 누르게 할 이유가 없었다. 정밀 날짜(DatePicker 2개)는 월 범위 필터로 대체. */}
-        <SelectField
-          value={classTypeFilter || undefined}
-          onChange={(v) => setClassTypeFilter(v || '')}
-          placeholder="수업 종류 전체"
-          allowClear
-          options={classTypes.map((ct) => ({ value: ct.id, label: ct.title }))}
-        />
-      </div>
-
-      {/* 날짜 범위 — 다른 목록과 같은 공용 필터. 여기서 고른 값은 그대로 Notion 쿼리 조건이 된다 */}
-      <div className="px-4 pb-3">
-        <MonthRangeFilter years={years} value={monthRange} onChange={setMonthRange} />
+      <div className="px-5 pt-4 pb-3 space-y-3">
+        <SearchInput placeholder="학생 이름으로 검색" value={search} onChange={event => setSearch(event.target.value)} />
+        <div className="grid grid-cols-[minmax(88px,0.7fr)_minmax(0,1.3fr)] gap-2">
+          <SelectField aria-label="수업 종류 필터" value={classTypeFilter || undefined} onChange={value => setClassTypeFilter(value || '')} placeholder="전체" allowClear triggerClassName="h-11 border-0 bg-white text-sm font-semibold shadow-none" options={classTypes.filter(type => !isOneOffClassType(type) || isSpecialClassType(type)).map(type => ({ value: type.id, label: type.title }))} />
+          <MonthRangeFilter years={years} value={monthRange} onChange={setMonthRange} />
+        </div>
       </div>
 
       {loading && <LoadingSpinner />}
@@ -335,24 +284,22 @@ export default function ClassesPage() {
           {filteredClasses.length === 0 ? (
             <EmptyState
               icon={<CalendarBlankIcon size={44} weight="thin" style={{ color: BORDER_NEUTRAL }} />}
-              title="수업이 없습니다"
+              title={search.trim() ? `‘${search.trim()}’ 검색 결과가 없어요` : '수업이 없어요'}
               description={
                 search.trim()
-                  ? hasMore
-                    ? '현재 페이지에 결과가 없습니다. "더 보기"로 추가 수업을 불러와 검색해 보세요.'
-                    : '검색 결과가 없습니다.'
+                  ? '다른 학생 이름이나 기간으로 찾아보세요.'
                   : '+ 수업 추가로 새 수업을 등록하세요.'
               }
             />
           ) : (
-            <ul className="px-4 pt-5 space-y-3" style={{ paddingBottom: hasMore ? 12 : FAB_EXTRA_PB }}>
+            <ul className="mx-5 mt-3 overflow-hidden rounded-xl bg-white px-3" style={{ marginBottom: hasMore ? 12 : FAB_EXTRA_PB }}>
               {filteredClasses.map((cls) => (
-                <ClassCard key={cls.id} cls={cls} studentNameMap={studentNameMap} />
+                <ClassCard key={cls.id} cls={cls} classTypeTitle={classTypeMap[cls.classTypeId]?.title} isSpecial={isSpecialClassType(classTypeMap[cls.classTypeId])} studentNameMap={studentNameMap} />
               ))}
             </ul>
           )}
           {hasMore && (
-            <div className="px-4" style={{ paddingBottom: FAB_EXTRA_PB }}>
+            <div className="px-5" style={{ paddingBottom: FAB_EXTRA_PB }}>
               <LoadMoreButton onClick={loadMore} loading={loadingMore} />
             </div>
           )}
@@ -368,16 +315,22 @@ export default function ClassesPage() {
           zIndex: 40,
         }}
       >
-        <Link to="/classes/new">
           <Button
+            ref={addClassRef}
             size="icon"
             aria-label="수업 추가"
+            aria-haspopup="dialog"
+            aria-expanded={choosingKind}
+            onClick={() => setChoosingKind(true)}
             className="h-14 w-14 rounded-full shadow-[shadow:var(--shadow-brand-button)]"
           >
-            <CalendarPlusIcon weight="fill" size={24} />
+            <PlusIcon weight="bold" size={24} />
           </Button>
-        </Link>
       </div>
+      <ClassKindSheet open={choosingKind} onOpenChange={setChoosingKind} returnFocusRef={addClassRef} onSelect={classKind => {
+        setChoosingKind(false);
+        navigate('/classes/new', { state: { classKind } });
+      }} />
     </PullToRefresh>
   );
 }

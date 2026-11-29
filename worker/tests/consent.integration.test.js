@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
@@ -6,7 +7,7 @@ import { signTypedToken } from '../lib/auth.js';
 import { sanitizePath } from '../lib/security.js';
 import { localD1 } from './helpers/localD1.js';
 
-// 이전 ConsentPage에서 이동 전에 추출한 원문. 약정 변경이 아닌 접근 경로 변경인지 비교한다.
+// 승인된 동의서 원문. 접근 경로별 동일 내용과 인증 경계를 비교한다.
 const original = JSON.parse(readFileSync(new URL('./fixtures/consent-financial-terms.original.json', import.meta.url), 'utf8'));
 const secret = 'consent-test-only-secret';
 const studentCode = 'ABCDEF123456';
@@ -32,7 +33,7 @@ afterEach(() => { local.close(); vi.unstubAllGlobals(); });
 describe('동의서 원문의 인증 경계', () => {
   it('본인 학생 세션과 강사 JWT만 원문을 받으며 캐시하지 않는다', async () => {
     const student = await signTypedToken(secret, 'student', `personal:${studentCode}`, 600);
-    const teacher = await signTypedToken(secret, 'teacher', 'teacher', 600, { role: 'teacher' });
+    const teacher = await teacherSession(env, 600);
     for (const [path, token] of [[`/booking/consent/${studentCode}`, student], [`/booking/consent/${studentCode}`, teacher], ['/booking/consent', teacher]]) {
       const response = await call(path, token);
       expect(response.status).toBe(200);
@@ -52,7 +53,7 @@ describe('동의서 원문의 인증 경계', () => {
     for (const token of tokens) {
       const response = await call(`/booking/consent/${studentCode}`, token);
       expect(response.status).toBe(401);
-      expect(await response.text()).not.toMatch(/50,000|할인|환불|forms\.gle/);
+      expect(await response.text()).not.toMatch(/70,000|할인|환불|forms\.gle/);
     }
     const ownStudent = await signTypedToken(secret, 'student', `personal:${studentCode}`, 600);
     expect((await call('/booking/consent', ownStudent)).status).toBe(401);

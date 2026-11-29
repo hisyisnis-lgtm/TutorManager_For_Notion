@@ -1,5 +1,6 @@
 import { queryAll, updatePage, createPage, getPage } from './notionClient.js';
 import { stripEmoji } from '../utils/stringUtils.js';
+import { normalizeStudentGender } from '../utils/studentGender.js';
 import {
   getTitle,
   getRichText,
@@ -41,11 +42,19 @@ export async function markStudentSharedIfEmpty(pageId) {
   return true;
 }
 
+function genderProperty(value) {
+  const gender = normalizeStudentGender(value);
+  if (value != null && value !== '' && !gender) throw new Error('성별 값을 확인해 주세요.');
+  return { select: gender ? { name: gender === 'male' ? '남성' : '여성' } : null };
+}
+
 /** 학생 정보 수정 */
-export async function updateStudent(pageId, { name, phone, email, level, goal, status, memo, bookingCode, vip }) {
+export async function updateStudent(pageId, { name, phone, email, gender, level, goal, status, memo, bookingCode, vip }) {
   const properties = {};
   if (name) properties['이름'] = { title: [{ text: { content: name } }] };
   if (status) properties['상태'] = { select: { name: status } };
+  // 성별을 전달하지 않은 기존 호출은 원본값을 보존한다. null/빈 문자열은 명시적 해제다.
+  if (gender !== undefined) properties['성별'] = genderProperty(gender);
   properties['전화번호'] = phone ? { phone_number: phone } : { phone_number: null };
   properties['이메일'] = email ? { email } : { email: null };
   properties['레벨'] = { rich_text: level ? [{ text: { content: level } }] : [] };
@@ -58,11 +67,12 @@ export async function updateStudent(pageId, { name, phone, email, level, goal, s
 }
 
 /** 학생 생성 */
-export async function createStudent({ name, phone, email, level, goal, status, memo, bookingCode, vip }) {
+export async function createStudent({ name, phone, email, gender, level, goal, status, memo, bookingCode, vip }) {
   const properties = {
     이름: { title: [{ text: { content: name } }] },
     상태: { select: { name: status || '🟢 수강중' } },
   };
+  if (gender !== undefined && gender !== null && gender !== '') properties['성별'] = genderProperty(gender);
   if (phone) properties['전화번호'] = { phone_number: phone };
   if (email) properties['이메일'] = { email };
   if (level) properties['레벨'] = { rich_text: [{ text: { content: level } }] };
@@ -82,6 +92,7 @@ export function parseStudent(page) {
     name: stripEmoji(getTitle(p['이름'], '(이름 없음)')),
     phone: getPhone(p['전화번호']),
     email: getEmail(p['이메일']),
+    gender: normalizeStudentGender(getSelect(p['성별'])),
     level: getRichText(p['레벨']),
     goal: getRichText(p['목표']),
     status: getSelect(p['상태'], ''),

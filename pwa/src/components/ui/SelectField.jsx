@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { MagnifyingGlassIcon, XIcon } from '@phosphor-icons/react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../shadcn/select';
 import { cn } from '@/lib/utils';
@@ -22,7 +22,7 @@ import { TEXT_TERTIARY } from '../../constants/theme.js';
  * 옵션이 적으면 굳이 켜지 말 것 — 입력이 하나 더 생기는 만큼 누를 거리가 늘어난다.
  */
 const EMPTY = '__empty__';
-const toRadix = (v) => (v === '' ? EMPTY : v === null || v === undefined ? undefined : String(v));
+const toRadix = (v, hasEmptyOption = false) => (v === '' && hasEmptyOption ? EMPTY : v === null || v === undefined ? '' : String(v));
 const fromRadix = (v) => (v === EMPTY ? '' : v);
 
 export default function SelectField({
@@ -37,11 +37,15 @@ export default function SelectField({
   className,
   triggerClassName,
   style,
+  name,
+  required,
   ...props
 }) {
   const [query, setQuery] = useState('');
+  const triggerRef = useRef(null);
   const hasValue = value !== undefined && value !== null && value !== '';
   const showClear = allowClear && hasValue && !disabled;
+  const hasEmptyOption = options.some((option) => option.value === '');
   const visible = searchable && query
     ? options.filter((o) => String(o.label).toLowerCase().includes(query.toLowerCase()))
     : options;
@@ -49,14 +53,15 @@ export default function SelectField({
   return (
     <div className={cn('relative', className)} style={style}>
       <Select
-        value={toRadix(value)}
+        value={toRadix(value, hasEmptyOption)}
         onValueChange={(v) => onChange?.(fromRadix(v))}
         disabled={disabled}
-        {...props}
+        name={name}
+        required={required}
       >
         {/* 지우기를 보여줄 땐 캐럿을 숨긴다 — 둘을 나란히 두면 좁은 상자에서 글자를 먹는다.
             antd도 clearable일 때 화살표 자리를 X가 대신했다. */}
-        <SelectTrigger className={cn(showClear && 'pr-11 [&>svg:last-child]:hidden', triggerClassName)}>
+        <SelectTrigger {...props} ref={triggerRef} className={cn(showClear && 'pr-11 [&>svg:last-child]:hidden', triggerClassName)}>
           <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>
@@ -84,7 +89,7 @@ export default function SelectField({
           {visible.length === 0 ? (
             <div className="px-2 py-3 text-center text-sm text-muted-foreground">검색 결과가 없어요</div>
           ) : visible.map((o) => (
-            <SelectItem key={String(o.value)} value={toRadix(o.value)}>
+            <SelectItem key={String(o.value)} value={toRadix(o.value, hasEmptyOption)}>
               {o.label}
             </SelectItem>
           ))}
@@ -96,7 +101,7 @@ export default function SelectField({
         <button
           type="button"
           aria-label="선택 지우기"
-          onClick={() => onChange?.('')}
+          onClick={() => { onChange?.(''); triggerRef.current?.focus(); }}
           className="absolute right-0.5 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-lg"
         >
           <XIcon size={16} weight="bold" style={{ color: TEXT_TERTIARY }} />

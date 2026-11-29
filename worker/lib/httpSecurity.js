@@ -15,6 +15,7 @@ export function isReviewPhotoSubmission(path, method, contentType = '') {
 
 export function requestByteLimit(path, method = 'POST', contentType = '') {
   if (path === '/contact' || path === '/api/site/contact') return 16 * 1024;
+  if (path === '/api/site/error-log') return 32 * 1024;
   if (path === '/api/site/student-app/homework/upload') return MAX_FILE_BYTES + 64 * 1024;
   if (method === 'POST' && /^\/api\/site\/admin\/products\/[a-z0-9][a-z0-9-]{0,79}\/file$/.test(path)) return MAX_FILE_BYTES + 64 * 1024;
   if (method === 'POST' && /^\/api\/site\/admin\/products\/[a-z0-9][a-z0-9-]{0,79}\/(thumbnail|images)$/.test(path)) return 2 * 1024 * 1024 + 64 * 1024;

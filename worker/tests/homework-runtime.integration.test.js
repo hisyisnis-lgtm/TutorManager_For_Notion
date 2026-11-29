@@ -4,6 +4,7 @@ import { build } from 'esbuild';
 import * as miniflare from 'miniflare';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { signTypedToken, verifyTypedToken } from '../lib/auth.js';
+import { createTeacherSession } from '../lib/teacherSessions.js';
 
 // Exercise the actual Worker in workerd, not a Node fetch stub: workerd validates
 // RequestInit before the fail-closed outboundService supplies synthetic responses.
@@ -48,10 +49,10 @@ beforeAll(async () => {
     bundle(source.replace(uploadOption, "$1'error'")),
   ]);
   migration = await readFile(new URL('../migrations/0002_security_state.sql', import.meta.url), 'utf8')
-    + '\n' + await readFile(new URL('../migrations/0011_student_app_access.sql', import.meta.url), 'utf8');
+    + '\n' + await readFile(new URL('../migrations/0011_student_app_access.sql', import.meta.url), 'utf8')
+    + '\n' + await readFile(new URL('../migrations/0042_teacher_sessions.sql', import.meta.url), 'utf8');
   tokens = {
     student: await signTypedToken(SECRET, 'student', `personal:${CODE}`, 600),
-    teacher: await signTypedToken(SECRET, 'teacher', 'teacher', 600, { role: 'teacher' }),
   };
 }, 30_000);
 
@@ -78,6 +79,7 @@ async function start({ negativeControl = false, uploadStatus = 200 } = {}) {
     log: new miniflare.Log(miniflare.LogLevel.NONE),
     bindings: {
       JWT_SECRET: SECRET,
+      AUTH_PASSWORD: 'synthetic-runtime-teacher-password',
       NOTION_TOKEN: 'synthetic-notion',
       NTFY_TOPIC,
       NTFY_TOKEN: 'synthetic-ntfy',
@@ -129,6 +131,7 @@ async function start({ negativeControl = false, uploadStatus = 200 } = {}) {
     : options);
   const database = await runtime.getD1Database('GAME_DB');
   await database.batch(migration.split(';').map(sql => sql.trim()).filter(Boolean).map(sql => database.prepare(sql)));
+  tokens.teacher = await createTeacherSession({ GAME_DB: database, JWT_SECRET: SECRET, AUTH_PASSWORD: 'synthetic-runtime-teacher-password' }, 600);
   // This isolated workerd student is explicitly allowed; production VIP/link
   // records never grant access as a side effect.
   await database.prepare(`INSERT INTO student_app_access(student_id,allowed,revision,granted_at,granted_by,source_batch,last_operation_id)

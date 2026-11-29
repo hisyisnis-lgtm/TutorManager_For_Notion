@@ -1,15 +1,16 @@
 import { createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { fixtureSession } from '../../api/authFixtures.js';
 import { setAuth } from '../../api/authUtils.js';
 import { notifyAuthChange, SENSITIVE_CACHE_TTL } from '../../api/authState.js';
 import { peekCache } from '../../hooks/useCachedResource.js';
 import { queryAll, queryPage } from '../../api/notionClient.js';
 import IncomeSummary from './IncomeSummary.jsx';
+import { formatKRW } from '../../utils/dateUtils.js';
 
 vi.mock('../../api/notionClient.js', () => ({ queryAll: vi.fn(), queryPage: vi.fn() }));
-vi.mock('../../api/payments.js', () => ({ PAYMENTS_DB: 'payments', parsePayment: (payment) => payment }));
+vi.mock('../../api/payments.js', async importOriginal => ({ ...await importOriginal(), PAYMENTS_DB: 'payments', parsePayment: (payment) => payment }));
 vi.mock('../../api/classes.js', () => ({ CLASSES_DB: 'classes', parseClass: (cls) => cls }));
 const fixture = vi.hoisted(() => ({ data: null }));
 vi.mock('../../context/DataContext.jsx', () => ({ useData: () => fixture.data }));
@@ -19,7 +20,7 @@ const student = { id: 'student', name: '가상 학생', status: '🟢 수강중'
 const classType = { id: 'type', title: '개인 수업' };
 const payments = (amount = 300000) => ['2026-09-25', '2026-08-25'].map((paymentDate, index) => ({
   id: `payment-${index}`, studentIds: ['student'], classTypeId: 'type',
-  paymentDate, actualAmount: amount, unitPrice: 50000, discountRate: 0,
+  paymentDate, actualAmount: amount, unitPrice: 50000, discountRate: 0, paymentKind: 'regular', sessionCount: 6,
 }));
 const inputs = (amount = 300000) => ({ payments: payments(amount), futureClasses: [] });
 function context(overrides = {}) {
@@ -48,8 +49,8 @@ describe('결제 예상 수입의 캐시와 준비 상태', () => {
     cache(inputs());
     sessionStorage.setItem('swr_payments:monthSummary', JSON.stringify({ savedAt: Date.now(), value: [] }));
     render(<IncomeSummary />);
-    expect(forecastButton('이번').textContent).toContain('₩300,000');
-    expect(forecastButton().textContent).toContain('₩300,000');
+    expect(forecastButton('이번').textContent).toContain('30만원');
+    expect(forecastButton().textContent).toContain('30만원');
     expect(forecastButton().disabled).toBe(false);
     expect(queryPage).toHaveBeenCalledTimes(2);
   });
@@ -64,10 +65,10 @@ describe('결제 예상 수입의 캐시와 준비 상태', () => {
     await waitFor(() => expect(peekCache(forecastKey)).toEqual(inputs()));
     expect(queryPage).toHaveBeenCalledTimes(2);
     expect(forecastButton().disabled).toBe(true);
-    expect(forecastButton().textContent).not.toContain('₩');
+    expect(forecastButton().textContent).not.toContain('만원');
     fixture.data = context({ classTypes: [{ ...classType, title: '체험수업' }] });
     view.rerender(<IncomeSummary />);
-    expect(forecastButton().textContent).toContain('₩0');
+    expect(forecastButton().textContent).toContain('0원');
     expect(forecastButton().disabled).toBe(false);
     expect(queryPage).toHaveBeenCalledTimes(2);
   });
@@ -75,18 +76,18 @@ describe('결제 예상 수입의 캐시와 준비 상태', () => {
   it('학생 상태·유형이 바뀌면 캐시 입력을 다시 계산하고 활성 학생이 없을 때도 0으로 완료한다', () => {
     cache(inputs());
     const view = render(<IncomeSummary />);
-    expect(forecastButton().textContent).toContain('₩300,000');
+    expect(forecastButton().textContent).toContain('30만원');
     fixture.data = context({ classTypes: [{ ...classType, title: '원데이클래스' }] });
     view.rerender(<IncomeSummary />);
-    expect(forecastButton().textContent).toContain('₩0');
+    expect(forecastButton().textContent).toContain('0원');
     expect(queryPage).toHaveBeenCalledTimes(2);
     fixture.data = context({ students: [{ ...student, status: '⚪ 휴강중' }] });
     view.rerender(<IncomeSummary />);
-    expect(forecastButton().textContent).toContain('₩0');
+    expect(forecastButton().textContent).toContain('0원');
     expect(forecastButton().disabled).toBe(false);
     fixture.data = context();
     view.rerender(<IncomeSummary />);
-    expect(forecastButton().textContent).toContain('₩300,000');
+    expect(forecastButton().textContent).toContain('30만원');
   });
 
   it('입력 재조회가 실패해도 기존 계산액·캐시를 유지한다', async () => {
@@ -95,7 +96,7 @@ describe('결제 예상 수입의 캐시와 준비 상태', () => {
     render(<IncomeSummary />);
     await waitFor(() => expect(queryPage).toHaveBeenCalledTimes(2));
     await act(async () => {});
-    expect(forecastButton().textContent).toContain('₩300,000');
+    expect(forecastButton().textContent).toContain('30만원');
     expect(screen.queryByText('계산 실패 · 새로고침')).toBeNull();
     expect(peekCache(forecastKey)).toEqual(inputs());
   });
@@ -109,8 +110,8 @@ describe('결제 예상 수입의 캐시와 준비 상태', () => {
     await act(async () => ref.current.reload());
     expect(queryPage).toHaveBeenCalledTimes(4);
     expect(queryAll).toHaveBeenCalledTimes(2);
-    expect(forecastButton('이번').textContent).toContain('₩750,000');
-    expect(forecastButton().textContent).toContain('₩600,000');
+    expect(forecastButton('이번').textContent).toContain('75만원');
+    expect(forecastButton().textContent).toContain('60만원');
     expect(peekCache(forecastKey)).toEqual(inputs(600000));
   });
 
@@ -119,20 +120,46 @@ describe('결제 예상 수입의 캐시와 준비 상태', () => {
     queryPage.mockRejectedValue(new Error('첫 예측 조회 실패'));
     render(<IncomeSummary />);
     expect(forecastButton().disabled).toBe(true);
-    expect(forecastButton().textContent).not.toContain('₩300,000');
+    expect(forecastButton().textContent).not.toContain('30만원');
     await waitFor(() => expect(forecastButton().textContent).toContain('계산 실패 · 새로고침'));
-    expect(forecastButton().textContent).not.toContain('₩0');
+    expect(forecastButton().textContent).not.toContain('0원');
     expect(peekCache(forecastKey)).toBeUndefined();
   });
 
   it('유형 준비가 해제된 동안 이전 계산액을 다시 노출하지 않는다', () => {
     cache(inputs());
     const view = render(<IncomeSummary />);
-    expect(forecastButton().textContent).toContain('₩300,000');
+    expect(forecastButton().textContent).toContain('30만원');
     fixture.data = context({ classTypes: [], classTypesReady: false });
     view.rerender(<IncomeSummary />);
     expect(forecastButton().disabled).toBe(true);
-    expect(forecastButton().textContent).not.toContain('₩300,000');
+    expect(forecastButton().textContent).not.toContain('30만원');
+  });
+
+  it('학생 연결 특강과 0시간 결제는 정기 예측 금액·간격과 이번 달 결제 완료 판단에서 제외한다', () => {
+    const flat = { id: 'special', paymentKind: 'special', sessionCount: 0, studentIds: ['student'], classTypeId: 'type',
+      paymentDate: '2026-10-10', actualAmount: 90000, flatAmount: 120000, specialName: '중국 문화 특강' };
+    const legacy = { ...flat, id: 'legacy-group', paymentKind: 'regular', actualAmount: 70000 };
+    cache({ payments: [flat, legacy, ...payments()], futureClasses: [] });
+    render(<IncomeSummary paymentsResource={{ data: [flat, legacy], loading: false }} />);
+    expect(screen.getByRole('button', { name: /이번 달 결제 수입/ }).textContent).toContain('16만원');
+    expect(forecastButton('이번').textContent).toContain('46만원');
+    expect(forecastButton().textContent).toContain('30만원');
+  });
+
+  it('일회성 결제는 확정 수입에만 포함하고 항목명·항목 일자·참가자 이름을 표시한다', () => {
+    const special = { id: 'special', paymentKind: 'special', sessionCount: 0, studentIds: [], classTypeId: 'type',
+      paymentDate: '2026-10-10', actualAmount: 100000, refundAmount: 20000, specialName: '중국 문화 특강', specialDate: '2026-10-15', guestName: '참가자 김하늘' };
+    cache({ payments: [{ ...special, studentIds: ['student'] }], futureClasses: [] });
+    render(<IncomeSummary paymentsResource={{ data: [special], loading: false }} />);
+    expect(forecastButton('이번').textContent).toContain('8만원');
+    expect(forecastButton().textContent).toContain('0원');
+    fireEvent.click(screen.getByRole('button', { name: /이번 달 결제 수입/ }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText('참가자 김하늘')).toBeTruthy();
+    expect(within(dialog).getByText(/중국 문화 특강/)).toBeTruthy();
+    expect(within(dialog).getByText('항목 일자 2026.10.15')).toBeTruthy();
+    expect(within(dialog).getByText(formatKRW(80000))).toBeTruthy();
   });
 });
 
@@ -147,7 +174,7 @@ describe('차트 조회 결과로 월 수입 공유', () => {
       { actualAmount: 700000 },
     ];
     render(<IncomeSummary paymentsResource={{ data, loading: false }} />);
-    expect(screen.getByRole('button', { name: /이번 달 결제 수입/ }).textContent).toContain('₩250,000');
+    expect(screen.getByRole('button', { name: /이번 달 결제 수입/ }).textContent).toContain('25만원');
     expect(queryAll).not.toHaveBeenCalled();
   });
 
@@ -155,9 +182,9 @@ describe('차트 조회 결과로 월 수입 공유', () => {
     cache(inputs());
     render(<IncomeSummary paymentsResource={{ data: undefined, loading: true }} />);
     expect(screen.getByRole('button', { name: /이번 달 결제 수입/ }).textContent).toContain('확인 중');
-    expect(screen.getByRole('button', { name: /이번 달 결제 수입/ }).textContent).not.toContain('₩0');
+    expect(screen.getByRole('button', { name: /이번 달 결제 수입/ }).textContent).not.toContain('0원');
     expect(forecastButton('이번').disabled).toBe(true);
-    expect(forecastButton().textContent).toContain('₩300,000');
+    expect(forecastButton().textContent).toContain('30만원');
     expect(queryAll).not.toHaveBeenCalled();
   });
 
@@ -165,9 +192,9 @@ describe('차트 조회 결과로 월 수입 공유', () => {
     cache(inputs());
     const view = render(<IncomeSummary paymentsResource={{ data: undefined, loading: false, error: '조회 실패' }} />);
     expect(screen.getByRole('button', { name: /이번 달 결제 수입/ }).textContent).toContain('확인 실패');
-    expect(forecastButton('이번').textContent).not.toContain('₩');
+    expect(forecastButton('이번').textContent).not.toContain('만원');
     view.rerender(<IncomeSummary paymentsResource={{ data: [{ paymentDate: '2026-10-11', actualAmount: 50000 }], loading: false, refreshError: '갱신 실패' }} />);
-    expect(screen.getByRole('button', { name: /이번 달 결제 수입/ }).textContent).toContain('₩50,000');
+    expect(screen.getByRole('button', { name: /이번 달 결제 수입/ }).textContent).toContain('5만원');
     expect(queryAll).not.toHaveBeenCalled();
   });
 
@@ -181,6 +208,6 @@ describe('차트 조회 결과로 월 수입 공유', () => {
     expect(queryAll).not.toHaveBeenCalled();
     expect(refresh).not.toHaveBeenCalled();
     expect(queryPage).toHaveBeenCalledTimes(4);
-    expect(forecastButton().textContent).toContain('₩600,000');
+    expect(forecastButton().textContent).toContain('60만원');
   });
 });

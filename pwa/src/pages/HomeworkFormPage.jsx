@@ -31,12 +31,11 @@ import { parseStudent,
   STUDENTS_DB } from '../api/students.js';
 import {
   TEXT_PRIMARY,
-  TEXT_SECONDARY,
   TEXT_TERTIARY,
   BG_APP } from '../constants/theme.js';
 import { ABOVE_BOTTOM_NAV } from '../constants/styles.js';
 
-const LABEL = { fontSize: 14, color: TEXT_SECONDARY, display: 'block', marginBottom: 6, fontWeight: 600 };
+const LABEL = { fontSize: 16, lineHeight: '26px', color: TEXT_PRIMARY, display: 'block', marginBottom: 8, fontWeight: 600 };
 
 function genAssignmentName(title, index) {
   // 한자(\p{Script=Han})도 보존 — 중국어 과외 특성상 "声调练习" 같은 제목이 통째로 지워지면 안 됨
@@ -132,9 +131,9 @@ export default function HomeworkFormPage() {
 
   const handleSubmit = async () => {
     if (savingRef.current || complete) return;
-    if (presetBlocked) { setError('숙제 관리 대상(VIP) 학생이 아니에요.'); return; }
-    if (!studentId) { setError('학생을 선택해주세요.'); return; }
-    if (!title.trim()) { setError('숙제 제목을 입력해주세요.'); return; }
+    if (presetBlocked) { toast.error('학생앱을 제공한 학생에게 숙제를 등록할 수 있어요.'); return; }
+    if (!studentId) { toast.error('학생을 선택해주세요.'); return; }
+    if (!title.trim()) { toast.error('숙제 제목을 입력해주세요.'); document.getElementById('hw-title')?.focus(); return; }
     const auth = captureAuthScope();
     if (!isAuthScopeCurrent(auth)) return;
     const saveId = ++saveIdRef.current;
@@ -208,7 +207,7 @@ export default function HomeworkFormPage() {
 
   // 제출 버튼이 '왜 비활성인지' 말할 수 있게, handleSubmit의 검사 순서를 그대로 문구로 갖는다.
   const blockedReason =
-    presetBlocked ? '숙제 관리 대상(VIP) 학생이 아니에요.'
+    presetBlocked ? '학생앱을 제공한 학생에게 숙제를 등록할 수 있어요.'
     : !studentId ? '학생을 선택해주세요.'
     : !title.trim() ? '숙제 제목을 입력해주세요.'
     : null;
@@ -223,10 +222,10 @@ export default function HomeworkFormPage() {
     <>
       <PageHeader title="숙제 추가" back onBack={handleBack} />
 
-      <div className="px-4 pt-4 space-y-6" style={{ paddingBottom: `calc(${ABOVE_BOTTOM_NAV} + 88px)` }}>
+      <div className="px-5 pt-5 space-y-5" style={{ paddingBottom: `calc(${ABOVE_BOTTOM_NAV} + 88px)` }}>
         {/* 학생 선택 */}
         <div>
-          <label style={LABEL}>학생</label>
+          <label style={LABEL}>학생 *</label>
           {studentsLoadError && (
             <Alert variant="destructive" className="mb-2">
               <WarningCircleIcon size={16} weight="fill" aria-hidden />
@@ -238,8 +237,8 @@ export default function HomeworkFormPage() {
             presetBlocked ? (
               <Alert variant="warning">
                 <WarningIcon size={16} weight="fill" aria-hidden />
-                <AlertTitle>숙제 관리 대상 학생이 아니에요</AlertTitle>
-                <AlertDescription>숙제는 VIP(숙제 관리 대상) 학생에게만 등록할 수 있어요.</AlertDescription>
+                <AlertTitle>학생앱 제공을 먼저 켜 주세요</AlertTitle>
+                <AlertDescription>학생 상세에서 학생앱을 제공하면 숙제 관리도 함께 시작돼요.</AlertDescription>
               </Alert>
             ) : (
               <div style={{ fontSize: 15, fontWeight: 600, color: TEXT_PRIMARY, padding: '8px 0' }}>
@@ -261,9 +260,10 @@ export default function HomeworkFormPage() {
 
         {/* 숙제 제목 */}
         <div>
-          <label htmlFor="hw-title" style={LABEL}>숙제 제목</label>
+          <label htmlFor="hw-title" style={LABEL}>숙제 제목 *</label>
           <Input
             id="hw-title"
+            aria-label="숙제 제목"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="예) 1과 본문 읽기"

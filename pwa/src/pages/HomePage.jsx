@@ -3,19 +3,11 @@ import {
   useEffect,
   useRef,
   useMemo } from 'react';
-import { BellIcon,
-  GearSixIcon,
-  CalendarPlusIcon,
-  CreditCardIcon,
-  NotePencilIcon,
-  CaretRightIcon,
+import { CaretRightIcon,
   CaretDownIcon,
-  CalendarCheckIcon,
-  NotebookIcon } from '@phosphor-icons/react';
+  PlusIcon } from '@phosphor-icons/react';
 import { Link,
   useNavigate } from 'react-router-dom';
-import { Card, CardContent } from '../components/shadcn/card';
-import useEmblaCarousel from 'embla-carousel-react';
 import { useData } from '../context/DataContext.jsx';
 import { queryPage,
   queryAll } from '../api/notionClient.js';
@@ -25,34 +17,24 @@ import { CLASSES_DB,
   parseClass } from '../api/classes.js';
 import { attachLogInfo } from '../api/lessonLogs.js';
 import { formatSessions } from '../api/payments.js';
+import { isSpecialClassType } from '../utils/classTypeKind.js';
 import { HOMEWORK_DB,
   parseHomework } from '../api/homework.js';
 import { CONSULT_DB } from '../constants.js';
 import { STATUS_ACTIVE } from '../api/students.js';
 import { formatShort,
-  formatDateTime,
   formatTime,
   formatDuration,
   KST } from '../utils/dateUtils.js';
 import PullToRefresh from '../components/ui/PullToRefresh.jsx';
-import SectionHeading from '../components/ui/SectionHeading.jsx';
+import { Button } from '../components/shadcn/button';
+import { getInstructorPhoto } from '../utils/instructorProfile.js';
 import PendingClassCard from '../components/home/PendingClassCard.jsx';
 import { usePendingClassState } from '../hooks/usePendingClassState.js';
-import {
-  PRIMARY,
-  PRIMARY_BG,
-  TEXT_PRIMARY,
-  TEXT_SECONDARY,
-  TEXT_TERTIARY,
-  TEXT_DISABLED,
-  STATUS_ERROR_TEXT,
-  STATUS_ERROR_BG,
-  STATUS_WARNING_BG,
-  STATUS_WARNING_BORDER,
-  STATUS_WARNING_TEXT,
-  STATUS_WARNING_TEXT_DARK } from '../constants/theme.js';
-import { BADGE_SMALL } from '../constants/styles.js';
+import { PRIMARY, TEXT_PRIMARY, TEXT_SECONDARY, BG_SECTION_ALT } from '../constants/theme.js';
+import AppIcon from '../components/ui/AppIcon.jsx';
 import { getInstructorName } from './SettingsPage.jsx';
+import './HomePage.css';
 
 // 잔여 시간 부족을 며칠 앞까지 살필지. 좁게 잡아 홈 로딩·Notion 쿼터 부담을 줄인다
 // (주 25건쯤 되는 수업 밀도에서 30일이면 queryAll 2페이지 안쪽).
@@ -73,7 +55,7 @@ function getKSTToday() {
 
 export default function HomePage() {
   const navigate = useNavigate();
-  const { studentNameMap, students, studentsReady, remainingByStudent, refresh: refreshData } = useData();
+  const { studentNameMap, classTypeMap = {}, students, studentsReady, remainingByStudent, refresh: refreshData } = useData();
   // loadShortage가 채우는 수업 인덱스.
   //  firstShortage: 학생별 '가장 이른 시간부족 수업' 일시 — 이미 결제한 시간을 넘긴 경우
   //  lastClass    : 학생별 '가장 늦은 예정 수업' 일시 — 언제까지 커버되는지 알려주는 용도
@@ -81,6 +63,8 @@ export default function HomePage() {
   const [shortageReady, setShortageReady] = useState(false);
   const [consultCount, setConsultCount] = useState(0);
   const [submittedHomework, setSubmittedHomework] = useState([]);
+  const [homeworkReady, setHomeworkReady] = useState(false);
+  const [homeworkError, setHomeworkError] = useState(false);
   const [todayClasses, setTodayClasses] = useState([]);
   const [todayLoading, setTodayLoading] = useState(true);
   const [todayLogsLoading, setTodayLogsLoading] = useState(true);
@@ -130,7 +114,6 @@ export default function HomePage() {
   }, [students, classIndex, remainingByStudent, shortageReady]);
 
   // 피드백 대기 숙제 가로 스크롤 (Embla 자유 스크롤 — 드래그·관성·끝 저항, 마우스+터치)
-  const [hwEmblaRef] = useEmblaCarousel({ dragFree: true, containScroll: 'trimSnaps' });
 
   const today = getKSTToday();
   const pad = n => String(n).padStart(2, '0');
@@ -193,6 +176,7 @@ export default function HomePage() {
   };
 
   const loadSubmittedHomework = async () => {
+    setHomeworkError(false);
     try {
       await swrLoad('home:submittedHw', async () => {
         const data = await queryPage(
@@ -203,9 +187,9 @@ export default function HomePage() {
           20
         );
         return (data?.results ?? []).map(parseHomework);
-      }, setSubmittedHomework);
+      }, (items) => { setSubmittedHomework(items); setHomeworkReady(true); });
     } catch (e) {
-      console.error('[홈] 제출된 숙제 불러오기 오류', e); setLoadFailed(true);
+      console.error('[홈] 제출된 숙제 불러오기 오류', e); setHomeworkError(true); setLoadFailed(true);
     }
   };
 
@@ -351,434 +335,126 @@ export default function HomePage() {
   // 오늘 수업 요약
   const totalMinutes = todayClasses.reduce((sum, cls) => sum + (parseInt(cls.duration) || 0), 0);
 
-  // 숙제 관리는 하단 탭으로 올라갔다. 그 자리에 수업 일지를 둔다 —
-  // 화면·데이터는 진작 있었는데 앱 어디에서도 갈 수 없는 고아 화면이었다(2026-08-24 검수).
-  const QUICK_ACTIONS = [
-    { label: '수업 추가', Icon: CalendarPlusIcon, path: '/classes/new' },
-    { label: '결제 추가', Icon: CreditCardIcon, path: '/payments/new' },
-    { label: '숙제 추가', Icon: NotePencilIcon, path: '/homework/new' },
-    { label: '수업 일지', Icon: NotebookIcon, path: '/logs' },
-  ];
-
-  // 인사 위 오늘 날짜 한 줄 — "오늘 수업 3개"가 어느 날의 이야기인지 화면 안에서 닫히게
-  const todayLabel = new Date().toLocaleDateString('ko-KR', {
-    timeZone: KST, month: 'long', day: 'numeric', weekday: 'long',
-  });
-  // 시간대별 중국어 인사 — 브랜드(중국어)가 하루의 인사를 건넨다.
-  // 실사용 표현만 쓴다(하늘쌤 규칙): 早上好(아침)·你好(낮)·晚上好(저녁).
-  const kstHour = Number(new Date().toLocaleString('en-US', { timeZone: KST, hour: 'numeric', hour12: false }));
-  const cnGreeting = kstHour >= 5 && kstHour < 11 ? '早上好' : kstHour >= 11 && kstHour < 18 ? '你好' : '晚上好';
-  const HANZI_FONT = '"Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Heiti SC", sans-serif';
+  const completedCount = todayClasses.filter(cls => cls.endTime && new Date(cls.endTime).getTime() <= nowMs).length;
+  const remainingMinutes = todayClasses.filter(cls => !cls.endTime || new Date(cls.endTime).getTime() > nowMs).reduce((sum, cls) => sum + (parseInt(cls.duration) || 0), 0);
+  const nextClass = todayClasses.find(cls => !cls.endTime || new Date(cls.endTime).getTime() > nowMs);
+  const instructorPhoto = getInstructorPhoto();
+  const hasTodayClasses = todayClasses.length > 0;
+  const homeActions = [
+    tomorrowPrepCount > 0 && { to: '/home/tomorrow-prep', label: '내일 수업 준비', count: tomorrowPrepCount + '명' },
+    consultCount > 0 && { to: '/consult', label: '미확인 상담 신청', count: consultCount + '건' },
+    { to: '/logs', label: '수업 일지' },
+  ].filter(Boolean);
 
   return (
     <PullToRefresh onRefresh={handleRefresh}>
-      {/* 헤더 */}
-      <div className="px-4 pt-8 pb-2 flex items-start justify-between">
-        <div>
-          <p className="text-[13px] mb-1.5 tabular-nums" style={{ color: TEXT_TERTIARY }}>
-            {todayLabel}
-          </p>
-          <h1 className="text-2xl font-bold tracking-tight break-keep" style={{ color: TEXT_PRIMARY }}>
-            <span className="text-brand-600" style={{ fontFamily: HANZI_FONT }}>{cnGreeting}</span><br />
-            {instructorName ? `${instructorName} 강사님` : '강사님'}
-          </h1>
-        </div>
-        <div className="flex items-center gap-0.5">
-        {/* 알림 버튼 */}
-        <button
-          onClick={() => { setUnreadCount(0); navigate('/notifications'); }}
-          className="p-2 relative text-gray-400 active:text-gray-600 transition-[color] duration-150 ease-out"
-          aria-label="알림"
-        >
-          <BellIcon weight="fill" size={24} />
-          {unreadCount > 0 && (
-            <span
-              className="absolute top-1.5 right-1.5 min-w-[14px] h-3.5 px-0.5 bg-red-500 text-white text-[9px] font-bold rounded-full flex items-center justify-center leading-none tabular-nums"
-              style={{ animation: 'badge-in 300ms cubic-bezier(0.2, 0, 0, 1) both' }}
-            >
-              {unreadCount > 99 ? '99+' : unreadCount}
+      <div data-instructor-home style={{ color: TEXT_PRIMARY }}>
+        <div className="flex h-20 items-center gap-3 px-7 pt-2">
+          <button type="button" onClick={() => navigate('/settings')} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label="강사 프로필 사진과 정보 수정">
+            <span className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-gray-200">
+              {instructorPhoto ? <img src={instructorPhoto} alt="" className="h-full w-full rounded-full object-cover" /> : <span className="absolute inset-0 overflow-hidden rounded-full"><img src="/icons/app/instructor-avatar-head.svg" width={17} height={17} alt="" aria-hidden="true" className="absolute" style={{ left: 15.5, top: 10 }} /><img src="/icons/app/instructor-avatar-shoulder.svg" width={36} height={27} alt="" aria-hidden="true" className="absolute" style={{ left: 6, top: 29 }} /></span>}
+              <span className="absolute -bottom-0.5 -right-0.5 flex h-[17px] w-[17px] items-center justify-center rounded-full border border-gray-300 bg-white"><PlusIcon size={11} weight="bold" /></span>
             </span>
-          )}
-        </button>
-        {/* 설정 버튼 */}
-        <button
-          onClick={() => navigate('/settings')}
-          className="p-2 -mr-1 text-gray-400 active:text-gray-600 transition-[color] duration-150 ease-out"
-          aria-label="설정"
-        >
-          <GearSixIcon weight="fill" size={24} />
-        </button>
-        </div>
-      </div>
-
-      {/* 로드 실패 배너 — 오류를 "수업 없음" 빈 상태로 위장하지 않기 */}
-      {loadFailed && (
-        <div className="px-4 pt-2">
-          <div
-            role="alert"
-            style={{
-              display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12,
-              padding: '10px 14px', borderRadius: 12,
-              background: STATUS_ERROR_BG,
-              color: STATUS_ERROR_TEXT, fontSize: 13, fontWeight: 600,
-            }}
-          >
-            <span>일부 정보를 불러오지 못했어요 — 표시가 실제와 다를 수 있어요.</span>
-            <button
-              type="button"
-              onClick={handleRefresh}
-              className="hit-40"
-              style={{
-                flexShrink: 0, border: 'none', background: 'transparent', cursor: 'pointer',
-                color: STATUS_ERROR_TEXT, fontWeight: 700, fontSize: 13, padding: '6px 4px', minHeight: 32,
-              }}
-            >
-              다시 시도
+            <span className="min-w-0">
+              <span className="block truncate text-[17px] font-semibold leading-6" style={{ color: TEXT_PRIMARY }}>{instructorName ? instructorName + ' 강사님' : '강사님'}</span>
+              <span className="flex items-center gap-1 text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>
+                오늘 수업 <strong className="font-semibold" style={{ color: TEXT_PRIMARY }}>{todayLoading ? '확인 중' : completedCount + '/' + todayClasses.length + '개 종료'}</strong>
+              </span>
+            </span>
+          </button>
+          <div className="-mr-2 flex shrink-0">
+            <button type="button" onClick={() => { setUnreadCount(0); navigate('/notifications'); }} aria-label="알림" className="relative flex h-11 w-11 items-center justify-center" style={{ color: TEXT_SECONDARY }}>
+              <AppIcon name="bell" size={24} tone="muted" />
+              {unreadCount > 0 && <span className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full" style={{ background: PRIMARY }} />}
             </button>
+            <button type="button" onClick={() => navigate('/settings')} aria-label="설정" className="flex h-11 w-11 items-center justify-center" style={{ color: TEXT_SECONDARY }}><AppIcon name="settings" size={24} tone="muted" /></button>
           </div>
         </div>
-      )}
 
-      {/* 빠른 실행 — 타일이 40ms 간격으로 순서대로 떠오르는 캐스케이드 진입 */}
-      <div className="px-4 pt-4 pb-1 grid grid-cols-2 gap-2">
-        {QUICK_ACTIONS.map(({ label, Icon, path }, i) => (
-          <button
-            key={path}
-            type="button"
-            onClick={() => navigate(path)}
-            className="press flex flex-col items-center gap-1.5 py-4 rounded-2xl bg-white active:bg-gray-50 transition-[background-color] duration-150 ease-out"
-            style={{
-              boxShadow: 'var(--shadow-border)',
-              animation: 'fade-in-up 400ms var(--ease-out) both',
-              animationDelay: `${i * 40}ms`,
-            }}
-          >
-            <Icon size={24} weight="fill" color={PRIMARY} />
-            <span className="text-sm font-semibold text-gray-700">{label}</span>
-          </button>
-        ))}
-      </div>
+        <div className="px-7 pb-6 pt-2">
+          <div className="h-1.5 overflow-hidden rounded-full bg-gray-200" role="progressbar" aria-label="오늘 수업 진행" aria-valuemin={0} aria-valuemax={todayClasses.length || 1} aria-valuenow={completedCount}>
+            <div className="h-full rounded-full transition-[width] duration-200" style={{ background: PRIMARY, width: todayClasses.length ? (completedCount / todayClasses.length * 100) + '%' : '0%' }} />
+          </div>
+          <div className="mt-4 grid grid-cols-3 text-center">
+            <div><p className="text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>남은 수업 시간</p><p className="mt-0.5 text-base font-semibold tabular-nums">{todayLoading ? '—' : formatDuration(remainingMinutes)}</p></div>
+            <div><p className="text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>마무리 대기</p><p className="mt-0.5 text-base font-semibold tabular-nums">{todayLoading || todayLogsLoading || !studentsReady ? '—' : recentlyCompleted.length + '건'}</p></div>
+            <div><p className="text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>피드백 대기</p><p className="mt-0.5 text-base font-semibold tabular-nums">{homeworkReady ? submittedHomework.length + '건' : homeworkError ? '확인 필요' : '—'}</p></div>
+          </div>
+        </div>
 
-      {/* 오늘 수업 요약 */}
-      <div
-        className="px-4 pt-3"
-        style={{ animation: 'fade-in-up 400ms cubic-bezier(0.2, 0, 0, 1) both', animationDelay: '80ms' }}
-      >
-        <Card className="rounded-2xl">
-          <CardContent>
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-gray-800">오늘 수업</span>
-            {todayLoading ? (
-              <span className="w-1.5 h-1.5 rounded-full bg-brand-400 animate-pulse" />
-            ) : todayClasses.length > 0 ? (
-              <div className="flex items-center gap-1.5">
-                <span className="text-sm font-semibold tabular-nums" style={{ color: TEXT_PRIMARY }}>
-                  {todayClasses.length}개
+        {loadFailed && <div className="mx-5 mb-5 flex items-center justify-between gap-3 rounded-xl bg-gray-100 px-4 py-3" role="alert">
+          <p className="text-sm leading-[22px]" style={{ color: TEXT_SECONDARY }}>일부 정보를 불러오지 못했어요. 표시가 실제와 다를 수 있어요.</p>
+          <Button variant="ghost" size="sm" className="shrink-0 px-1" onClick={handleRefresh}>다시 시도</Button>
+        </div>}
+
+        <section className="mx-3.5 rounded-[20px] px-3.5 pb-3 pt-2" aria-label="오늘 수업" style={hasTodayClasses ? { background: BG_SECTION_ALT } : undefined}>
+          <div className="mb-1 flex min-h-11 items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold leading-7" style={{ color: TEXT_PRIMARY }}>오늘 수업</h2>
+            <span className="text-xs leading-[18px] tabular-nums" style={{ color: TEXT_SECONDARY }}>{todayLoading ? '확인 중' : '총 ' + formatDuration(totalMinutes)}</span>
+          </div>
+          {todayLoading ? <div className="space-y-2 py-3" aria-label="오늘 수업 불러오는 중">{[0, 1, 2].map(i => <div key={i} className={`h-10 animate-pulse rounded-lg ${hasTodayClasses ? 'bg-gray-200' : 'bg-gray-100'}`} />)}</div> : todayClasses.length ? <ul className="space-y-1">
+            {todayClasses.map(cls => {
+              const names = cls.studentIds.map(id => studentNameMap[id]).filter(Boolean).map(n => n.replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]\s*/gu, '').trim()).join(', ');
+              const ended = cls.endTime && new Date(cls.endTime).getTime() <= nowMs;
+              const active = cls.datetime && new Date(cls.datetime).getTime() <= nowMs && !ended;
+              const status = ended ? '완료' : active ? '진행 중' : cls.id === nextClass?.id ? '다음 수업' : '예정';
+              return <li key={cls.id}><Link to={'/classes/' + cls.id} className="flex min-h-12 items-center gap-3 rounded-lg py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary" style={{ color: TEXT_PRIMARY }}>
+                <span className="w-[104px] shrink-0 text-sm font-semibold tabular-nums">{formatTime(cls.datetime)}{cls.endTime ? '–' + formatTime(cls.endTime) : ''}</span>
+                <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{isSpecialClassType(classTypeMap[cls.classTypeId]) ? cls.title || classTypeMap[cls.classTypeId].title : names || cls.title || (studentsReady ? '학생 미정' : '학생 정보 확인 중')}</span>
+                <span className={`flex w-[104px] shrink-0 items-center justify-end gap-1 text-xs ${!ended && (active || cls.id === nextClass?.id) ? 'font-semibold' : ''}`} style={{ color: !ended && (active || cls.id === nextClass?.id) ? PRIMARY : TEXT_SECONDARY }}>
+                  <span>{status}{ended && cls.duration ? ' · ' + formatDuration(parseInt(cls.duration)) : ''}</span><CaretRightIcon size={16} weight="bold" />
                 </span>
-                <span className="text-gray-300">·</span>
-                <span className="text-xs tabular-nums text-gray-400">총 {formatDuration(totalMinutes)}</span>
-              </div>
-            ) : (
-              <span className="text-xs text-gray-400">없음</span>
-            )}
-          </div>
-          {!todayLoading && todayClasses.length > 0 && (
-            <ul className="mt-2.5 space-y-1">
-              {todayClasses.map((cls) => {
-                const names = cls.studentIds
-                  .map((id) => studentNameMap[id])
-                  .filter(Boolean)
-                  .map((n) => n.replace(/^[\p{Emoji_Presentation}\p{Extended_Pictographic}]\s*/gu, '').trim())
-                  .join(', ');
-                const timeStr = cls.datetime
-                  ? new Date(cls.datetime).toLocaleTimeString('ko-KR', {
-                      timeZone: KST, hour: '2-digit', minute: '2-digit', hour12: false })
-                  : '';
-                const endTimeStr = cls.endTime ? formatTime(cls.endTime) : '';
-                return (
-                  <li key={cls.id}>
-                    {/* 내일 수업 준비와 같은 카드 화면을 오늘치로 연다. 누른 수업의 학생 카드부터
-                        시작하도록 ?student= 를 붙인다(2026-08-27). */}
-                    <Link
-                      to={`/home/today-prep${cls.studentIds?.[0] ? `?student=${cls.studentIds[0]}` : ''}`}
-                      className="press flex items-center gap-3 px-3 py-2 rounded-lg bg-gray-50 active:bg-gray-100 transition-[background-color] duration-150"
-                    >
-                      <span className="text-xs font-semibold tabular-nums shrink-0" style={{ color: TEXT_PRIMARY }}>
-                        {timeStr}{endTimeStr && `~${endTimeStr}`}
-                      </span>
-                      <span className="flex-1 text-sm font-semibold text-gray-800 truncate">
-                        {names || cls.title || (studentsReady ? '학생 미정' : '학생 정보 확인 중')}
-                      </span>
-                      {cls.duration && (
-                        <span className="text-xs tabular-nums text-gray-400 shrink-0">{formatDuration(parseInt(cls.duration))}</span>
-                      )}
-                    </Link>
-                  </li>
-                );
+              </Link></li>;
+            })}
+          </ul> : <div className="py-6 text-center"><p className="text-base font-semibold">{loadFailed ? '오늘 수업을 확인해 주세요' : '오늘 예정된 수업이 없어요'}</p><Button asChild variant="ghost" className="mt-2"><Link to="/classes">수업 캘린더 보기</Link></Button></div>}
+        </section>
+
+        <div className="mt-8 space-y-8 px-7 pb-6">
+          {!todayLoading && !todayLogsLoading && studentsReady && recentlyCompleted.length > 0 && <section>
+            <div className="mb-2 flex items-center justify-between"><h2 className="text-lg font-semibold leading-7" style={{ color: TEXT_PRIMARY }}>마무리할 일</h2><Link to="/home/pending" className="-my-2 flex min-h-11 items-center text-sm font-semibold" style={{ color: TEXT_SECONDARY }}>모두 보기{overflowCount > 0 ? ' +' + overflowCount : ''}</Link></div>
+            <div className="space-y-1">
+              {visiblePending.map(cls => {
+                const names = cls.studentIds.map(id => studentNameMap[id]).filter(Boolean).map(n => n.replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]\s*/gu, '').trim()).join(', ');
+                const s = pendingState[cls.id] || {};
+                return <PendingClassCard key={cls.id} cls={cls} studentName={isSpecialClassType(classTypeMap[cls.classTypeId]) ? cls.title || classTypeMap[cls.classTypeId].title : names} hwDone={!!s.hwDone || (cls.homeworkIds?.length ?? 0) > 0} hwRequired={hwRequiredFor(cls)} compact />;
               })}
-            </ul>
-          )}
-          </CardContent>
-        </Card>
+            </div>
+          </section>}
+
+          {paymentDueRows.length > 0 && <section>
+            <h2 className="text-lg font-semibold leading-7" style={{ color: TEXT_PRIMARY }}>
+              <button type="button" onClick={() => setLowSessionOpen(v => !v)} aria-expanded={lowSessionOpen} className="flex min-h-11 w-full items-center justify-between gap-3 text-left">
+                <span>결제 안내 필요</span><span className="flex items-center gap-2 text-sm font-normal leading-[22px] tabular-nums" style={{ color: TEXT_SECONDARY }}>{paymentDueRows.length}명<CaretDownIcon size={16} weight="bold" className={lowSessionOpen ? 'rotate-180' : ''} /></span>
+              </button>
+            </h2>
+            <div className="reveal" data-open={lowSessionOpen}><div><div className="space-y-1 pt-1">
+              {paymentDueRows.map(row => <Link key={row.id} to={'/students/' + row.id} className="block min-h-16 py-3">
+                <span className="flex items-center justify-between gap-3"><span className="text-base font-semibold">{row.name}</span><CaretRightIcon size={16} weight="bold" style={{ color: TEXT_SECONDARY }} /></span>
+                <span className="mt-1 block text-xs leading-[18px]" style={{ color: TEXT_SECONDARY }}>{row.reason}</span>
+              </Link>)}
+            </div></div></div>
+          </section>}
+
+          {submittedHomework.length > 0 && <section>
+            <div className="mb-2 flex items-center justify-between"><h2 className="text-lg font-semibold leading-7" style={{ color: TEXT_PRIMARY }}>피드백 대기 숙제</h2><Link to="/homework" className="-my-2 flex min-h-11 items-center text-sm font-semibold" style={{ color: TEXT_SECONDARY }}>모두 보기</Link></div>
+            <div className="space-y-1">{submittedHomework.slice(0, 3).map(hw => <Link key={hw.id} to={'/homework/' + hw.id} className="flex min-h-[72px] items-start gap-3 py-3">
+              <AppIcon name="chat" size={24} tone="muted" className="mt-0.5" />
+              <span className="min-w-0 flex-1"><span className="block break-keep text-[15px] font-semibold leading-[22px] [overflow-wrap:anywhere]">{hw.title}</span><span className="mt-1 block break-keep text-[13px] leading-5 [overflow-wrap:anywhere]" style={{ color: TEXT_SECONDARY }}>{hw.studentIds.map(id => studentNameMap[id]).filter(Boolean).join(', ') || '학생'}</span></span><CaretRightIcon size={16} weight="bold" className="shrink-0 self-center" style={{ color: TEXT_SECONDARY }} />
+            </Link>)}</div>
+          </section>}
+
+          <section aria-label="빠른 이동">
+            <h2 className="mb-2 text-lg font-semibold leading-7" style={{ color: TEXT_PRIMARY }}>수업 관리</h2>
+            <div className="space-y-0">
+              {homeActions.map(action => <Link key={action.to} to={action.to} className="flex min-h-14 items-center gap-3 py-3">
+                <span className="min-w-0 flex-1 break-keep text-[15px] font-semibold leading-[22px]" style={{ color: TEXT_PRIMARY }}>{action.label}</span>
+                {action.count && <span className="shrink-0 text-[13px] leading-5" style={{ color: TEXT_SECONDARY }}>{action.count}</span>}
+                <CaretRightIcon size={16} weight="bold" className="shrink-0" style={{ color: TEXT_SECONDARY }} />
+              </Link>)}
+            </div>
+          </section>
+        </div>
       </div>
-
-      {/* 내일 수업 준비 */}
-      {tomorrowPrepCount > 0 && (
-        <div
-          className="px-4 pt-3"
-          style={{ animation: 'fade-in-up 400ms cubic-bezier(0.2, 0, 0, 1) both', animationDelay: '80ms' }}
-        >
-          <button
-            type="button"
-            onClick={() => navigate('/home/tomorrow-prep')}
-            className="block w-full text-left transition-[background-color] duration-150 ease-out"
-            style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
-          >
-            <Card
-              className="rounded-2xl shadow-[shadow:var(--shadow-brand-card)]"
-              style={{ backgroundColor: PRIMARY }}
-            >
-              {/* 오른쪽 캐럿은 시각 무게가 가벼워 좌우 패딩이 같으면 더 떠 보인다 → 아이콘 쪽만 2px 덜 */}
-              <CardContent className="py-3.5 pl-4 pr-3.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <CalendarCheckIcon size={24} weight="fill" color="#ffffff" />
-                  <div>
-                    <span style={{ fontSize: 15, fontWeight: 700, color: '#ffffff' }}>
-                      내일 수업 준비
-                    </span>
-                    <span className="tabular-nums" style={{ fontSize: 13, color: 'rgba(255,255,255,0.8)', marginLeft: 8 }}>
-                      {tomorrowPrepCount}명
-                    </span>
-                  </div>
-                </div>
-                <CaretRightIcon size={20} weight="bold" color="rgba(255,255,255,0.8)" />
-              </div>
-              </CardContent>
-            </Card>
-          </button>
-        </div>
-      )}
-
-      {/* 미확인 무료상담 신청 */}
-      {consultCount > 0 && (
-        <div
-          className="px-4 pt-3"
-          style={{ animation: 'fade-in-up 400ms cubic-bezier(0.2, 0, 0, 1) both', animationDelay: '80ms' }}
-        >
-          <Link
-            to="/consult"
-            className="block"
-          >
-            <Card
-              className="rounded-2xl shadow-[shadow:var(--shadow-danger-border)]"
-              style={{ backgroundColor: STATUS_ERROR_BG }}
-            >
-              <CardContent>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span aria-hidden="true" className="text-lg">📩</span>
-                  <span className="text-sm font-semibold tabular-nums" style={{ color: STATUS_ERROR_TEXT }}>
-                    미확인 상담 신청 {consultCount}건
-                  </span>
-                </div>
-                <span className="text-xs text-gray-400">확인하기 ›</span>
-              </div>
-              </CardContent>
-            </Card>
-          </Link>
-        </div>
-      )}
-
-      {/* 결제 안내가 필요한 학생 — 목록으로 보내지 않고 여기서 바로 누구인지·언제부터인지 펼친다.
-          (필터 없는 /students로 보내면 "몇 명"만 알고 "누구"는 끝내 알 수 없었다.) */}
-      {paymentDueRows.length > 0 && (
-        <div
-          className="px-4 pt-3"
-          style={{ animation: 'fade-in-up 400ms cubic-bezier(0.2, 0, 0, 1) both', animationDelay: '100ms' }}
-        >
-          <Card
-            className="rounded-2xl shadow-[shadow:var(--shadow-warning-border)]"
-            style={{ backgroundColor: STATUS_WARNING_BG }}
-          >
-            {/* 바로 위 '내일 수업 준비'와 같은 뼈대 — 캐럿 쪽만 2px 덜 준다 */}
-            <CardContent className="py-3.5 pl-4 pr-3.5">
-            <button
-              type="button"
-              onClick={() => setLowSessionOpen((v) => !v)}
-              aria-expanded={lowSessionOpen}
-              aria-label={`결제 안내 필요 ${paymentDueRows.length}명 ${lowSessionOpen ? '접기' : '펼치기'}`}
-              className="w-full flex items-center justify-between"
-              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', minHeight: 24, WebkitTapHighlightColor: 'transparent' }}
-            >
-              <div className="flex items-center gap-2.5">
-                {/* 색이 '주의'를 말하니 아이콘은 '무엇에 대한'을 맡는다 — 결제는 앱 전체가 카드 아이콘 */}
-                <CreditCardIcon size={24} weight="fill" color={STATUS_WARNING_TEXT} />
-                <div>
-                  <span style={{ fontSize: 15, fontWeight: 700, color: STATUS_WARNING_TEXT_DARK }}>
-                    결제 안내 필요
-                  </span>
-                  <span className="tabular-nums" style={{ fontSize: 13, color: STATUS_WARNING_TEXT, marginLeft: 8 }}>
-                    {paymentDueRows.length}명
-                  </span>
-                </div>
-              </div>
-              {/* 캐럿만 둔다 — 위 카드가 캐럿 하나인데 여기만 '누구인지 보기 ›'면 둘이 다른 물건으로 보인다.
-                  방향은 ⌄ — 이건 이동이 아니라 펼침이다(오른쪽 화살표는 "페이지가 바뀌나?"로 읽힌다). */}
-              <CaretDownIcon
-                size={20}
-                weight="bold"
-                color={STATUS_WARNING_TEXT}
-                style={{
-                  transform: lowSessionOpen ? 'rotate(180deg)' : 'none',
-                  transitionProperty: 'transform',
-                  transitionDuration: '0.2s',
-                  transitionTimingFunction: 'var(--ease-out)' }}
-              />
-            </button>
-
-            {/* 펼침은 grid-template-rows 트랜지션 — 내용 높이를 몰라도 되고,
-                펼치는 중에 다시 눌러도 그 자리에서 되감긴다(키프레임은 처음부터 다시 시작). */}
-            <div className="reveal" data-open={lowSessionOpen}>
-              <div>
-                <div style={{ marginTop: 10, paddingTop: 4, borderTop: `1px solid ${STATUS_WARNING_BORDER}` }}>
-                {paymentDueRows.map((row) => (
-                  <Link
-                    key={row.id}
-                    to={`/students/${row.id}`}
-                    className="flex items-center justify-between gap-3"
-                    style={{ padding: '10px 0', minHeight: 44, textDecoration: 'none' }}
-                  >
-                    <span
-                      className="text-sm shrink-0"
-                      style={{ color: TEXT_PRIMARY, fontWeight: row.urgent ? 600 : 400 }}
-                    >
-                      {row.name}
-                    </span>
-                    <span
-                      className="text-xs tabular-nums text-right"
-                      style={{ color: row.urgent ? STATUS_WARNING_TEXT_DARK : TEXT_TERTIARY }}
-                    >
-                      {row.reason}
-                    </span>
-                  </Link>
-                ))}
-                </div>
-              </div>
-            </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
-      {/* 수업 마무리 */}
-      {!todayLoading && !todayLogsLoading && studentsReady && recentlyCompleted.length > 0 && (
-        <div
-          className="px-4 pt-6"
-          style={{ animation: 'fade-in-up 400ms cubic-bezier(0.2, 0, 0, 1) both', animationDelay: '120ms' }}
-        >
-          <SectionHeading style={{ marginBottom: 12 }}>수업 마무리</SectionHeading>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {visiblePending.map((cls) => {
-              const names = cls.studentIds
-                .map((id) => studentNameMap[id])
-                .filter(Boolean)
-                .map((n) => n.replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]\s*/gu, '').trim())
-                .join(', ');
-              const s = pendingState[cls.id] || {};
-              return (
-                <PendingClassCard
-                  key={cls.id}
-                  cls={cls}
-                  studentName={names}
-                  hwDone={!!s.hwDone || (cls.homeworkIds?.length ?? 0) > 0}
-                  hwRequired={hwRequiredFor(cls)}
-                />
-              );
-            })}
-            {overflowCount > 0 && (
-              <Link
-                to="/home/pending"
-                className="transition-[background-color] duration-150 ease-out"
-                style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4,
-                  height: 40, borderRadius: 10, background: '#fff',
-                  boxShadow: 'var(--shadow-border)',
-                  color: PRIMARY, fontSize: 13, fontWeight: 600,
-                  textDecoration: 'none' }}
-              >
-                더보기 <span className="tabular-nums">+{overflowCount}</span>
-                <CaretRightIcon size={16} weight="bold" />
-              </Link>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* 제출된 숙제 */}
-      {submittedHomework.length > 0 && (
-        <div
-          className="pt-6"
-          style={{ animation: 'fade-in-up 400ms cubic-bezier(0.2, 0, 0, 1) both', animationDelay: '160ms' }}
-        >
-          <SectionHeading style={{ marginBottom: 12, paddingLeft: 16, paddingRight: 16 }}>
-            피드백 대기 숙제 <span className="tabular-nums" style={{ color: TEXT_PRIMARY }}>{submittedHomework.length}</span>
-          </SectionHeading>
-          <div ref={hwEmblaRef} className="overflow-hidden pull-isolate">
-            <div style={{
-              display: 'flex', gap: 10, padding: '4px 16px 8px 16px' }}>
-            {submittedHomework.map((hw) => {
-              const studentName = hw.studentIds
-                .map((id) => studentNameMap[id])
-                .filter(Boolean)
-                .join(', ')
-                .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
-                .trim();
-              const submitDate = hw.submitDate
-                ? new Date(hw.submitDate).toLocaleString('ko-KR', {
-                    timeZone: KST, month: 'numeric', day: 'numeric',
-                    hour: '2-digit', minute: '2-digit', hour12: false })
-                : null;
-              return (
-                <Link
-                  key={hw.id}
-                  to={`/homework/${hw.id}`}
-                  style={{ flexShrink: 0, textDecoration: 'none', display: 'block' }}
-                  className=""
-                >
-                  <div style={{
-                    width: 136, height: 136, borderRadius: 12, padding: 12,
-                    background: '#fff', boxShadow: 'var(--shadow-border)',
-                    display: 'flex', flexDirection: 'column', justifyContent: 'space-between',
-                    boxSizing: 'border-box' }}>
-                    <div>
-                      <p style={{ fontSize: 15, fontWeight: 700, color: TEXT_PRIMARY, margin: '0 0 4px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {studentName || '—'}
-                      </p>
-                      <p style={{ fontSize: 13, fontWeight: 600, color: TEXT_SECONDARY, margin: 0, lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                        {hw.title}
-                      </p>
-                    </div>
-                    <div>
-                      <span style={{ ...BADGE_SMALL, background: PRIMARY_BG, color: PRIMARY }}>
-                        제출완료
-                      </span>
-                      {submitDate && (
-                        <p style={{ fontSize: 11, color: TEXT_DISABLED, margin: '4px 0 0', fontVariantNumeric: 'tabular-nums' }}>{submitDate}</p>
-                      )}
-                    </div>
-                  </div>
-                </Link>
-              );
-            })}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* '다가오는 수업' 섹션은 제거됐다(2026-08-27 사용자 지시) — 수업 캘린더 탭과 중복.
-          하단 여백은 이 섹션이 들고 있던 pb-24를 대신한다. */}
-      <div className="pb-24" />
     </PullToRefresh>
   );
 }

@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNtfyClient, sendAlert } from '../../01_automation/notion_utils.mjs';
 import worker from '../src/index.js';
@@ -29,6 +30,24 @@ beforeEach(() => {
 afterEach(() => { local?.close(); local = null; vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe('all ntfy publishing requires credentials', () => {
+  it('redacts all diagnostic text fields before first-party student errors reach alert delivery', async () => {
+    local = localD1();
+    const env = { GAME_DB: local.db, JWT_SECRET: 'test-store-key', SITE_ORIGIN: 'https://site.fixture.invalid',
+      NTFY_TOPIC_WARN: 'private-fixture', NTFY_TOKEN: fakeKey };
+    guardWorkerFetch();
+    const response = await worker.fetch(new Request('https://worker.test/api/site/error-log', {
+      method: 'POST', headers: { Origin: env.SITE_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'password="synthetic multi word"', source: '/script.js?token=source-secret',
+        stack: 'Bearer stack-secret', url: 'https://site.fixture.invalid/personal/ABCDEFGH12345678?code=url-secret',
+        studentToken: 'NEVERSENDSTUDENT', userAgent: 'email@fixture.invalid' }),
+    }), env, { waitUntil: promise => promise.catch(() => {}) });
+    expect(response.status).toBe(200);
+    expect(fetch).toHaveBeenCalledOnce();
+    const payload = JSON.parse(fetch.mock.calls[0][1].body);
+    expect(payload.message).not.toMatch(/synthetic multi word|source-secret|stack-secret|url-secret|NEVERSENDSTUDENT|ABCDEFGH12345678|email@fixture/);
+    expect(payload.message).toContain('[redacted]');
+    expect(fetch.mock.calls[0][0]).toBe('https://ntfy.sh');
+  });
   it('legacy automation client and every alert level attach authentication', async () => {
     await createNtfyClient('private-general', fakeKey)('test', 'isolated message');
     for (const level of ['info', 'warn', 'critical', 'digest']) await sendAlert({ level, title: 'test', message: 'isolated message' });
@@ -105,12 +124,12 @@ describe('all ntfy publishing requires credentials', () => {
     const payload = JSON.parse(fetch.mock.calls[0][1].body);
     expect(payload).toEqual({
       topic: 'public-fixture', title: '⚠️ PWA 클라이언트 에러',
-      message: '📍 https://app.test/personal/SECR...CODE\n💬 private-client-diagnostic 김학생 01012345678 50000원 /personal/SECR...CODE\n📄 https://attacker.invalid/leak\n🌐 ',
+      message: '📍 https://app.test/personal/SECR...CODE\n💬 private-client-diagnostic 김학생 [phone] 50000원 /personal/SECR...CODE\n📄 https://attacker.invalid/leak\n🌐 ',
       priority: 3, tags: ['warning', 'client'],
     });
     expect(fetch.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${fakeKey}`);
     expect(fetch.mock.calls[0][1].redirect).toBe('manual');
-    expect(payload.message).not.toMatch(/SECRETCODE|never-log-secret/);
+    expect(payload.message).not.toMatch(/SECRETCODE|never-log-secret|01012345678/);
     expect(await response.text()).not.toMatch(/public-fixture|private-client-diagnostic|fake-notification-key/);
     expect(JSON.stringify([...console.error.mock.calls, ...console.log.mock.calls])).not.toMatch(/public-fixture|private-client-diagnostic|김학생|01012345678|SECRETCODE|never-log-secret/);
   });
@@ -207,7 +226,7 @@ describe('all ntfy publishing requires credentials', () => {
     expect((await invoke()).status).toBe(401);
     const student = await signTypedToken(env.JWT_SECRET, 'student', 'personal:STUDENTCODE', 3600);
     expect((await invoke(student)).status).toBe(401);
-    const teacher = await signTypedToken(env.JWT_SECRET, 'teacher', 'teacher', 3600, { role: 'teacher' });
+    const teacher = await teacherSession(env, 3600);
     expect((await invoke(teacher, 'https://untrusted.invalid')).status).toBe(403);
     expect(fetch).not.toHaveBeenCalled();
     fetch.mockResolvedValueOnce(new Response(`${JSON.stringify({ event: 'message', title: '일일 리포트', message: '김학생 10:00\n숙제 확인', topic: env.NTFY_TOPIC, token: fakeKey })}\n`));

@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
+import EmptyState from '../ui/EmptyState.jsx';
 import { Button } from '../shadcn/button';
 import { Card, CardContent } from '../shadcn/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../shadcn/dialog';
@@ -90,7 +91,7 @@ const PendingStudentMembers = forwardRef(function PendingStudentMembers({ search
     await Promise.allSettled([load(), onApproved?.()]);
   }
 
-  return <section className="px-4 pt-5" aria-labelledby="student-members-heading">
+  return <section className="px-5 pt-5" aria-labelledby="student-members-heading">
     <h2 id="student-members-heading" style={{ ...SECTION_HEADING, marginBottom: 4 }}>학생앱 승인 대기</h2>
     <p className="text-xs leading-relaxed mb-3" style={{ color: TEXT_SECONDARY }}>홈페이지 가입 계정을 기존 학생에 연결하거나 학생앱 사용을 허용할 수 있어요.</p>
     {error ? <div role="alert" className="rounded-lg p-4 space-y-2" style={{ background: GRAY_100 }}>
@@ -98,16 +99,16 @@ const PendingStudentMembers = forwardRef(function PendingStudentMembers({ search
       <Button variant="outline" onClick={() => load()}>다시 시도</Button>
     </div> : <>
       {loading && !current && <p role="status" className="text-sm py-3" style={{ color: TEXT_SECONDARY }}>가입한 학생을 확인하고 있어요.</p>}
-      {current && members.length === 0 && <p className="text-sm py-3" style={{ color: TEXT_SECONDARY }}>{search.trim() ? '검색한 승인 대기 학생이 없어요.' : '승인을 기다리는 학생이 없어요.'}</p>}
+      {current && members.length === 0 && <EmptyState title={search.trim() ? '검색한 승인 대기 학생이 없어요.' : '승인을 기다리는 학생이 없어요.'} description={search.trim() ? '다른 이름이나 연락처로 검색해 보세요.' : '가입한 학생은 이곳에서 확인할 수 있어요.'} />} 
       <ul className="space-y-3">
-        {members.map(member => <li key={member.id}><Card><CardContent className="p-4 space-y-3">
+        {members.map((member, index) => <li key={member.id}><Card className="border-0 shadow-none"><CardContent className="p-4 space-y-3">
           <div className="min-w-0">
             <p className="font-semibold text-base" style={{ color: TEXT_PRIMARY }}>{member.name}</p>
             <p className="text-sm mt-1 break-words" style={{ color: TEXT_SECONDARY }}>{[member.phone, member.email].filter(Boolean).join(' · ') || '연락처 미등록'}</p>
             {joinDate(member.createdAt) && <p className="text-xs mt-1" style={{ color: TEXT_SECONDARY }}>{joinDate(member.createdAt)}</p>}
           </div>
           {['creating', 'created', 'unknown'].includes(member.enrollment?.state) && <p className="text-xs leading-relaxed" style={{ color: TEXT_SECONDARY }}>학생 등록 결과를 확인해야 해요. 다시 확인해도 학생이 중복 등록되지 않아요.</p>}
-          <Button block variant={['creating', 'created', 'unknown'].includes(member.enrollment?.state) ? 'outline' : 'default'} onClick={() => setSelected({ member, auth: captureAuthScope() })}>
+          <Button block variant={['creating', 'created', 'unknown'].includes(member.enrollment?.state) ? 'outline' : index === 0 ? 'default' : 'outline'} onClick={() => setSelected({ member, auth: captureAuthScope() })}>
             {['creating', 'created', 'unknown'].includes(member.enrollment?.state) ? '학생 등록 상태 확인' : '학생앱 사용 허용'}
           </Button>
           {!member.enrollment && !attempts.current.has(member.id) && <Button block variant="outline" onClick={() => setSelected({ member, accountOnly: true, auth: captureAuthScope() })}>

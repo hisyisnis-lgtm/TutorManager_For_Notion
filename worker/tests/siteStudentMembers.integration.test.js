@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { readFileSync } from 'node:fs';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
@@ -6,13 +7,14 @@ import { SITE_LEDGER_DATABASES } from '../lib/siteNotionSync.js';
 import { readStudentAppAccess, writeStudentAppAccess } from '../lib/studentAppAccess.js';
 import { linkSiteStudentMember } from '../lib/siteStudentMembers.js';
 import { siteD1 } from './helpers/siteD1.js';
+import { fixturePhoneEnvironment, verifiedSignupPhone } from './helpers/siteSignupPhone.js';
 
 const ORIGIN = 'http://localhost:4323', TEACHER_ORIGIN = 'http://localhost:5173';
 const STUDENT = '11111111-1111-4111-8111-111111111111', OTHER = '22222222-2222-4222-8222-222222222222';
 const PASSWORD = 'Synthetic-student-member42', TOKEN = 'ABCDEFGH1234';
 const compact = id => id.replaceAll('-', '').toLowerCase();
 const cookie = response => response.headers.get('Set-Cookie')?.split(';')[0];
-let local, env, teacher, mail, pages, createCount, queryCount, loseCreateResponse, createBarrier, loseVipResponse, vipWrites;
+let local, env, teacher, mail, pages, createCount, queryCount, loseCreateResponse, createBarrier, loseVipResponse, vipWrites, loseGenderResponse, genderWrites;
 const ctx = { waitUntil: promise => promise.catch(() => {}) };
 const send = (path, { method = 'GET', body, session, admin = false, authorization, headers = {}, origin } = {}) => worker.fetch(new Request(`${ORIGIN}/api/site${path}`, {
   method, headers: { Origin: origin || (admin ? TEACHER_ORIGIN : ORIGIN), 'CF-Connecting-IP': '198.51.100.113',
@@ -26,15 +28,16 @@ const approve = (id, body, options = {}) => send(`/admin/student-members/${id}/a
 function studentPage(id = STUDENT, code = TOKEN) {
   return { object: 'page', id, parent: { database_id: SITE_LEDGER_DATABASES.student }, properties: {
     이름: { title: [{ text: { content: '기존 학생' } }] }, '예약 코드': { rich_text: [{ text: { content: code } }] },
+    성별: { type: 'select', select: null },
     상태: { select: { name: '🟡 일시중단' } }, VIP: { id: 'D%3D%7DP', type: 'checkbox', checkbox: true }, '잔여 시간 회차': { formula: { number: 8 } },
   } };
 }
 function seedMember({ status = 'active', name = '김회원', provider = 'kakao', terms = '2026-10-15', privacy = '2026-10-15',
-  createdAt = '2026-10-15T03:00:00.000Z', email = 'member@fixture.invalid', phone = '01012345678' } = {}) {
+  createdAt = '2026-10-15T03:00:00.000Z', email = 'member@fixture.invalid', phone = '01012345678', gender = null } = {}) {
   const id = crypto.randomUUID();
   local.sqlite.prepare(`INSERT INTO site_members(id,status,name,nickname,email,phone,provider,provider_subject,member_code,customer_key,
-    terms_accepted_at,privacy_accepted_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(id, status, name, name, email, phone, provider, crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), terms, privacy, createdAt, createdAt);
+    terms_accepted_at,privacy_accepted_at,created_at,updated_at,gender) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(id, status, name, name, email, phone, provider, crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), terms, privacy, createdAt, createdAt, gender);
   return id;
 }
 async function memberSession(id) {
@@ -43,7 +46,13 @@ async function memberSession(id) {
   local.sqlite.prepare('UPDATE site_sessions SET member_id=? WHERE id=?').run(id, row.id);
   return session;
 }
-async function signup() {
+async function administratorSession() {
+  const started = await send('/admin/session'), anonymous = { cookie: cookie(started), ...(await started.json()) };
+  const entered = await send('/admin/auth/login', { method: 'POST', session: anonymous, body: { password: PASSWORD } });
+  expect(entered.status).toBe(200);
+  return { cookie: cookie(entered), ...(await entered.json()) };
+}
+async function signup(gender) {
   const initial = await send('/session'), session = { cookie: cookie(initial), ...(await initial.json()) };
   const requested = await send('/auth/email/request', { method: 'POST', session, body: { email: 'signup@fixture.invalid' } });
   expect(requested.status).toBe(200);
@@ -51,26 +60,27 @@ async function signup() {
     challengeId: (await requested.json()).challengeId, code: mail.at(-1).text.match(/\b\d{6}\b/)[0],
   } });
   expect(verified.status).toBe(200);
+  const phoneProof = await verifiedSignupPhone({ env, session, phone: '01098765432' });
   const response = await send('/auth/signup', { method: 'POST', session, body: {
-    registrationToken: (await verified.json()).registrationToken, password: PASSWORD, passwordConfirm: PASSWORD,
-    name: '홍가입', phone: '01098765432', nickname: '가입자', termsAccepted: true, privacyAccepted: true,
+    registrationToken: (await verified.json()).registrationToken, ...phoneProof, password: PASSWORD, passwordConfirm: PASSWORD,
+    name: '홍가입', nickname: '가입자', termsAccepted: true, privacyAccepted: true, gender,
   } });
   expect(response.status).toBe(201);
   return { cookie: cookie(response), ...(await response.json()) };
 }
 beforeEach(async () => {
-  local = siteD1();
+  local = siteD1({ signupPhoneAuth: true });
   for (const migration of ['0011_student_app_access.sql', '0014_site_admin_sessions.sql']) {
     local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   }
-  env = { GAME_DB: local.db, SITE_ENVIRONMENT: 'development', SITE_ORIGIN: ORIGIN,
+  env = fixturePhoneEnvironment({ GAME_DB: local.db, SITE_ENVIRONMENT: 'development', SITE_ORIGIN: ORIGIN,
     SITE_SESSION_SECRET: 'synthetic-student-site-session-secret32', SITE_PASSWORD_SECRET: 'synthetic-student-password-pepper-32',
     JWT_SECRET: 'synthetic-student-teacher-secret', SITE_ADMIN_ENABLED: 'true', AUTH_PASSWORD: PASSWORD,
     SITE_EMAIL_FROM: 'sender@fixture.invalid', SITE_EMAIL: { send: async message => { mail.push(message); return { messageId: 'fixture' }; } },
-    NOTION_TOKEN: 'synthetic-notion-only' };
-  teacher = await signTypedToken(env.JWT_SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+    NOTION_TOKEN: 'synthetic-notion-only' });
+  teacher = await teacherSession(env, 600);
   mail = []; pages = new Map([[compact(STUDENT), studentPage()], [compact(OTHER), studentPage(OTHER, 'IJKLMNOP5678')]]);
-  createCount = 0; queryCount = 0; loseCreateResponse = false; createBarrier = null; loseVipResponse = false; vipWrites = [];
+  createCount = 0; queryCount = 0; loseCreateResponse = false; createBarrier = null; loseVipResponse = false; vipWrites = []; loseGenderResponse = false; genderWrites = [];
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubGlobal('fetch', vi.fn(async (raw, options = {}) => {
     const url = new URL(raw), method = options.method || 'GET';
@@ -86,15 +96,25 @@ beforeEach(async () => {
     }
     if (url.pathname === `/v1/databases/${SITE_LEDGER_DATABASES.student}/query` && method === 'POST') {
       queryCount++;
-      const code = JSON.parse(options.body).filter.rich_text.equals;
+      const input = JSON.parse(options.body);
+      if (input.filter.property === '이름') return Response.json({ results: [...pages.values()].slice(0, input.page_size) });
+      const code = input.filter.rich_text.equals;
       const results = [...pages.values()].filter(page => (page.properties['예약 코드']?.rich_text || []).map(part => part.plain_text ?? part.text?.content ?? '').join('') === code);
       return Response.json({ results: results.slice(0, 2), has_more: results.length > 2 });
     }
     const match = url.pathname.match(/^\/v1\/pages\/([^/]+)$/);
     if (match && method === 'PATCH' && pages.has(compact(match[1]))) {
-      const target = JSON.parse(options.body).properties.VIP.checkbox; vipWrites.push(target);
-      pages.get(compact(match[1])).properties.VIP.checkbox = target;
-      if (loseVipResponse) throw new Error('Synthetic VIP response lost');
+      const properties = JSON.parse(options.body).properties;
+      if (properties.VIP) {
+        const target = properties.VIP.checkbox; vipWrites.push(target);
+        pages.get(compact(match[1])).properties.VIP.checkbox = target;
+        if (loseVipResponse) throw new Error('Synthetic VIP response lost');
+      }
+      if (properties.성별) {
+        genderWrites.push(properties.성별.select.name);
+        pages.get(compact(match[1])).properties.성별 = properties.성별;
+        if (loseGenderResponse) throw new Error('Synthetic gender response lost');
+      }
       return Response.json(pages.get(compact(match[1])));
     }
     if (match && method === 'GET') return pages.has(compact(match[1])) ? Response.json(pages.get(compact(match[1]))) : Response.json({ object: 'error' }, { status: 404 });
@@ -111,7 +131,7 @@ describe('one common member account with explicit teacher approval', () => {
     expect(data.members).toHaveLength(1);
     expect(data.members[0]).toMatchObject({ id: session.member.id, name: '홍가입', email: 'signup@fixture.invalid', provider: 'email', enrollment: null });
     expect(JSON.stringify(data)).not.toMatch(/password|hash|customerKey|memberCode|registrationToken/i);
-    expect(await (await send('/student-app/context', { session })).json()).toEqual({ allowed: false, reason: 'not_linked' });
+    expect(await (await send('/student-app/context', { session })).json()).toEqual({ allowed: false, authKind: 'member', reason: 'not_linked' });
     const input = { mode: 'new', idempotencyKey: crypto.randomUUID() }, response = await approve(session.member.id, input);
     expect(response.status).toBe(200);
     const granted = await response.json();
@@ -128,7 +148,7 @@ describe('one common member account with explicit teacher approval', () => {
     expect(local.sqlite.prepare('SELECT COUNT(*) n FROM site_orders').get().n).toBe(0);
     expect(local.sqlite.prepare('SELECT COUNT(*) n FROM student_app_access_events').get().n).toBe(1);
     await writeStudentAppAccess(env, granted.studentId, { allowed: false, expectedRevision: 1 });
-    expect(await (await send('/student-app/context', { session })).json()).toEqual({ allowed: false, reason: 'not_provided' });
+    expect(await (await send('/student-app/context', { session })).json()).toEqual({ allowed: false, authKind: 'member', reason: 'not_provided' });
     const retry = await approve(session.member.id, input);
     expect(retry.status).toBe(409); expect((await retry.json()).code).toBe('access_revision_changed');
     expect(await readStudentAppAccess(env, granted.studentId)).toMatchObject({ allowed: false, revision: 2 });
@@ -139,10 +159,7 @@ describe('one common member account with explicit teacher approval', () => {
     const id = seedMember(), session = await memberSession(id), body = { mode: 'new', idempotencyKey: crypto.randomUUID() };
     expect((await list('', { admin: false })).status).toBe(401);
     expect((await list('', { admin: false, session })).status).toBe(401);
-    const started = await send('/admin/session'), anonymous = { cookie: cookie(started), ...(await started.json()) };
-    const entered = await send('/admin/auth/login', { method: 'POST', session: anonymous, body: { password: PASSWORD } });
-    expect(entered.status).toBe(200);
-    const administrator = { cookie: cookie(entered), ...(await entered.json()) };
+    const administrator = await administratorSession();
     expect((await list('', { admin: false, session: administrator })).status).toBe(401);
     expect((await approve(id, body, { admin: false, session: administrator })).status).toBe(401);
     const game = await signTypedToken(env.JWT_SECRET, 'game', 'fixture-game-user', 600);
@@ -175,6 +192,90 @@ describe('one common member account with explicit teacher approval', () => {
       expect(response.status).toBe(404); expect((await response.json()).code).toBe('member_unavailable');
     }
     expect(fetch).not.toHaveBeenCalled(); expect(local.sqlite.prepare('SELECT COUNT(*) n FROM site_student_enrollments').get().n).toBe(0);
+  });
+});
+
+describe('website administrator member linking and student-app permission', () => {
+  const linkPath = id => `/admin/members/${id}/student-link`;
+  const accessPath = studentId => `/admin/student-app/access/${studentId}`;
+
+  it('limits roster contact data to eligible member linking requests and safe matching students', async () => {
+    const id = seedMember(), member = await memberSession(id), admin = await administratorSession();
+    expect((await send(linkPath(id), { session: member })).status).toBe(401);
+    expect((await send(linkPath(id), { session: admin, origin: TEACHER_ORIGIN })).status).toBe(403);
+    expect((await send(linkPath(seedMember({ status: 'pending' })), { session: admin })).status).toBe(404);
+    expect((await send(`${linkPath(id)}?query=x`, { session: admin })).status).toBe(400);
+    const initial = await send(linkPath(id), { session: admin });
+    expect(initial.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await initial.json()).toEqual({ member: { id, name: '김회원', phone: '01012345678', email: 'member@fixture.invalid' },
+      student: null, verified: false, candidates: [] });
+    expect(queryCount).toBe(0);
+
+    await linkSiteStudentMember(env, seedMember(), OTHER);
+    const candidate = pages.get(compact(STUDENT));
+    candidate.id = compact(STUDENT).toUpperCase();
+    candidate.properties.전화번호 = { phone_number: '01011112222' };
+    candidate.properties.이메일 = { email: 'student@fixture.invalid' };
+    for (const props of [{ archived: true }, { in_trash: true }, { parent: { database_id: SITE_LEDGER_DATABASES.payment } }]) {
+      const fixtureId = crypto.randomUUID();
+      pages.set(compact(fixtureId), Object.assign(studentPage(fixtureId), props));
+    }
+    const response = await send(`${linkPath(id)}?query=${encodeURIComponent('기존 학생')}`, { session: admin });
+    expect(response.status).toBe(200);
+    expect((await response.json()).candidates).toEqual([{ id: STUDENT, name: '기존 학생', phone: '01011112222', email: 'student@fixture.invalid' }]);
+    const queryCall = fetch.mock.calls.find(([url]) => new URL(url).pathname.endsWith('/query'));
+    expect(JSON.parse(queryCall[1].body)).toEqual({ filter: { property: '이름', title: { contains: '기존 학생' } }, page_size: 15 });
+  });
+
+  it('confirms an existing link without granting access, then allows only a separate same-origin CSRF-verified permission change', async () => {
+    const id = seedMember(), admin = await administratorSession();
+    local.sqlite.prepare("INSERT INTO site_student_links VALUES(?,?,'2026-10-14','legacy')").run(id, compact(STUDENT));
+    const readLink = () => send(linkPath(id), { session: admin });
+    expect(await (await readLink()).json()).toMatchObject({ student: { id: STUDENT }, verified: false });
+    expect((await send(accessPath(STUDENT), { session: admin })).status).toBe(409);
+    const post = (studentId, session = admin) => send(linkPath(id), { method: 'POST', session, body: { studentId } });
+    expect((await post(STUDENT, { cookie: admin.cookie })).status).toBe(403);
+    expect((await post(OTHER)).status).toBe(409);
+    expect(await (await post(STUDENT)).json()).toEqual({ ok: true });
+    expect(await (await readLink()).json()).toMatchObject({ student: { id: STUDENT }, verified: true });
+    expect(vipWrites).toEqual([]);
+    expect(await readStudentAppAccess(env, STUDENT)).toMatchObject({ allowed: false, revision: 0 });
+    expect((await send(accessPath(OTHER), { admin: true })).status).toBe(200);
+    expect((await send(accessPath(OTHER), { session: admin })).status).toBe(409);
+    const put = (allowed, expectedRevision, { session = admin, expectedMemberId = id } = {}) => send(accessPath(STUDENT), {
+      method: 'PUT', body: { allowed, expectedRevision, expectedMemberId }, session,
+    });
+    expect((await put(true, 0, { session: { cookie: admin.cookie } })).status).toBe(403);
+    const wrongOwner = await put(true, 0, { expectedMemberId: seedMember() });
+    expect(wrongOwner.status).toBe(409);
+    expect((await wrongOwner.json()).code).toBe('verified_student_link_required');
+    expect((await send(accessPath(STUDENT), { method: 'PUT', body: { allowed: true, expectedRevision: 0 }, session: admin })).status).toBe(400);
+    expect((await send(accessPath(STUDENT), { method: 'PUT', body: { allowed: true, expectedRevision: 0, expectedMemberId: id }, admin: true })).status).toBe(400);
+    expect(await (await put(true, 0)).json()).toMatchObject({ access: { allowed: true, revision: 1 }, sync: { ready: true } });
+    expect(await (await put(false, 1)).json()).toMatchObject({ access: { allowed: false, revision: 2 }, sync: { ready: true } });
+    expect(await (await readLink()).json()).toMatchObject({ student: { id: STUDENT }, verified: true });
+    pages.delete(compact(STUDENT));
+    expect((await readLink()).status).toBe(503);
+  });
+
+  it('rejects a grant if another account claims the same student while the Notion permission is being confirmed', async () => {
+    const id = seedMember(), other = seedMember(), admin = await administratorSession();
+    await linkSiteStudentMember(env, id, STUDENT);
+    pages.get(compact(STUDENT)).properties.VIP.checkbox = false;
+    const original = fetch.getMockImplementation();
+    fetch.mockImplementation(async (raw, options) => {
+      const response = await original(raw, options);
+      if (options.method === 'PATCH' && JSON.parse(options.body).properties.VIP.checkbox === true) {
+        local.sqlite.prepare("INSERT INTO site_student_links VALUES(?,?,'2026-10-14','teacher')").run(other, compact(STUDENT));
+      }
+      return response;
+    });
+    const result = await send(accessPath(STUDENT), { method: 'PUT', body: { allowed: true, expectedRevision: 0, expectedMemberId: id }, session: admin });
+    expect(result.status).toBe(409);
+    expect((await result.json()).code).toBe('verified_student_link_required');
+    expect(await readStudentAppAccess(env, STUDENT)).toMatchObject({ allowed: false, revision: 0 });
+    expect(local.sqlite.prepare('SELECT count(*) AS count FROM student_app_access_events').get().count).toBe(0);
+    expect(pages.get(compact(STUDENT)).properties.VIP.checkbox).toBe(false);
   });
 });
 
@@ -382,5 +483,73 @@ describe('at most once Notion provisioning and resumable teacher approval', () =
     expect(await readStudentAppAccess(env, STUDENT)).toMatchObject({ allowed: false, revision: 2 });
     expect((await approve(id, input)).status).toBe(409);
     expect(local.sqlite.prepare('SELECT COUNT(*) n FROM student_app_access_events').get().n).toBe(2);
+  });
+});
+
+
+describe('explicit member gender and teacher-verified student links', () => {
+  it('keeps legacy or omitted gender unset and enforces the database value constraint', () => {
+    const id = seedMember();
+    expect(local.sqlite.prepare('SELECT gender FROM site_members WHERE id=?').get(id).gender).toBeNull();
+    expect(() => local.sqlite.prepare('UPDATE site_members SET gender=? WHERE id=?').run('inferred', id)).toThrow();
+    expect(local.sqlite.prepare('SELECT gender FROM site_members WHERE id=?').get(id).gender).toBeNull();
+  });
+
+  it.each(['male', 'female'])('includes signup gender %s in the immutable new-student creation snapshot', async gender => {
+    const session = await signup(gender), input = { mode: 'new', idempotencyKey: crypto.randomUUID() };
+    const response = await approve(session.member.id, input);
+    expect(response.status).toBe(200);
+    const result = await response.json(), expected = gender === 'male' ? '남성' : '여성';
+    expect(pages.get(result.studentId).properties.성별.select.name).toBe(expected);
+    const snapshot = JSON.parse(local.sqlite.prepare('SELECT member_snapshot FROM site_student_enrollments WHERE member_id=?').get(session.member.id).member_snapshot);
+    expect(snapshot.gender).toBe(gender);
+    expect((await approve(session.member.id, input)).status).toBe(200);
+    expect(createCount).toBe(1); expect(genderWrites).toEqual([]);
+  }, 20_000);
+
+  it('fills only an empty existing student gender after the teacher link and never creates another student', async () => {
+    const id = seedMember({ gender: 'male' }), before = structuredClone(pages.get(compact(STUDENT)));
+    const input = { mode: 'existing', studentId: STUDENT, idempotencyKey: crypto.randomUUID() };
+    expect((await approve(id, input)).status).toBe(200);
+    const page = pages.get(compact(STUDENT));
+    expect(page.properties.성별.select.name).toBe('남성');
+    delete page.properties.성별; delete before.properties.성별;
+    expect(page).toEqual(before);
+    expect(genderWrites).toEqual(['남성']); expect(createCount).toBe(0);
+  });
+
+  it.each(['여성', '알 수 없는 기존값'])('preserves a non-empty teacher value %s instead of replacing it from the member', async name => {
+    const id = seedMember({ gender: 'male' });
+    pages.get(compact(STUDENT)).properties.성별.select = { name };
+    const before = structuredClone(pages.get(compact(STUDENT)));
+    expect((await approve(id, { mode: 'existing', studentId: STUDENT, idempotencyKey: crypto.randomUUID() })).status).toBe(200);
+    expect(pages.get(compact(STUDENT))).toEqual(before);
+    expect(genderWrites).toEqual([]); expect(createCount).toBe(0);
+  });
+
+  it('recovers a lost gender PATCH response on the same explicit approval without duplicate creation or another write', async () => {
+    const id = seedMember({ gender: 'female' }), input = { mode: 'existing', studentId: STUDENT, idempotencyKey: crypto.randomUUID() };
+    loseGenderResponse = true;
+    expect((await approve(id, input)).status).toBe(503);
+    expect(genderWrites).toEqual(['여성']);
+    expect(await readStudentAppAccess(env, STUDENT)).toMatchObject({ allowed: false, revision: 0 });
+    loseGenderResponse = false;
+    expect((await approve(id, input)).status).toBe(200);
+    expect(genderWrites).toEqual(['여성']); expect(createCount).toBe(0);
+  });
+
+  it.each(['suspended', 'link-changed'])('does not write gender when the %s state changes while Notion is read', async change => {
+    const id = seedMember({ gender: 'male' }), original = fetch.getMockImplementation();
+    fetch.mockImplementation(async (raw, options) => {
+      const result = await original(raw, options);
+      if (options.method === 'GET' && local.sqlite.prepare('SELECT student_id FROM site_student_links WHERE member_id=?').get(id)) {
+        if (change === 'suspended') local.sqlite.prepare("UPDATE site_members SET status='suspended' WHERE id=?").run(id);
+        else local.sqlite.prepare('UPDATE site_student_links SET student_id=? WHERE member_id=?').run(OTHER, id);
+      }
+      return result;
+    });
+    const response = await approve(id, { mode: 'existing', studentId: STUDENT, idempotencyKey: crypto.randomUUID() });
+    expect(response.status).toBe(409); expect(genderWrites).toEqual([]); expect(createCount).toBe(0);
+    expect(pages.get(compact(STUDENT)).properties.성별.select).toBeNull();
   });
 });

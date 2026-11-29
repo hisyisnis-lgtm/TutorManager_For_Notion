@@ -1,5 +1,9 @@
 import { useRef, useEffect } from 'react';
+import { CaretLeftIcon, CaretRightIcon } from '@phosphor-icons/react';
 import { Card, CardContent } from '@/components/shadcn/card';
+import useKoreanHolidays from '../../hooks/useKoreanHolidays.js';
+import { getKoreanHolidayLabel } from '../../utils/koreanHolidays.js';
+import { STATUS_ERROR_TEXT, STATUS_INFO_DARK } from '../../constants/theme.js';
 
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
 const pad = n => String(n).padStart(2, '0');
@@ -34,6 +38,7 @@ export default function MonthCalendar({
   onDeselect,
 }) {
   const containerRef = useRef(null);
+  const holidays = useKoreanHolidays(year);
 
   // 카드 외부 클릭 시 선택 해제
   // click 이벤트는 브라우저가 스크롤 후 자동으로 억제하므로 스크롤과 구분됨
@@ -66,19 +71,19 @@ export default function MonthCalendar({
   return (
     <div ref={containerRef}>
     <Card
-      className="rounded-2xl shadow-[shadow:var(--shadow-card)]"
+      className="rounded-2xl border-0 shadow-none"
       onClick={() => onDeselect?.()}
     >
-      <CardContent className="p-4">
+      <CardContent className="px-1.5 py-4 min-[380px]:px-4">
       {/* 월 네비게이션 */}
       <div className="flex items-center justify-between mb-3">
         <button
           type="button"
           onClick={onPrevMonth}
           aria-label="이전 달"
-          className="w-10 h-10 flex items-center justify-center rounded-lg active:bg-gray-100 transition-[background-color] duration-150 ease-out text-gray-500 text-xl font-light"
+          className="w-11 h-11 flex items-center justify-center rounded-lg active:bg-muted transition-[background-color] duration-150 ease-out text-muted-foreground"
         >
-          <span aria-hidden="true">‹</span>
+          <CaretLeftIcon size={20} weight="bold" aria-hidden="true" />
         </button>
         <div className="flex items-center gap-2">
           <span
@@ -96,20 +101,19 @@ export default function MonthCalendar({
           type="button"
           onClick={onNextMonth}
           aria-label="다음 달"
-          className="w-10 h-10 flex items-center justify-center rounded-lg active:bg-gray-100 transition-[background-color] duration-150 ease-out text-gray-500 text-xl font-light"
+          className="w-11 h-11 flex items-center justify-center rounded-lg active:bg-muted transition-[background-color] duration-150 ease-out text-muted-foreground"
         >
-          <span aria-hidden="true">›</span>
+          <CaretRightIcon size={20} weight="bold" aria-hidden="true" />
         </button>
       </div>
 
       {/* 요일 헤더 */}
       <div className="grid grid-cols-7 mb-1">
-        {WEEKDAYS.map((w, i) => (
+        {WEEKDAYS.map((w, weekday) => (
           <div
             key={w}
-            className={`text-center text-xs font-medium py-1 ${
-              i === 0 ? 'text-red-400' : 'text-gray-400'
-            }`}
+            className="text-center text-xs text-muted-foreground py-1"
+            style={{ color: weekday === 0 ? STATUS_ERROR_TEXT : weekday === 6 ? STATUS_INFO_DARK : undefined }}
           >
             {w}
           </div>
@@ -119,54 +123,43 @@ export default function MonthCalendar({
       {/* 날짜 그리드 */}
       <div className="grid grid-cols-7">
         {cells.map((day, i) => {
-          if (!day) return <div key={`e-${i}`} className="h-11" />;
+          if (!day) return <div key={`e-${i}`} className="min-h-16" />;
           const dateStr = `${year}-${pad(month)}-${pad(day)}`;
-          const dow = (firstDow + day - 1) % 7;
           const isToday = dateStr === todayStr;
-          const isPast = dateStr < todayStr;
           const isSelected = selectedDay === day;
           const count = classCountMap[day] || 0;
           const hasClass = count > 0;
+          const { holidayName, isSaturday, isSunday } = holidays.getCalendarDay(dateStr);
+          const dateColor = holidayName || isSunday ? STATUS_ERROR_TEXT : isSaturday ? STATUS_INFO_DARK : undefined;
 
           return (
             <div
               key={day}
-              role={hasClass ? 'button' : undefined}
+              role={hasClass ? 'button' : holidayName ? 'group' : undefined}
               tabIndex={hasClass ? 0 : undefined}
-              aria-label={hasClass ? `${month}월 ${day}일, 수업 ${count}개` : undefined}
+              aria-label={hasClass || holidayName ? `${month}월 ${day}일${holidayName ? `, ${holidayName}` : ''}${hasClass ? `, 수업 ${count}개` : ''}` : undefined}
+              title={holidayName || undefined}
               aria-pressed={hasClass ? isSelected : undefined}
               onKeyDown={hasClass
                 ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onDayClick(day); } }
                 : undefined}
-              className={`flex flex-col items-center h-11 ${hasClass ? 'cursor-pointer' : ''}`}
+              className={`flex min-h-16 flex-col items-center justify-start gap-0.5 rounded-lg py-1 ${hasClass ? 'cursor-pointer' : ''} ${isSelected ? 'bg-primary text-white' : 'text-foreground'}`}
+              style={{ color: isSelected ? undefined : dateColor }}
               onClick={(e) => { if (hasClass) { e.stopPropagation(); onDayClick(day); } }}
             >
               <span
-                className={`text-xs w-6 h-6 flex items-center justify-center rounded-full font-medium transition-[background-color,color] duration-150 ease-out ${
-                  isSelected
-                    ? 'bg-brand-600 text-white'
-                    : isToday
-                      ? 'bg-brand-600 text-white'
-                      : isPast && hasClass
-                        ? 'bg-gray-100 text-gray-400'
-                        : hasClass
-                          ? 'bg-brand-50 text-brand-600'
-                          : dow === 0
-                            ? 'text-red-400'
-                            : dow === 6
-                              ? 'text-gray-400'
-                              : 'text-gray-700'
-                }`}
+                className={`flex h-7 shrink-0 items-center justify-center text-sm leading-5 tabular-nums ${isToday ? 'font-semibold' : ''}`}
               >
                 {day}
               </span>
+              {holidayName && <span className={`w-full break-all px-0.5 text-balance text-center text-[11px] leading-[14px] ${isSelected ? 'text-white/80' : 'text-muted-foreground'}`}>
+                {getKoreanHolidayLabel(holidayName)}
+              </span>}
               {hasClass && (
                 <span
-                  className={`text-[9px] font-bold leading-none mt-0.5 ${
-                    isPast && !isSelected ? 'text-gray-400' : 'text-brand-600'
-                  }`}
+                  className={`text-xs leading-4 ${isSelected ? 'text-white' : 'text-muted-foreground'}`}
                 >
-                  {count}
+                  {count}건
                 </span>
               )}
             </div>
@@ -174,6 +167,9 @@ export default function MonthCalendar({
         })}
       </div>
 
+      {!holidays.available && <p className="mt-3 text-xs leading-[18px] text-muted-foreground">
+        {year}년 공휴일 자료가 없어요. 주말만 표시해요.
+      </p>}
       {/* 드릴다운 슬롯 */}
       {footer}
       </CardContent>

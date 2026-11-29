@@ -296,7 +296,7 @@ export default function HomeworkDetailPage() {
   };
 
   if (loading || (hw && hw.id !== id)) return <><PageHeader title="숙제 상세" back /><LoadingSpinner /></>;
-  if (error) return <><PageHeader title="숙제 상세" back /><ErrorMessage message={error} onRetry={load} /></>;
+  if (error) return <><PageHeader title="숙제 상세" back /><ErrorMessage variant="page" message={error} onRetry={load} /></>;
   if (!hw) return null;
   if (view === 'complete' || view === 'updated') return (
     <HomeworkCompleteScreen title={view === 'updated' ? '피드백을 수정했어요' : '피드백을 저장했어요'} name={hw.title} onConfirm={finish} />
@@ -326,21 +326,21 @@ export default function HomeworkDetailPage() {
 
   return <>
     <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur-xl">
-      <div className="mx-auto flex h-14 max-w-[480px] items-center gap-2 px-4">
+      <div className="relative mx-auto flex h-14 max-w-[480px] items-center justify-between px-5">
         <button type="button" aria-label="뒤로가기" onClick={handleBack} className="-ml-2 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-transparent text-muted-foreground transition-transform active:scale-95 focus-visible:border-muted-foreground focus-visible:outline-none">
           <CaretLeftIcon size={20} weight="bold" />
         </button>
-        <h1 ref={pageHeadingRef} tabIndex={-1} className="min-w-0 flex-1 truncate text-[17px] font-semibold outline-none">
+        <h1 ref={pageHeadingRef} tabIndex={-1} className="absolute left-1/2 max-w-[60%] -translate-x-1/2 truncate text-base font-semibold leading-[26px] outline-none">
           {editing ? hasFeedback ? '피드백 수정' : '피드백 작성' : '숙제 상세'}
         </h1>
         {!editing && <Button variant="ghost" className="text-muted-foreground" onClick={() => setShowDeleteConfirm(true)}>삭제</Button>}
       </div>
     </header>
 
-    <main className="mx-auto max-w-[480px] px-4 pt-5" style={{ paddingBottom: `calc(${ABOVE_BOTTOM_NAV} + 88px)` }}>
+    <main className="mx-auto max-w-[480px] px-5 pt-5" style={{ paddingBottom: `calc(${ABOVE_BOTTOM_NAV} + 88px)` }}>
       {editing ? <>
         <p className="mb-6 text-base font-semibold leading-6">{hw.title}</p>
-        <label htmlFor="homework-feedback-text" className="mb-2 block text-sm font-semibold">피드백 내용</label>
+        <label htmlFor="homework-feedback-text" className="mb-2 block text-base font-semibold">피드백 내용</label>
         <Textarea id="homework-feedback-text" value={feedbackText} onChange={event => setFeedbackText(event.target.value)} placeholder="피드백을 작성해주세요" rows={5} maxLength={2000} disabled={saving} />
         <p className="mt-1 text-right text-xs text-muted-foreground"><span className="tabular-nums">{feedbackText.length}</span> / 2000</p>
         <div className="mt-6">
@@ -361,7 +361,7 @@ export default function HomeworkDetailPage() {
           </HomeworkAttachmentFields>
         </div>
       </> : <>
-        <div className="mb-6 border-b border-border pb-5">
+        <div className="mb-6 rounded-xl bg-white px-4 py-4">
           {studentName && <p className="mb-1 text-sm font-semibold text-muted-foreground">{studentName}</p>}
           <div className="flex items-start justify-between gap-3">
             <h2 className="min-w-0 text-xl font-semibold leading-7">{hw.title}</h2>
@@ -369,20 +369,21 @@ export default function HomeworkDetailPage() {
           </div>
           {hw.createdTime && <p className="mt-2 text-xs text-muted-foreground">등록일: <span className="tabular-nums">{formatDateTimeCompact(hw.createdTime)}</span></p>}
         </div>
-        <DetailSection title="부여한 숙제">
-          {hw.content && <p className="whitespace-pre-wrap text-sm leading-7"><AutoLink text={hw.content} /></p>}
-          {hw.assignmentFiles?.length > 0 && <div className="mt-4 space-y-2">{hw.assignmentFiles.map((file, index) => renderFile(file, 'assignment', index))}</div>}
-          {!hw.content && !hw.assignmentFiles?.length && <p className="text-sm text-muted-foreground">등록된 내용이 없습니다.</p>}
-        </DetailSection>
+
         <DetailSection title="학생 제출">
           {hw.submitFiles?.length > 0 ? <div className="space-y-2">{hw.submitFiles.map((file, index) => renderFile(file, 'submit', index))}</div> : <p className="text-sm text-muted-foreground">아직 제출하지 않았습니다.</p>}
           {hw.submitDate && <p className="mt-3 text-xs text-muted-foreground">제출일: <span className="tabular-nums">{formatDateTimeCompact(hw.submitDate)}</span></p>}
         </DetailSection>
         <DetailSection title="피드백">
-          {hw.feedbackText && <p className="whitespace-pre-wrap text-sm leading-7"><AutoLink text={hw.feedbackText} /></p>}
+          {hw.feedbackText && <p className="whitespace-pre-wrap text-base leading-7"><AutoLink text={hw.feedbackText} /></p>}
           {hw.feedbackFiles?.length > 0 && <div className="mt-3 space-y-2">{hw.feedbackFiles.map((file, index) => renderFile(file, 'feedback', index))}</div>}
           {!hasFeedback && <p className="text-sm text-muted-foreground">아직 작성한 피드백이 없습니다.</p>}
           {hw.feedbackDate && <p className="mt-3 text-xs text-muted-foreground">피드백일: <span className="tabular-nums">{formatDateTimeCompact(hw.feedbackDate)}</span></p>}
+        </DetailSection>
+        <DetailSection title="과제 참고">
+          {hw.content && <p className="whitespace-pre-wrap text-base leading-7"><AutoLink text={hw.content} /></p>}
+          {hw.assignmentFiles?.length > 0 && <div className="mt-4 space-y-2">{hw.assignmentFiles.map((file, index) => renderFile(file, 'assignment', index))}</div>}
+          {!hw.content && !hw.assignmentFiles?.length && <p className="text-sm text-muted-foreground">등록된 내용이 없습니다.</p>}
         </DetailSection>
       </>}
     </main>
@@ -403,7 +404,7 @@ export default function HomeworkDetailPage() {
 
 function DetailSection({ title, children }) {
   return <section className="mb-7">
-    <h2 className="mb-3 text-[15px] font-semibold text-muted-foreground">{title}</h2>
+    <h2 className="mb-3 text-lg font-semibold leading-7">{title}</h2>
     {children}
   </section>;
 }

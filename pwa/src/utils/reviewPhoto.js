@@ -2,7 +2,9 @@ import { scaleFor } from './imageCompress.js';
 
 export const MAX_REVIEW_PHOTOS = 5;
 const MAX_SOURCE_BYTES = 20 * 1024 * 1024;
-const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+const MAX_PHOTO_BYTES = 300 * 1024;
+const MAX_EDGE = 1600;
+const JPEG_QUALITIES = [0.82, 0.7, 0.58];
 const ACCEPTED_TYPES = 'JPG, PNG, WebP';
 
 async function decodePhoto(file) {
@@ -18,7 +20,7 @@ async function decodePhoto(file) {
   }
 }
 
-export async function prepareReviewPhoto(file) {
+export async function prepareReviewPhoto(file, { maxEdge = MAX_EDGE, maxBytes = MAX_PHOTO_BYTES, fileName } = {}) {
   if (!file.size || file.size > MAX_SOURCE_BYTES) throw new Error('20MB 이하의 사진을 선택해 주세요.');
   const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
   const ascii = (start, end) => String.fromCharCode(...header.slice(start, end));
@@ -32,20 +34,28 @@ export async function prepareReviewPhoto(file) {
   try {
     const width = image.naturalWidth || image.width;
     const height = image.naturalHeight || image.height;
-    const scale = scaleFor(width, height);
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
     const context = canvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('이 기기에서 사진을 준비하지 못했어요.');
-    context.fillStyle = '#fff';
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    // Canvas encoding drops source metadata, including embedded location.
-    for (const quality of [0.84, 0.7, 0.55]) {
-      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
-      if (blob?.type === 'image/jpeg' && blob.size && blob.size <= MAX_PHOTO_BYTES) {
-        return new File([blob], `review-photo-${crypto.randomUUID()}.jpg`, { type: 'image/jpeg' });
+
+    for (let edge = Math.min(maxEdge, Math.max(width, height)); edge >= 1; edge = Math.floor(edge * 0.8)) {
+      const scale = scaleFor(width, height, edge);
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+      // Canvas encoding drops source metadata, including embedded location.
+      let encoded = false;
+      for (const quality of JPEG_QUALITIES) {
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+        if (blob?.type !== 'image/jpeg' || !blob.size) continue;
+        encoded = true;
+        if (blob.size <= maxBytes) {
+          return new File([blob], fileName ?? `review-photo-${crypto.randomUUID()}.jpg`, { type: 'image/jpeg' });
+        }
       }
+      if (!encoded) break;
     }
     throw new Error('더 작은 사진으로 다시 시도해 주세요.');
   } finally {

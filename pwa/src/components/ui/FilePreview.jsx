@@ -2,6 +2,8 @@ import {
   useState,
   useEffect,
   useRef } from 'react';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
+import { Dialog, DialogPortal, DialogOverlay, DialogTitle } from '../shadcn/dialog';
 import { FilePdfIcon,
   ImageIcon,
   DownloadSimpleIcon,
@@ -97,6 +99,7 @@ function ImagePreview({ fileName, fetchInlineBlobUrl, onDownload, onDelete, dele
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const expandRef = useRef(null);
   // 호출부가 인라인 화살표로 fetcher를 넘겨도(렌더마다 새 함수) 재fetch되지 않도록
   // ref에 최신 fetcher만 보관하고, effect는 fileName 기준으로만 실행한다.
   // (이전엔 deps가 [fetchInlineBlobUrl]이라 부모 타이핑마다 표시 중인 blob을 revoke하고 재다운로드했음)
@@ -148,11 +151,12 @@ function ImagePreview({ fileName, fetchInlineBlobUrl, onDownload, onDelete, dele
         boxShadow: plain ? 'none' : 'var(--shadow-border)',
       }}>
         <button
+          ref={expandRef}
           type="button"
           onClick={() => blobUrl && setFullscreen(true)}
           disabled={!blobUrl}
           style={{
-            width: 56, height: 56, borderRadius: 8,
+            width: 52, height: 52, borderRadius: 8,
             background: GRAY_100, border: 'none',
             cursor: blobUrl ? 'zoom-in' : 'default',
             padding: 0, overflow: 'hidden', flexShrink: 0,
@@ -177,7 +181,7 @@ function ImagePreview({ fileName, fetchInlineBlobUrl, onDownload, onDelete, dele
         </button>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{
-            fontSize: 13, fontWeight: 600, color: TEXT_PRIMARY,
+            fontSize: 14, lineHeight: '22px', fontWeight: 400, color: TEXT_PRIMARY,
             overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           }}>
             {fileName}
@@ -198,39 +202,37 @@ function ImagePreview({ fileName, fetchInlineBlobUrl, onDownload, onDelete, dele
       </div>
 
       {fullscreen && blobUrl && (
-        <FullscreenImage url={blobUrl} fileName={fileName} onClose={() => setFullscreen(false)} plain={plain} />
+        <FullscreenImage url={blobUrl} fileName={fileName} onClose={() => setFullscreen(false)} returnFocusRef={expandRef} />
       )}
     </>
   );
 }
 
-function FullscreenImage({ url, fileName, onClose, plain }) {
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
+function FullscreenImage({ url, fileName, onClose, returnFocusRef }) {
   return (
-    <div
-      role="dialog"
-      aria-label={`${fileName} 확대 보기`}
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <DialogPortal>
+    <DialogOverlay style={{ zIndex: 10000, background: 'rgba(0,0,0,0.92)' }} />
+    <DialogPrimitive.Content
+      aria-modal="true"
+      aria-describedby={undefined}
+      onCloseAutoFocus={(event) => { event.preventDefault(); returnFocusRef.current?.focus(); }}
       onClick={onClose}
       style={{
         position: 'fixed', inset: 0, zIndex: 10000,
-        background: 'rgba(0,0,0,0.92)',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         padding: 20,
         animation: 'fade-in 200ms ease-out both',
       }}
     >
+      <DialogTitle className="sr-only">{fileName} 확대 보기</DialogTitle>
       <button
         type="button"
         onClick={(e) => { e.stopPropagation(); onClose(); }}
         aria-label="닫기"
         style={{
           position: 'absolute', top: 'max(env(safe-area-inset-top), 16px)', right: 16,
-          width: plain ? 44 : 40, height: plain ? 44 : 40, borderRadius: plain ? 22 : 20,
+          width: 44, height: 44, borderRadius: 980,
           background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff',
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           cursor: 'pointer', WebkitTapHighlightColor: 'transparent', zIndex: 1,
@@ -250,7 +252,9 @@ function FullscreenImage({ url, fileName, onClose, plain }) {
           outline: '1px solid rgba(255,255,255,0.1)', outlineOffset: -1,
         }}
       />
-    </div>
+    </DialogPrimitive.Content>
+    </DialogPortal>
+    </Dialog>
   );
 }
 
@@ -273,7 +277,7 @@ function DocumentRow({ fileName, icon, onDownload, onDelete, deleteDisabled, neu
       </div>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{
-          fontSize: 13, fontWeight: 600, color: TEXT_PRIMARY,
+          fontSize: 14, lineHeight: '22px', fontWeight: 400, color: TEXT_PRIMARY,
           overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         }}>
           {fileName}

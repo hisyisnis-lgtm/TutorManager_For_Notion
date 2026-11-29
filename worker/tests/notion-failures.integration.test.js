@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import worker from '../src/index.js';
@@ -75,7 +76,7 @@ beforeEach(async () => {
   database.sqlite.prepare('INSERT INTO student_app_access(student_id,allowed,revision,granted_at,granted_by,last_operation_id) VALUES(?,1,1,?,?,?)')
     .run(STUDENT.replaceAll('-', ''), new Date().toISOString(), 'fixture-teacher', 'fixture-notice-grant');
   env = { GAME_DB: database.db, JWT_SECRET: SECRET, NOTION_TOKEN: 'synthetic-notion-token' };
-  teacherToken = await signTypedToken(SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+  teacherToken = await teacherSession(env, 600);
   studentToken = await signTypedToken(SECRET, 'student', `personal:${CODE}`, 600);
   currentPage = noticePage(); respond = normalResponse;
   // Every fetch is intercepted. No live API or notification relay can be reached.

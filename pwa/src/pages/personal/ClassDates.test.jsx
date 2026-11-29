@@ -27,15 +27,14 @@ describe('학생 수업 날짜는 기기 시간대와 무관한 KST 달력 날�
   it.each(zones)('%s에서 예약 카드의 날짜와 요일이 일치한다', (zone) => {
     vi.stubEnv('TZ', zone);
     render(<ClassCard cls={cls} todayStr="2026-09-07" nowMin={600} />);
-    expect(screen.getByText('10')).toBeTruthy();
-    expect(screen.getByText('목요일')).toBeTruthy();
+    expect(screen.getByText('09.10 목 · 10:00–11:00')).toBeTruthy();
     expect(screen.queryByText('수요일')).toBeNull();
   });
 
   it.each(zones)('%s에서 다음 수업의 월·일·요일도 동일하다', async (zone) => {
     vi.stubEnv('TZ', zone);
     render(<MemoryRouter><HomeTab studentToken={token} studentLoaded homeworkEnabled={false} /></MemoryRouter>);
-    expect(await screen.findByText('9월 10일 목요일')).toBeTruthy();
+    expect(await screen.findByText('9월 10일 목요일 수업이 있어요')).toBeTruthy();
     expect(screen.queryByText('9월 9일 수요일')).toBeNull();
   });
 });

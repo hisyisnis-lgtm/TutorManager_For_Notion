@@ -55,13 +55,9 @@
     <title>하늘하늘중국어</title>
 
     <!-- Pretendard 폰트 -->
-    <link rel="preconnect" href="https://cdn.jsdelivr.net" />
-    <link
-      rel="stylesheet"
-      href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard-dynamic-subset.min.css"
-    />
+    <link rel="preload" href="/fonts/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin />
 
-    <!-- 게임 폰트는 게임 진입 시 ensureGameFonts()로 불러온다. -->
+    <!-- 게임 전용 폰트는 게임 진입 시 ensureGameFonts()가 로드한다. -->
   </head>
   <body>
     <div id="root"></div>

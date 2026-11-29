@@ -39,7 +39,7 @@ describe('후기 검수', () => {
     renderPage();
     await screen.findByText(pendingReview.title);
     const filter = within(screen.getByLabelText('후기 상태'));
-    fireEvent.click(filter.getByRole('button', { name: '공개' }));
+    fireEvent.click(filter.getByRole('tab', { name: '공개' }));
     await screen.findByText('공개본 사진 1장 보기');
     fireEvent.click(screen.getByRole('button', { name: '사진 수정' }));
     const editor = within(screen.getByRole('dialog', { name: '후기 사진 수정' }));
@@ -51,7 +51,7 @@ describe('후기 검수', () => {
     fireEvent.click(editor.getByRole('button', { name: '사진 1 삭제' }));
     fireEvent.click(editor.getByRole('button', { name: '사진 저장' }));
     await waitFor(() => expect(editReviewPhotos).toHaveBeenCalledWith(published.id, published.version, [jpeg]));
-    await waitFor(() => expect(filter.getByRole('button', { name: '검수 대기' }).getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(filter.getByRole('tab', { name: '검수 대기' }).getAttribute('aria-selected')).toBe('true'));
     expect(moderateReview).not.toHaveBeenCalled();
   });
 

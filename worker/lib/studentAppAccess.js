@@ -10,7 +10,7 @@ const linkRequired = () => new StudentAppAccessError(409, 'verified_student_link
 
 // Keep legacy, uniquely linked members eligible. An existing claim must agree
 // with the verified link, and ambiguous links can never be used by a web admin.
-const eligibleWebsiteMember = (studentParameter, memberParameter) => `SELECT l.member_id
+export const eligibleWebsiteMember = (studentParameter, memberParameter) => `SELECT l.member_id
   FROM site_student_links l JOIN site_members m ON m.id=l.member_id
   WHERE lower(replace(l.student_id,'-',''))=${studentParameter}
     AND l.verified_by='teacher' AND julianday(l.verified_at) IS NOT NULL AND m.status='active'

@@ -1,9 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Button } from '../components/shadcn/button';
-import { Card, CardContent } from '../components/shadcn/card';
 import SearchInput from '../components/ui/SearchInput.jsx';
-import { UsersThreeIcon, CaretDownIcon, CheckCircleIcon, PauseCircleIcon, MinusCircleIcon, UserPlusIcon } from '@phosphor-icons/react';
+import { UsersThreeIcon, CaretDownIcon, PlusIcon, CaretRightIcon } from '@phosphor-icons/react';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import ErrorMessage from '../components/ui/ErrorMessage.jsx';
@@ -14,17 +13,9 @@ import { formatSessions } from '../api/payments.js';
 import { stripEmoji } from '../utils/stringUtils.js';
 import PullToRefresh from '../components/ui/PullToRefresh.jsx';
 import { useData } from '../context/DataContext.jsx';
-import { TEXT_PRIMARY, TEXT_INACTIVE, TEXT_TERTIARY, TEXT_SECONDARY, BG_CARD, GRAY_100, PRIMARY, PRIMARY_BG, BORDER_NEUTRAL, STATUS_SUCCESS_DARK, STATUS_WARNING_TEXT, STATUS_ERROR_TEXT } from '../constants/theme.js';
+import { TEXT_PRIMARY, TEXT_TERTIARY, TEXT_SECONDARY, GRAY_100, BORDER_NEUTRAL } from '../constants/theme.js';
 import { SECTION_HEADING, ABOVE_BOTTOM_NAV, FAB_EXTRA_PB } from '../constants/styles.js';
 import PendingStudentMembers from '../components/students/PendingStudentMembers.jsx';
-
-// 섹션 헤더 아이콘 — 노션 상태값의 이모지(🟢🟡⚫) 대신 phosphor 아이콘을 쓴다(§19.1).
-// 같은 원형 계열로 묶어 "하나의 상태 스케일"로 읽히게 하고, 색은 의미색 토큰.
-const STATUS_ICON = {
-  '🟢 수강중': { Icon: CheckCircleIcon, color: STATUS_SUCCESS_DARK },
-  '🟡 일시중단': { Icon: PauseCircleIcon, color: STATUS_WARNING_TEXT },
-  '⚫ 수강종료': { Icon: MinusCircleIcon, color: TEXT_INACTIVE },
-};
 
 export default function StudentsPage() {
   const navigate = useNavigate();
@@ -60,12 +51,12 @@ export default function StudentsPage() {
     <PullToRefresh onRefresh={refreshStudents}>
       <PageHeader title="학생 관리" />
 
-      <div className="px-4 pt-4">
-        <div role="tablist" aria-label="학생 관리 목록" className="mb-4 flex gap-1 rounded-xl p-1" style={{ background: GRAY_100 }}>
+      <div className="px-5 pt-1">
+        <div role="tablist" aria-label="학생 관리 목록" className="-mx-5 mb-4 flex border-b border-border px-5">
           {[['students', '수강생'], ['pending', '승인 대기']].map(([value, label], index, tabs) => (
             <Button key={value} id={`students-tab-${value}`} role="tab" variant="ghost"
               aria-selected={view === value} aria-controls={`students-panel-${value}`} tabIndex={view === value ? 0 : -1}
-              className="flex-1" style={{ background: view === value ? BG_CARD : undefined, color: view === value ? PRIMARY : TEXT_SECONDARY }}
+              className="relative h-[52px] flex-1 rounded-none bg-transparent" style={{ color: view === value ? TEXT_PRIMARY : TEXT_SECONDARY, fontWeight: view === value ? 600 : 400 }}
               onClick={() => setView(value)} onKeyDown={event => {
                 const direction = { ArrowRight: 1, ArrowLeft: -1, Home: -index, End: tabs.length - 1 - index }[event.key];
                 if (direction === undefined) return;
@@ -74,7 +65,8 @@ export default function StudentsPage() {
                 setView(next); document.getElementById(`students-tab-${next}`)?.focus();
               }}>
               {label}
-              {value === 'pending' && pendingSummary?.count > 0 && <span className="rounded-full px-2 py-0.5 text-xs tabular-nums" style={{ background: PRIMARY_BG, color: PRIMARY }}>
+              {view === value && <span aria-hidden="true" className="absolute bottom-0 left-1/2 h-0.5 w-10 -translate-x-1/2 rounded-full bg-foreground" />}
+              {value === 'pending' && pendingSummary?.count > 0 && <span className="rounded-full px-2 py-0.5 text-xs tabular-nums" style={{ background: GRAY_100, color: TEXT_PRIMARY }}>
                 {pendingSummary.count}{pendingSummary.hasMore ? '+' : ''}<span className="sr-only">명</span>
               </span>}
             </Button>
@@ -103,7 +95,7 @@ export default function StudentsPage() {
           {filtered.length === 0 ? (
             <EmptyState icon={<UsersThreeIcon size={44} weight="thin" style={{ color: BORDER_NEUTRAL }} />} title={searching ? '검색 결과가 없어요' : '학생이 없습니다'} description={searching ? undefined : '노션에서 학생을 추가하세요.'} />
           ) : (
-            <div className="px-4" style={{ paddingTop: 20, paddingBottom: FAB_EXTRA_PB }}>
+            <div className="px-5" style={{ paddingTop: 24, paddingBottom: FAB_EXTRA_PB }}>
               {groups.map(({ status, items }) => {
                 if (!items.length) return null;
                 // 수강중은 항상, 검색 중에는 전부 펼친다 — 접힌 섹션에 결과가 숨으면 안 된다.
@@ -122,10 +114,6 @@ export default function StudentsPage() {
                         cursor: alwaysOpen ? 'default' : 'pointer', WebkitTapHighlightColor: 'transparent',
                       }}
                     >
-                      {(() => {
-                        const { Icon, color } = STATUS_ICON[status] ?? { Icon: MinusCircleIcon, color: TEXT_INACTIVE };
-                        return <Icon size={20} weight="fill" color={color} style={{ flexShrink: 0 }} />;
-                      })()}
                       <span style={{ ...SECTION_HEADING, display: 'inline', marginBottom: 0 }}>{stripEmoji(status)}</span>
                       {!alwaysOpen && (
                         <CaretDownIcon
@@ -150,7 +138,7 @@ export default function StudentsPage() {
                           그래서 여백도 이 상자에 줘야 한다 — 안쪽 ul에 -mx를 주면
                           그만큼 다시 상자 밖으로 나가 카드 그림자가 그대로 잘린다(2026-08-26 실측 0px). */}
                       <div style={{ marginInline: -8, paddingInline: 8 }}>
-                        <ul className="space-y-3 pt-3 pb-2">
+                        <ul className="mt-3 overflow-hidden rounded-xl bg-white px-3">
                           {items.map((student) => (
                             <StudentCard key={student.id} student={student} remaining={remainingByStudent[student.id]} loading={loading} />
                           ))}
@@ -182,7 +170,7 @@ export default function StudentsPage() {
           onClick={() => navigate('/students/new')}
           className="h-14 w-14 rounded-full shadow-[shadow:var(--shadow-brand-button)]"
         >
-          <UserPlusIcon weight="fill" size={24} />
+          <PlusIcon weight="bold" size={24} />
         </Button>
       </div>
     </PullToRefresh>
@@ -190,36 +178,12 @@ export default function StudentsPage() {
 }
 
 function StudentCard({ student, remaining, loading }) {
-  return (
-    <li>
-      <Link
-        to={`/students/${student.id}`}
-        className="block tap-wrap"
-      >
-        <Card className="card-tap rounded-2xl">
-          <CardContent className="p-4">
-          {/* 상태 배지는 없다 — 카드가 상태별 섹션 안에 있어 헤더가 이미 말해준다(2026-08-26) */}
-          <p className="text-base font-bold text-gray-900" style={{ margin: '0 0 8px' }}>{student.name}</p>
-          <div className="flex gap-4 text-sm">
-            <div>
-              <span className="text-gray-500 text-xs">예약 가능 </span>
-              {/* ⛔ 잔여가 적다고 색을 바꾸지 않는다 — Tailwind 빨강도 경고색(주황)도 둘 다 거절됐다(2026-08-27).
-                  목록이 이미 예약 가능 시간 적은 순으로 정렬돼 있어 **순서가 위계를 맡는다**([[design_system]] §18). */}
-              <span className="font-semibold tabular-nums" style={{ color: TEXT_PRIMARY }}>
-                {remaining == null ? (loading ? '확인 중' : '확인 필요') : `${formatSessions(remaining)}시간`}
-              </span>
-            </div>
-            {student.unpaidAmount > 0 && (
-              <div>
-                <span className="text-gray-500 text-xs">미수금 </span>
-                {/* 미수금은 실제로 받아야 할 돈 → 앱의 오류색 토큰 */}
-                <span className="font-semibold tabular-nums" style={{ color: STATUS_ERROR_TEXT }}>{formatKRW(student.unpaidAmount)}</span>
-              </div>
-            )}
-          </div>
-          </CardContent>
-        </Card>
-      </Link>
-    </li>
-  );
+  return <li className="border-b border-border last:border-b-0">
+    <Link to={`/students/${student.id}`} className="press flex min-h-[68px] items-start gap-3 py-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-base font-semibold leading-[26px]">{student.name}</p>
+        <p className="mt-1 text-sm leading-[22px] text-muted-foreground">예약 가능 {remaining == null ? loading ? '확인 중' : '확인 필요' : `${formatSessions(remaining)}시간`}{student.unpaidAmount > 0 && ` · 미수금 ${formatKRW(student.unpaidAmount)}`}</p>
+      </div><CaretRightIcon size={18} weight="bold" className="mt-1 shrink-0 text-muted-foreground" aria-hidden />
+    </Link>
+  </li>;
 }

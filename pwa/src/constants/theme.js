@@ -22,13 +22,16 @@ export const TEXT_SECONDARY = '#595959';
 export const TEXT_TERTIARY = '#767676';
 export const TEXT_INACTIVE = '#8c8c8c';
 export const TEXT_DISABLED = '#bfbfbf';
+export const SWITCH_OFF = '#86868b';
 
 // ── 배경 ───────────────────────────────────────────────
-export const BG_APP = '#f9fafb';
+export const BG_APP = '#fafafa';
 export const BG_PUBLIC = '#ffffff';
-export const BG_SECTION_ALT = '#f5f5f7';
+export const BG_SECTION_ALT = '#f6f6f8';
 export const BG_CARD = '#ffffff';
 export const BG_ICON_NEUTRAL = '#f9fafb';
+/** 승인된 학생 프로필 시안의 중립 원형 배경 */
+export const BG_AVATAR = '#f5f5f7';
 export const BG_DARK = '#1a1a1a';
 export const BG_SUCCESS = '#f6ffed';
 /** 편지지 톤(따뜻한 오프화이트) — 손편지 느낌 카드 전용 */

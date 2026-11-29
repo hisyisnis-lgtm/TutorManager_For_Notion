@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useData } from '../context/DataContext.jsx';
 import { useCachedResource } from '../hooks/useCachedResource.js';
@@ -8,10 +8,8 @@ import { attachLogInfo } from '../api/lessonLogs.js';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import PullToRefresh from '../components/ui/PullToRefresh.jsx';
-import ConfirmDialog from '../components/ui/ConfirmDialog.jsx';
 import PendingClassCard from '../components/home/PendingClassCard.jsx';
 import { usePendingClassState } from '../hooks/usePendingClassState.js';
-import { PRIMARY } from '../constants/theme.js';
 
 import { KST } from '../utils/dateUtils.js';
 
@@ -27,8 +25,7 @@ function getKSTToday() {
 export default function PendingClassesPage() {
   const navigate = useNavigate();
   const { studentNameMap, students } = useData();
-  const { state: pendingState, dismissMany } = usePendingClassState();
-  const [showConfirm, setShowConfirm] = useState(false);
+  const { state: pendingState } = usePendingClassState();
 
   const today = getKSTToday();
   const pad = (n) => String(n).padStart(2, '0');
@@ -74,37 +71,13 @@ export default function PendingClassesPage() {
     if (!loading && !todayRes.refreshing && pending.length === 0) navigate('/home', { replace: true });
   }, [loading, todayRes.refreshing, pending.length, navigate]);
 
-  const handleDismissAll = () => {
-    dismissMany(pending.map((c) => c.id));
-    setShowConfirm(false);
-    navigate('/home');
-  };
-
   return (
     <PullToRefresh onRefresh={todayRes.refresh}>
-      <PageHeader
-        title="수업 마무리"
-        back
-        action={
-          pending.length > 0 ? (
-            <button
-              onClick={() => setShowConfirm(true)}
-              className="hit-40 transition-[color] duration-150 ease-out"
-              style={{
-                background: 'transparent', border: 'none',
-                color: PRIMARY, fontSize: 14, fontWeight: 600,
-                padding: '6px 4px', cursor: 'pointer',
-              }}
-            >
-              모두 완료
-            </button>
-          ) : null
-        }
-      />
+      <PageHeader title="수업 마무리" back />
       {loading ? (
         <div className="px-4 pt-8"><LoadingSpinner /></div>
       ) : (
-        <div className="px-4 pb-6" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div className="mx-5 mt-5 divide-y divide-gray-200 rounded-xl bg-white px-4">
           {pending.map((cls) => {
             const names = cls.studentIds
               .map((id) => studentNameMap[id])
@@ -123,16 +96,6 @@ export default function PendingClassesPage() {
             );
           })}
         </div>
-      )}
-      {showConfirm && (
-        <ConfirmDialog
-          title="모두 완료하시겠습니까?"
-          message="표시된 모든 수업이 마무리 목록에서 사라집니다."
-          confirmLabel="모두 완료"
-          cancelLabel="취소"
-          onConfirm={handleDismissAll}
-          onCancel={() => setShowConfirm(false)}
-        />
       )}
     </PullToRefresh>
   );

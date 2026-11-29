@@ -4,7 +4,7 @@ import { Button } from '../components/shadcn/button';
 import { Input } from '../components/shadcn/input';
 import { Textarea } from '../components/shadcn/textarea';
 import { Switch } from '../components/shadcn/switch';
-import { PlusIcon, EyeSlashIcon, MegaphoneIcon } from '@phosphor-icons/react';
+import { EyeSlashIcon, MegaphoneIcon } from '@phosphor-icons/react';
 import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import ErrorMessage from '../components/ui/ErrorMessage.jsx';
@@ -16,9 +16,9 @@ import { fetchNotices, createNotice, updateNotice, deleteNotice } from '../api/n
 import { formatDateDot } from '../utils/dateUtils.js';
 import { BADGE_SMALL } from '../constants/styles.js';
 import {
-  PRIMARY, PRIMARY_BG, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY, GRAY_100, INK_900, BORDER_NEUTRAL } from '../constants/theme.js';
+  PRIMARY, BG_SECTION_ALT, TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY, GRAY_100, INK_900, BORDER_NEUTRAL } from '../constants/theme.js';
 
-const LABEL = { fontSize: 14, color: TEXT_SECONDARY, display: 'block', marginBottom: 6, fontWeight: 600 };
+const LABEL = { fontSize: 16, lineHeight: '26px', color: TEXT_PRIMARY, display: 'block', marginBottom: 8, fontWeight: 600 };
 const TITLE_MAX = 120;
 const CONTENT_MAX = 2000;
 
@@ -93,7 +93,7 @@ export default function NoticesPage() {
     return (
       <>
         <PageHeader title={editing.id ? '공지 수정' : '공지 작성'} back onBack={() => leaveGuard.requestLeave(() => setEditing(null))} />
-        <div className="px-4 py-4 space-y-4">
+        <div className="px-5 py-5 space-y-5">
           <div>
             <label style={LABEL}>제목</label>
             <Input
@@ -139,7 +139,7 @@ export default function NoticesPage() {
 
           {/* 알림을 보내지 않는다는 점을 여기서 분명히 알린다 —
               급한 공지를 앱에만 올리고 전달됐다고 오해하면 사고가 난다. */}
-          <div style={{ background: PRIMARY_BG, borderRadius: 12, padding: '12px 14px' }}>
+          <div style={{ background: BG_SECTION_ALT, borderRadius: 12, padding: '12px 14px' }}>
             <p className="text-xs" style={{ color: TEXT_SECONDARY, margin: 0, lineHeight: 1.6 }}>
               공지를 올려도 <strong>따로 알림이 가지 않아요.</strong> 학생이 앱에 들어와야 보이니,
               당일 휴강처럼 급한 소식은 카톡으로도 보내주세요.
@@ -173,19 +173,11 @@ export default function NoticesPage() {
   // ===== 목록 =====
   return (
     <>
-      <PageHeader
-        title="공지"
-        back
-        action={(
-          <Button
-            onClick={() => startEditing({ ...emptyDraft })}
-            className="h-9 rounded-full px-3 text-[13px]"
-          >
-            <PlusIcon size={16} weight="bold" />
-            공지 작성
-          </Button>
-        )}
-      />
+      <PageHeader title="공지" back />
+      <div className="flex items-center justify-between gap-3 px-5 pt-5">
+        <h2 className="text-lg font-semibold leading-7">학생에게 전하는 소식</h2>
+        <Button variant="ghost" onClick={() => startEditing({ ...emptyDraft })} className="px-0 text-sm text-muted-foreground">공지 작성</Button>
+      </div>
 
       {error ? (
         <ErrorMessage message={error} onRetry={load} />
@@ -199,15 +191,15 @@ export default function NoticesPage() {
         />
       ) : (
         // 하단 여유는 전역 .page-container pb-24가 담당
-        <ul className="px-4 py-4 space-y-3" style={{ listStyle: 'none', margin: 0 }}>
+        <ul className="px-5 py-5 space-y-3" style={{ listStyle: 'none', margin: 0 }}>
           {list.map((n) => (
             <li
               key={n.id}
-              style={{ background: '#fff', borderRadius: 16, padding: 16, boxShadow: 'var(--shadow-border)' }}
+              style={{ background: BG_SECTION_ALT, borderRadius: 12, padding: 16 }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 }}>
                 {n.important && (
-                  <span style={{ ...BADGE_SMALL, background: PRIMARY_BG, color: PRIMARY, flexShrink: 0 }}>중요</span>
+                  <span style={{ ...BADGE_SMALL, background: BG_SECTION_ALT, color: PRIMARY, flexShrink: 0 }}>중요</span>
                 )}
                 {!n.visible && (
                   <span
@@ -216,7 +208,7 @@ export default function NoticesPage() {
                     <EyeSlashIcon size={12} weight="fill" /> 숨김
                   </span>
                 )}
-                <p style={{ fontSize: 15, fontWeight: 700, color: TEXT_PRIMARY, margin: 0, flex: 1, minWidth: 0 }}>
+                <p style={{ fontSize: 16, fontWeight: 600, color: TEXT_PRIMARY, margin: 0, flex: 1, minWidth: 0 }}>
                   {n.title}
                 </p>
               </div>
@@ -235,6 +227,7 @@ export default function NoticesPage() {
                   <Button
                     variant="outline"
                     size="sm"
+                    className="min-h-11"
                     onClick={() => startEditing({ id: n.id, title: n.title, content: n.content || '', visible: n.visible, important: n.important })}
                   >
                     수정
@@ -242,6 +235,7 @@ export default function NoticesPage() {
                   <Button
                     variant="destructiveOutline"
                     size="sm"
+                    className="min-h-11"
                     onClick={() => setConfirmDelete(n)}
                   >
                     삭제

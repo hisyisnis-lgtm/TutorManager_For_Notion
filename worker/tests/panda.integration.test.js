@@ -1,7 +1,9 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
 import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
 import { signTypedToken } from '../lib/auth.js';
+import { revokeTeacherSession } from '../lib/teacherSessions.js';
 import { pandaD1 } from './helpers/pandaD1.js';
 
 const CODE = 'QAABCD123456', OTHER_CODE = 'QAOTHER12345';
@@ -54,13 +56,22 @@ beforeEach(async () => {
 afterEach(() => { local.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('학생 판다 API 인증과 서버 원장', () => {
+  it('폐기한 강사 미리보기는 거부하고 본인 학생 세션은 유지한다', async () => {
+    const teacher = await teacherSession(env, 600);
+    expect((await send({ auth: teacher })).status).toBe(200);
+    expect(await revokeTeacherSession(env, teacher)).toBe(true);
+    fetch.mockClear();
+    expect((await send({ auth: teacher })).status).toBe(401);
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await send()).status).toBe(200);
+  });
   it('학생·소셜게임 간 경계를 지키고 거부된 요청은 Notion을 조회하지 않는다', async () => {
     const game = await signTypedToken(SECRET, 'game', 'fixture-game', 600);
     for (const options of [{ auth: '' }, { auth: game }, { code: OTHER_CODE }, { code: OTHER_CODE, action: action('feed', { count: 1 }) }]) {
       expect((await send(options)).status).toBe(401);
     }
     expect(fetch).not.toHaveBeenCalled();
-    const teacher = await signTypedToken(SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+    const teacher = await teacherSession(env, 600);
     expect((await send({ auth: teacher })).status).toBe(200);
   });
 

@@ -1,17 +1,36 @@
 // 클라이언트 JS 에러 → Worker /error-log 전송
 // - window.onerror, window.onunhandledrejection 두 가지 후크
-// - 동일 에러 폭주 방지: sessionStorage에 메시지 hash 보관, 5분 내 1회 전송
-// - 학생 토큰이 URL에 있으면 함께 전송 (디버깅 컨텍스트)
+// - 동일 에러 폭주 방지: sessionStorage에 메시지별 전송 시각 보관, 5분 내 1회 전송
+// - URL 쿼리·인증 정보는 제거하고 학생앱은 동일 출처로 전송
 
 import { WORKER_URL } from '../config.js';
 
 const DEDUP_TTL_MS = 5 * 60 * 1000;
 const STORAGE_KEY = 'errorReporter:sentAt';
+let reportEndpoint = WORKER_URL ? `${WORKER_URL}/error-log` : '';
 
-function getStudentTokenFromHash() {
-  // /book/:token, /personal/:token 등에서 토큰 추출 시도
-  const m = (window.location.hash || '').match(/^#\/(?:book|personal)\/([^/?]+)/);
-  return m ? m[1] : '';
+function redactStudentPath(value) {
+  return value.replace(/(\/(?:book|personal|student|homework\/student)\/)[a-z0-9]{12}(?=[/?#\s]|$)/gi, '$1[redacted]');
+}
+
+function diagnosticUrl(value) {
+  try {
+    const url = new URL(value);
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    // Retain the SPA route for diagnosis without its query/fragment credentials.
+    url.hash = url.hash.startsWith('#/') ? url.hash.split('?')[0].split('&')[0] : '';
+    return redactStudentPath(url.href);
+  } catch { return ''; }
+}
+
+function diagnosticText(value) {
+  return redactStudentPath(String(value || '')
+    .replace(/https?:\/\/[^\s"'<>]+/gi, diagnosticUrl)
+    .replace(/\bBearer\s+[a-z0-9._~+/-]+=*/gi, 'Bearer [redacted]')
+    .replace(/\beyJ[a-z0-9_-]+\.[a-z0-9_-]+\.[a-z0-9_-]+\b/gi, '[redacted]')
+    .replace(/((?:password|authorization|access_token|refresh_token|id_token|csrf_token|api_key|ticket|verifier)\s*[=:]\s*["']?)[^\s"',;]+/gi, '$1[redacted]'));
 }
 
 function shouldSkip(message) {
@@ -42,18 +61,18 @@ function isDuplicate(key) {
 }
 
 async function send(payload) {
-  if (!WORKER_URL) return;
+  if (!reportEndpoint) return;
   try {
     // sendBeacon이 가능하면 우선 사용 (페이지 언로드 중에도 전송 보장)
-    const url = `${WORKER_URL}/error-log`;
     const data = JSON.stringify(payload);
     if (navigator.sendBeacon) {
       const blob = new Blob([data], { type: 'application/json' });
-      navigator.sendBeacon(url, blob);
-      return;
+      try { if (navigator.sendBeacon(reportEndpoint, blob)) return; } catch { /* Fall back to fetch. */ }
     }
-    await fetch(url, {
+    await fetch(reportEndpoint, {
       method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: data,
       keepalive: true,
@@ -65,14 +84,13 @@ async function send(payload) {
 
 function buildPayload({ message, source, lineno, colno, error }) {
   return {
-    message: String(message || error?.message || 'unknown'),
-    source: String(source || ''),
+    message: diagnosticText(message || error?.message || 'unknown').slice(0, 400),
+    source: diagnosticText(source).slice(0, 200),
     lineno: lineno ?? null,
     colno: colno ?? null,
-    stack: error?.stack || '',
-    url: window.location.href,
-    userAgent: navigator.userAgent,
-    studentToken: getStudentTokenFromHash(),
+    stack: diagnosticText(error?.stack).slice(0, 1000),
+    url: diagnosticUrl(window.location.href).slice(0, 300),
+    userAgent: String(navigator.userAgent || '').slice(0, 200),
   };
 }
 
@@ -86,30 +104,31 @@ function buildPayload({ message, source, lineno, colno, error }) {
  * @param {{ source?: string, detail?: string }} [context]
  */
 export function reportHandledError(message, context = {}) {
-  const text = String(message || '').slice(0, 400);
+  const text = diagnosticText(message).slice(0, 400);
   if (!text) return;
   if (isDuplicate(`handled:${text}`)) return;
   send({
     message: `[처리된 실패] ${text}`,
-    source: String(context.source || ''),
+    source: diagnosticText(context.source).slice(0, 200),
     lineno: null,
     colno: null,
-    stack: String(context.detail || ''),
-    url: window.location.href,
-    userAgent: navigator.userAgent,
-    studentToken: getStudentTokenFromHash(),
+    stack: diagnosticText(context.detail).slice(0, 1000),
+    url: diagnosticUrl(window.location.href).slice(0, 300),
+    userAgent: String(navigator.userAgent || '').slice(0, 200),
   });
 }
 
-export function installErrorReporter() {
+export function installErrorReporter({ endpoint } = {}) {
   if (typeof window === 'undefined') return;
+  // Student builds allow connect-src 'self'; no wider CSP exception is needed.
+  if (endpoint === '/api/site/error-log') reportEndpoint = endpoint;
   if (window.__errorReporterInstalled) return;
   window.__errorReporterInstalled = true;
 
   window.addEventListener('error', (event) => {
     const { message, filename, lineno, colno, error } = event;
     if (shouldSkip(message)) return;
-    const dedupKey = `${message}:${filename}:${lineno}`;
+    const dedupKey = `${diagnosticText(message)}:${diagnosticText(filename)}:${lineno}`;
     if (isDuplicate(dedupKey)) return;
     send(buildPayload({ message, source: filename, lineno, colno, error }));
   });
@@ -118,7 +137,7 @@ export function installErrorReporter() {
     const reason = event.reason;
     const message = reason?.message || String(reason);
     if (shouldSkip(message)) return;
-    const dedupKey = `unhandled:${message}`;
+    const dedupKey = `unhandled:${diagnosticText(message)}`;
     if (isDuplicate(dedupKey)) return;
     send(buildPayload({
       message: `Unhandled Promise Rejection: ${message}`,

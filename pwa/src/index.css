@@ -5,6 +5,28 @@
 .hide-scrollbar { scrollbar-width: none; }
 .hide-scrollbar::-webkit-scrollbar { display: none; }
 
+/* PC 앱: 스크롤 동작은 유지하고 문서·폼·포털의 스크롤바 공간만 없앤다.
+   독립 게임 화면과 강제 색상 모드에서는 기존 스크롤바를 유지한다. */
+@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+  html:not(:has(.tg-root, [data-tg-stage], .panda-page)),
+  html:not(:has(.tg-root, [data-tg-stage], .panda-page)) * {
+    scrollbar-width: none;
+  }
+
+  html:not(:has(.tg-root, [data-tg-stage], .panda-page))::-webkit-scrollbar,
+  html:not(:has(.tg-root, [data-tg-stage], .panda-page)) *::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@font-face {
+  font-family: 'Pretendard';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/PretendardVariable.woff2') format('woff2');
+}
+
 /* 모바일 <input type="date">의 native 위젯(-webkit-appearance)이 콘텐츠 기반 고정 너비를 강제해
    width/min-width CSS를 무시하고 칸을 넘침(시작/종료일 grid 2열 겹침·결제일 화면 밖 삐짐).
    appearance:none으로 native 위젯을 꺼야 width:100%·min-width:0이 먹는다. */
@@ -171,7 +193,7 @@ input[type="date"]::-webkit-date-and-time-value { text-align: left; }
      shadcn 컴포넌트는 hsl(var(--x)) 형태를 전제한다. 값은 constants/theme.js의
      기존 토큰을 그대로 변환한 것 — 새 색을 만들지 않는다(theme.js가 단일 출처).
      라이트 전용: 이 앱은 다크 모드를 쓰지 않으므로 .dark 블록을 두지 않는다. */
-  --background: 210 20% 98%;        /* BG_APP     #f9fafb */
+  --background: 0 0% 98%;          /* BG_APP     #fafafa */
   --foreground: 240 3.3% 11.8%;     /* TEXT_PRIMARY #1d1d1f */
 
   --card: 0 0% 100%;                /* BG_CARD    #ffffff */
@@ -199,12 +221,14 @@ input[type="date"]::-webkit-date-and-time-value { text-align: left; }
   /* antd colorError와 동일하게 STATUS_ERROR_TEXT를 쓴다. antd 기본 #ff4d4f(형광 빨강)는
      앱이 실제 쓰는 에러색과 달라 이미 한 번 교체된 값이다(theme.js 주석 참고). */
   --destructive: 355.2 83.2% 44.3%;   /* STATUS_ERROR_TEXT #cf1322 */
+  --calendar-saturday: #0958d9;       /* STATUS_INFO_DARK */
   --destructive-foreground: 0 0% 100%;
 
   --border: 0 0% 92%;             /* BORDER_DEFAULT #ebebeb */
   --input: 0 0% 85%;              /* BORDER_NEUTRAL #d9d9d9 */
 
-  /* 포커스는 브랜드색 대신 중립색으로 표시한다. */
+  /* 포커스는 브랜드색 대신 중립색으로 표시한다(2026-10-26 사용자 지시).
+     입력창은 기존 보더와 내측 선으로 굵기만 강조하고, 기본 컨트롤은 외곽선을 쓴다. */
   --ring: 0 0% 35%;              /* TEXT_SECONDARY #595959 */
 
   /* 상태색(경고·성공·에러 면) — theme.js의 STATUS_* 토큰을 HSL로 옮긴 것.
@@ -274,7 +298,48 @@ input[type="date"]::-webkit-date-and-time-value { text-align: left; }
 
 @layer components {
   .page-container {
-    @apply max-w-lg mx-auto min-h-screen bg-gray-50 pb-24;
+    @apply max-w-lg mx-auto min-h-screen;
+    background: hsl(var(--background));
+    padding-bottom: calc(96px + env(safe-area-inset-bottom));
+  }
+
+  .app-bottom-nav {
+    position: fixed; inset: auto 0 0; z-index: 50;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .app-bottom-nav::before {
+    content: ''; position: absolute; inset: 0 0 auto; height: 1px; background: hsl(var(--border));
+  }
+  .app-bottom-nav-items {
+    display: flex; align-items: center; height: 64px;
+    max-width: 512px; margin-inline: auto; padding: 8px 20px;
+  }
+  .app-bottom-nav-link {
+    display: flex; flex: 1; min-width: 0; height: 48px;
+    flex-direction: column; align-items: center; justify-content: center;
+    gap: 2px; font-size: 11px; font-weight: 600; line-height: 16px;
+    text-decoration: none; -webkit-tap-highlight-color: transparent;
+  }
+  .app-page-header { position: sticky; top: 0; z-index: 40; width: 100%; }
+  .app-page-header-inner {
+    display: grid; grid-template-columns: minmax(44px, 1fr) minmax(0, auto) minmax(44px, 1fr);
+    align-items: center; height: 56px; max-width: 512px; margin: 0 auto; padding: 0 12px;
+  }
+  .app-page-header-side { display: flex; align-items: center; min-width: 44px; min-height: 44px; }
+  .app-empty-state {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 48px 20px; text-align: center;
+  }
+  .app-inline-tabs { display: flex; position: relative; border-bottom: 1px solid hsl(var(--border)); }
+  .app-inline-tabs > button {
+    position: relative; flex: 1; min-width: 0; min-height: 48px;
+    color: hsl(var(--muted-foreground)); font-size: 16px; line-height: 26px;
+  }
+  .app-inline-tabs > button[aria-selected="true"] { color: hsl(var(--foreground)); font-weight: 600; }
+  .app-inline-tabs > button[aria-selected="true"] > span::after {
+    content: ''; display: block; position: absolute; bottom: -1px; height: 2px;
+    left: 50%; transform: translateX(-50%); width: 40px;
+    border-radius: 2px; background: currentColor;
   }
 
   /* 전체화면 고정 페이지 (내일 수업 준비 등): 모바일에서 100vh > 실제 보이는 높이(dvh)라

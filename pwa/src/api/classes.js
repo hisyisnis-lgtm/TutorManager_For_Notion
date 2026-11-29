@@ -19,10 +19,44 @@ export const DURATION_OPTIONS = ['60', '90', '120', '150', '180'];
 export const NOTES_OPTIONS = ['🔴 결석', '🟠 보강', '🚫 취소'];
 export const LOCATION_OPTIONS = ['강남사무실', '온라인 (Zoom/화상)', '학생 자택 방문', '카페 / 외부 장소'];
 
+/** KST 기준 한 달의 수업 전체. 캘린더는 100건을 넘어도 빠지지 않게 조회한다. month는 1~12. */
+export async function fetchClassesForMonth(year, month) {
+  return fetchClassesForMonths(year, month, 1);
+}
+
+/** 연속된 여러 달의 전체 수업을 하나의 범위 쿼리(자동 페이지네이션)로 가져온다. */
+export async function fetchClassesForMonths(year, month, count = 3) {
+  if (!Number.isInteger(year) || year < 1 || year > 9999 || !Number.isInteger(month) || month < 1 || month > 12
+    || !Number.isInteger(count) || count < 1 || count > 12 || year + Math.floor((month - 1 + count - 1) / 12) > 9999) {
+    throw new Error('올바른 조회 월을 선택해 주세요.');
+  }
+  const yyyy = String(year).padStart(4, '0');
+  const mm = String(month).padStart(2, '0');
+  const nextYear = year + Math.floor((month - 1 + count) / 12);
+  const nextMonth = (month - 1 + count) % 12 + 1;
+  const upper = nextYear === 10000
+    ? { on_or_before: '9999-12-31T23:59:59.999+09:00' }
+    : { before: `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}-01T00:00:00+09:00` };
+  return queryAll(CLASSES_DB, {
+    and: [
+      { property: '수업 일시', date: { on_or_after: `${yyyy}-${mm}-01T00:00:00+09:00` } },
+      { property: '수업 일시', date: upper },
+    ],
+  }, [{ property: '수업 일시', direction: 'ascending' }]);
+}
+
 /** 수업 목록 조회 */
 export async function fetchClassesPage(opts = {}) {
-  const { dateFrom, dateTo, studentId, classTypeId, cursor, completedOnly } = opts;
+  const { dateFrom, dateTo, studentId, matchingStudentIds, classTypeId, cursor, completedOnly } = opts;
   const filters = [];
+  // 이름 검색은 현재 페이지가 아니라 관계 필터로 조회한다. 일치 학생이 없으면 전체 조회하지 않는다.
+  if (Array.isArray(matchingStudentIds)) {
+    const ids = [...new Set(matchingStudentIds)];
+    if (ids.length === 0) return { results: [], has_more: false, next_cursor: null };
+    if (ids.length > 100) throw new Error('같은 이름의 학생이 많아요. 이름을 더 구체적으로 입력해 주세요.');
+    filters.push(ids.length === 1 ? { property: '학생', relation: { contains: ids[0] } }
+      : { or: ids.map(id => ({ property: '학생', relation: { contains: id } })) });
+  }
   const nowIso = new Date().toISOString();
 
   if (completedOnly) {

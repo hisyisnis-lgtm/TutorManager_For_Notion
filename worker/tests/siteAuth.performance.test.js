@@ -53,7 +53,7 @@ describe('site member authorization SQL and security behavior', () => {
     const access = await authorizeSiteMember(request(), env);
     expect(access).not.toBeInstanceOf(Response);
     expect(access.member).toEqual({ id: MEMBER_ID, memberCode: 'HSYNTHETIC1', customerKey: 'synthetic-customer',
-      name: '가상 회원', nickname: '별명', email: 'member@example.invalid', phone: '01000000000', status: 'active',
+      name: '가상 회원', nickname: '별명', email: 'member@example.invalid', phone: '01000000000', gender: null, status: 'active',
       provider: 'google', profileComplete: true, marketingAccepted: true });
     expect(access.session).toEqual(local.sqlite.prepare('SELECT * FROM site_sessions').get());
     expect(access.member).not.toHaveProperty('password_hash');

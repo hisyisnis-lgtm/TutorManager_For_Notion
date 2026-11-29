@@ -1,6 +1,5 @@
 import { stripEmoji } from '../../utils/stringUtils.js';
-import { PRIMARY, PRIMARY_BG, TEXT_PRIMARY, TEXT_TERTIARY } from '../../constants/theme.js';
-import { BADGE_SMALL } from '../../constants/styles.js';
+import { TEXT_PRIMARY, TEXT_SECONDARY, TEXT_TERTIARY } from '../../constants/theme.js';
 
 /**
  * 수업 일지 본문 — 내일수업준비 카드와 일지 상세 공용.
@@ -10,14 +9,14 @@ export default function LessonLogBody({ log }) {
   const empty = !log.content && !log.homework && !log.nextPrepare && !log.memo && !log.engagement;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <LogSection label="오늘 내용" text={log.content} />
       <LogSection label="숙제" text={log.homework} />
       <LogSection label="다음 수업 준비" text={log.nextPrepare} />
       {log.engagement && (
         <div>
           <LogLabel>학생 참여도</LogLabel>
-          <span style={{ ...BADGE_SMALL, display: 'inline-block', borderRadius: 980, background: PRIMARY_BG, color: PRIMARY }}>
+          <span style={{ display: 'block', fontSize: 16, lineHeight: '26px', color: TEXT_SECONDARY }}>
             {stripEmoji(log.engagement)}
           </span>
         </div>
@@ -34,7 +33,7 @@ export default function LessonLogBody({ log }) {
 
 function LogLabel({ children }) {
   return (
-    <span style={{ display: 'block', fontSize: 12, fontWeight: 600, color: TEXT_TERTIARY, marginBottom: 4 }}>
+    <span style={{ display: 'block', fontSize: 14, lineHeight: '22px', fontWeight: 600, color: TEXT_PRIMARY, marginBottom: 4 }}>
       {children}
     </span>
   );
@@ -48,7 +47,7 @@ function LogSection({ label, text }) {
     <div>
       <LogLabel>{label}</LogLabel>
       <p style={{
-        fontSize: 14, lineHeight: 1.65, margin: 0,
+        fontSize: 16, lineHeight: '26px', margin: 0,
         color: TEXT_PRIMARY, fontWeight: 400,
         whiteSpace: 'pre-wrap', wordBreak: 'break-word',
       }}>

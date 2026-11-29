@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from 'react';
+import { WORKER_URL } from '../config.js';
+import { fetchWithTimeout } from './fetchTimeout.js';
 import {
   teacherSession, sessionClaims, clearSensitiveCache, notifyAuthChange, subscribeAuthChanges,
   readStoredSession,
@@ -33,6 +35,20 @@ export function clearAuth() {
   try { sessionStorage.removeItem('auth_token'); } catch {}
   clearSensitiveCache();
   notifyAuthChange();
+}
+
+/** Explicit sign-out revokes this server session before clearing the browser. */
+export async function logoutTeacher() {
+  const bearer = getToken();
+  if (!bearer) { clearAuth(); return; }
+  const response = await fetchWithTimeout(`${WORKER_URL}/auth/logout`, {
+    method: 'POST', headers: { Authorization: `Bearer ${bearer}` },
+    credentials: 'omit', cache: 'no-store', redirect: 'error',
+  });
+  // An expired or already-revoked session cannot be used again. Other failures
+  // keep the session so the user can retry rather than assume revocation worked.
+  if (!response.ok && response.status !== 401) throw new Error('로그아웃하지 못했어요. 잠시 후 다시 시도해주세요.');
+  if (readStoredSession('auth_token') === bearer) clearAuth();
 }
 
 export function handleTeacherAuthExpiry(bearer) {

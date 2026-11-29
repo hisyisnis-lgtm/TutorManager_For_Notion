@@ -1,3 +1,4 @@
+import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { signTypedToken } from '../lib/auth.js';
 import { localD1 } from './helpers/localD1.js';
@@ -48,7 +49,7 @@ beforeEach(async () => {
   database = localD1(); calls = []; background = []; scopeResponse = undefined;
   env = { GAME_DB: database.db, JWT_SECRET: SECRET, NOTION_TOKEN: 'synthetic-lesson-log-notion',
     LESSON_LOG_AUTOMATION_ENABLED: 'true' };
-  teacher = await signTypedToken(SECRET, 'teacher', 'teacher', 600, { role: 'teacher' });
+  teacher = await teacherSession(env, 600);
   currentPage = { object: 'page', id: LOG, parent: { database_id: LOG_DB }, archived: false,
     properties: { '수업': { relation: [{ id: CLASS }] }, '제목': { title: [{ plain_text: '격리된 수업 일지' }] } } };
   handleLessonLogRequest.mockReset();

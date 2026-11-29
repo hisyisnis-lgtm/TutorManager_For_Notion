@@ -1,6 +1,7 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { siteD1 } from './helpers/siteD1.js';
+import { fixturePhoneEnvironment, verifiedSignupPhone } from './helpers/siteSignupPhone.js';
 import { handleSiteAuthRoutes } from '../lib/siteAuth.js';
 import { handleSiteShopRoutes, reconcileSiteShopPayments } from '../lib/siteShop.js';
 
@@ -73,7 +74,8 @@ async function member(email = 'shop-member@fixture.invalid') {
   const requested = await response.json(), code = mail.at(-1).text.match(/\b\d{6}\b/)[0];
   response = await send('/auth/email/verify', { method: 'POST', session, body: { challengeId: requested.challengeId, code } });
   const verified = await response.json();
-  response = await send('/auth/signup', { method: 'POST', session, body: { registrationToken: verified.registrationToken,
+  const phoneProof = await verifiedSignupPhone({ env, session });
+  response = await send('/auth/signup', { method: 'POST', session, body: { registrationToken: verified.registrationToken, ...phoneProof,
     password: 'Synthetic-shop-42', passwordConfirm: 'Synthetic-shop-42', name: '합성 구매자', nickname: '구매자', termsAccepted: true, privacyAccepted: true } });
   expect(response.status).toBe(201); return { cookie: cookie(response), ...(await response.json()) };
 }
@@ -133,7 +135,7 @@ async function paid(session, order) {
   const detail = await send(`/shop-orders/${order.order.id}`, { session }); return { fields, ...(await detail.json()) };
 }
 beforeEach(() => {
-  local = siteD1();
+  local = siteD1({ signupPhoneAuth: true });
   if (!local.sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='site_shop_products'").get()) {
     local.sqlite.exec(readFileSync(new URL('../migrations/0012_site_shop.sql', import.meta.url), 'utf8'));
   }
@@ -152,14 +154,14 @@ beforeEach(() => {
   pg.cancelGate = null; pg.cancelStarted = null;
   pg.cancelReject = false; pg.postCancelQueryFailure = false;
   pg.lookupGate = null; pg.lookupStarted = null;
-  env = { GAME_DB: local.db, JWT_SECRET: 'synthetic-shop-security-secret', SITE_SESSION_SECRET: 'synthetic-shop-session-secret-32-characters',
+  env = fixturePhoneEnvironment({ GAME_DB: local.db, JWT_SECRET: 'synthetic-shop-security-secret', SITE_SESSION_SECRET: 'synthetic-shop-session-secret-32-characters',
     SITE_PASSWORD_SECRET: 'synthetic-shop-password-secret-32-characters', SITE_ENVIRONMENT: 'development', SITE_ORIGIN: ORIGIN,
     SITE_EMAIL_FROM: 'sender@fixture.invalid', SITE_EMAIL: { send: async message => { mail.push(message); return { messageId: 'fixture' }; } },
     SITE_SHOP_ENABLED: 'true', SITE_SHOP_SALES_MODE: 'direct', SITE_NICEPAY_MODE: 'test', SITE_NICEPAY_CLIENT_ID: 'synthetic-client', SITE_NICEPAY_SECRET_KEY: 'synthetic-secret',
     SITE_PAYSSAM_MODE: 'test', SITE_PAYSSAM_API_KEY: 'synthetic_key_12345678', SITE_PAYSSAM_MEMBER_CODE: 'fixture-member', SITE_PAYSSAM_MERCHANT_CODE: 'fixture-merchant',
     SITE_PAYSSAM_CONTRACT_VERIFIED: 'true', SITE_PAYSSAM_API_BASE_URL: 'http://localhost:8799/partner', SITE_PAYSSAM_CHECKOUT_ORIGIN: ORIGIN,
     SITE_PAYSSAM_CALLBACK_ORIGIN: 'http://localhost:8798',
-    SITE_SHOP_FILES: { head: async key => files.has(key) ? { key } : null, get: async key => files.has(key) ? { body: new Response(files.get(key)).body } : null } };
+    SITE_SHOP_FILES: { head: async key => files.has(key) ? { key } : null, get: async key => files.has(key) ? { body: new Response(files.get(key)).body } : null } });
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('external_http_blocked'); }));
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
