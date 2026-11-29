@@ -34,7 +34,7 @@ describe('회원 세션 기반 학생 인증 게이트', () => {
     expect(screen.queryByText('학생 코드')).toBeNull();
     expect(fetchMock.mock.calls[0][0]).toBe('/api/site/student-app/context');
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
-    expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBeNull();
+    expect(new globalThis.Headers(fetchMock.mock.calls[0][1].headers).get('Authorization')).toBeNull();
   });
 
   it('서버가 허용한 회원 범위만 Provider에 연결하고 디스크에 저장하지 않는다', async () => {
