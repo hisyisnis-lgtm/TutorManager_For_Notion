@@ -59,8 +59,7 @@ export function formatDuration(min) {
 
 /** Date 객체 → "YYYY-MM-DDTHH:MM:00+09:00" (Notion KST 저장용) */
 export function toISOLocalKST(date) {
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:00+09:00`;
+  return `${toDatetimeLocal(date.toISOString())}:00+09:00`;
 }
 
 /** ISO 문자열 → 한국어 날짜+시간 표시 */

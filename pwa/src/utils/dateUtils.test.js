@@ -74,9 +74,15 @@ describe('시간 변환 유틸', () => {
     expect(toNotionDate('2026-07-12T14:30')).toBe('2026-07-12T14:30:00+09:00');
     expect(toNotionDate('')).toBeNull();
   });
-  it('toISOLocalKST — 로컬 컴포넌트에 +09:00 접미 (기기=KST 가정 함수)', () => {
-    const d = new Date(2026, 6, 12, 14, 30); // 로컬 7/12 14:30
+  it('toISOLocalKST — 실행 기기 시간대와 무관하게 KST 시각을 저장한다', () => {
+    const d = new Date('2026-07-12T14:30:00+09:00');
     expect(toISOLocalKST(d)).toBe('2026-07-12T14:30:00+09:00');
+  });
+  it.each([
+    ['2026-12-08T15:05:00Z', '2026-12-09T00:05:00+09:00'],
+    ['2026-12-31T15:00:00Z', '2027-01-01T00:00:00+09:00'],
+  ])('toISOLocalKST — UTC 경계 %s를 KST 날짜로 바꾼다', (iso, expected) => {
+    expect(toISOLocalKST(new Date(iso))).toBe(expected);
   });
   it('toDatetimeLocal — KST 24시 표기를 00으로 보정', () => {
     // KST 자정(00:00) = UTC 15:00 전날 — ko-KR formatToParts가 '24'를 낼 수 있는 경계

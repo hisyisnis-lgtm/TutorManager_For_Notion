@@ -1,0 +1,17 @@
+{
+  "checkedAt": "2026-11-29T13:02:25.081Z",
+  "schemaOnlyProductionExport": true,
+  "productionCustomerRowsDownloaded": 0,
+  "productionRestorePerformed": false,
+  "realProductionBackupDownloaded": false,
+  "syntheticBackupRestored": true,
+  "schemaBytes": 43754,
+  "schemaSha256": "705bf3fa0c4abe63734960aad1142b3a079a2e2b8f837772a7873e9592d4341e",
+  "schemaObjectsPreserved": true,
+  "tableCount": 58,
+  "syntheticPandaRowsPreserved": true,
+  "integrity": [
+    "ok"
+  ],
+  "foreignKeyViolations": 0
+}
