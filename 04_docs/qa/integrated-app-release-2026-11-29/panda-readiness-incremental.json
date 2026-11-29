@@ -1,0 +1,113 @@
+{
+  "checkedAt": "2026-11-29T13:06:27.881Z",
+  "candidateSourceCommit": "a26873698871d7d086902a4aebdeb946540345e2",
+  "candidateContractHash": "0d25cab1f057ef3e5a9514930411f6620b08b6a3f9046bf9eb55e05740a436ea",
+  "previousIncrementalSource": "439001ec13d228dd81fef9f7f058ff33323ea228",
+  "contractFiles": [
+    {
+      "path": "worker/migrations/0005_student_panda.sql",
+      "currentSha256": "17941d8900ac148eb4feca17d6b61a34d780a1ee1236b86ce3443ce87534299d",
+      "previousSha256": "17941d8900ac148eb4feca17d6b61a34d780a1ee1236b86ce3443ce87534299d",
+      "unchanged": true
+    },
+    {
+      "path": "worker/migrations/0006_panda_transition.sql",
+      "currentSha256": "67ca29533e45ab176e2673a9041ed268e6f217d772a18586fb3f9d8d21fcfb79",
+      "previousSha256": "67ca29533e45ab176e2673a9041ed268e6f217d772a18586fb3f9d8d21fcfb79",
+      "unchanged": true
+    },
+    {
+      "path": "worker/lib/pandaRules.js",
+      "currentSha256": "ae49fc954fb35f8544614d4e676dc8e53ae317ffa2d62cbb1f9ffe9eb721910c",
+      "previousSha256": "313f29b35770d18ee2b3f6c33355ce89dca81b0f19437c0cb1dd0f409948d5bd",
+      "unchanged": false
+    },
+    {
+      "path": "worker/lib/pandaDb.js",
+      "currentSha256": "faa1ea581306dd4c2c1c5df201f3e57855d60d92222eac99bb142394ca2d94ba",
+      "previousSha256": "faa1ea581306dd4c2c1c5df201f3e57855d60d92222eac99bb142394ca2d94ba",
+      "unchanged": true
+    },
+    {
+      "path": "worker/lib/pandaRoutes.js",
+      "currentSha256": "81e17941d0c5a5ca46d5a028638dda6669dd0b1d0bc54f90a846ca9b6b420b2d",
+      "previousSha256": "81e17941d0c5a5ca46d5a028638dda6669dd0b1d0bc54f90a846ca9b6b420b2d",
+      "unchanged": true
+    },
+    {
+      "path": "03_data/panda/wardrobe.json",
+      "currentSha256": "65406bd50fd9b3b301e0b2226f66dbc4170e424e92bc152abfa53e4c2029fbf3",
+      "previousSha256": "65406bd50fd9b3b301e0b2226f66dbc4170e424e92bc152abfa53e4c2029fbf3",
+      "unchanged": true
+    }
+  ],
+  "workerTests": {
+    "files": 119,
+    "tests": 2626,
+    "passed": true,
+    "log": ".tmp_qa/integrated-app-release-20261129/worker-preflight/worker-tests-final.log"
+  },
+  "remotePandaReadOnly": {
+    "foreignKeyViolations": 0,
+    "counts": {
+      "profiles": 8,
+      "actions": 255,
+      "allowedGrants": 9
+    },
+    "studentIdentifiersPublished": false,
+    "pandaRowsWritten": 0,
+    "postMigrationCountsPreserved": true
+  },
+  "schemaSyntheticRestore": {
+    "checkedAt": "2026-11-29T13:02:25.081Z",
+    "schemaOnlyProductionExport": true,
+    "productionCustomerRowsDownloaded": 0,
+    "productionRestorePerformed": false,
+    "realProductionBackupDownloaded": false,
+    "syntheticBackupRestored": true,
+    "schemaBytes": 43754,
+    "schemaSha256": "705bf3fa0c4abe63734960aad1142b3a079a2e2b8f837772a7873e9592d4341e",
+    "schemaObjectsPreserved": true,
+    "tableCount": 58,
+    "syntheticPandaRowsPreserved": true,
+    "integrity": [
+      "ok"
+    ],
+    "foreignKeyViolations": 0
+  },
+  "existingReadWriteEvidence": "04_docs/qa/panda-release-2026-10-05/rollout-verification.md",
+  "existingIncrementalBackupRestoreEvidence": "04_docs/qa/site-deployment-preflight-2026-10-15/panda-readiness-incremental.md",
+  "realProductionFullBackupDownloadedToday": false,
+  "productionRestorePerformed": false,
+  "newRemoteAuthenticatedPandaCrudPerformed": false,
+  "newRemoteTwoDeviceCheckPerformed": false,
+  "automaticReviewRejectedFullPlaintextExport": true,
+  "evidenceMethod": "Incremental: reuse prior real production TEST CRUD/two-device/transition/full-backup-restore evidence because ledger/migrations/routes/catalog are unchanged; only Zod4 partial-record compatibility changed. Add same-source full Worker regressions, read-only production schema/FK/aggregate checks, Time Travel bookmark metadata, and schema-only synthetic local restore. Do not claim new production customer-data backup or remote Panda CRUD.",
+  "newServingWorkerVersion": null,
+  "migrations": {
+    "verifiedAt": "2026-11-29T13:05:52.549Z",
+    "tables": [
+      "teacher_sessions",
+      "student_app_guest_sessions",
+      "student_app_guest_challenges",
+      "calendar_holiday_cache",
+      "student_legacy_proofs",
+      "student_session_transfers"
+    ],
+    "foreignKeyViolations": 0,
+    "pandaCounts": {
+      "profiles": 8,
+      "actions": 255,
+      "allowed_grants": 9
+    },
+    "migrationOrder": [
+      "0042_teacher_sessions.sql",
+      "0037_student_app_guest_auth.sql",
+      "0038_site_member_gender.sql",
+      "0039_calendar_holiday_cache.sql",
+      "0040_calendar_holiday_source.sql",
+      "0041_student_session_transfer.sql"
+    ],
+    "productionCustomerDataChanged": false
+  }
+}

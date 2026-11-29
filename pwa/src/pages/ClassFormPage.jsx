@@ -49,7 +49,10 @@ function startTimeOf(datetime) {
 
 /** 날짜를 "M/D(요일)" 형태로 표시 */
 function formatDateLabel(date) {
-  return `${date.getMonth() + 1}/${date.getDate()}(${DAY_KR[date.getDay()]})`;
+  const day = toDatetimeLocal(date.toISOString()).slice(0, 10);
+  const [, month, dayOfMonth] = day.split('-');
+  const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
+  return `${Number(month)}/${Number(dayOfMonth)}(${DAY_KR[weekday]})`;
 }
 
 export default function ClassFormPage() {
@@ -404,12 +407,10 @@ export default function ClassFormPage() {
           title: (isOnlineGroup ? '온라인그룹수업' : form.guestName.trim()) || autoClassTitle() || undefined,
         }));
         // 반복 수업 충돌 검사 — 충돌 있어도 확인 팝업 후 진행
-        const pad = (n) => String(n).padStart(2, '0');
         const conflicts = [];
         let checkFailedCount = 0;
         for (const date of recurDates) {
-          const dateStr = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-          const timeStr = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+          const [dateStr, timeStr] = toDatetimeLocal(date.toISOString()).split('T');
           const result = await checkConflict(dateStr, timeStr, parseInt(form.duration));
           if (result.conflict) conflicts.push(`${dateStr} ${timeStr} (기존 수업 ${result.conflictTime} 근접)`);
           if (result.checkFailed) checkFailedCount += 1;

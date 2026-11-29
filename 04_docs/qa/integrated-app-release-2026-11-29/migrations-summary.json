@@ -1,0 +1,26 @@
+{
+  "verifiedAt": "2026-11-29T13:05:52.549Z",
+  "tables": [
+    "teacher_sessions",
+    "student_app_guest_sessions",
+    "student_app_guest_challenges",
+    "calendar_holiday_cache",
+    "student_legacy_proofs",
+    "student_session_transfers"
+  ],
+  "foreignKeyViolations": 0,
+  "pandaCounts": {
+    "profiles": 8,
+    "actions": 255,
+    "allowed_grants": 9
+  },
+  "migrationOrder": [
+    "0042_teacher_sessions.sql",
+    "0037_student_app_guest_auth.sql",
+    "0038_site_member_gender.sql",
+    "0039_calendar_holiday_cache.sql",
+    "0040_calendar_holiday_source.sql",
+    "0041_student_session_transfer.sql"
+  ],
+  "productionCustomerDataChanged": false
+}
