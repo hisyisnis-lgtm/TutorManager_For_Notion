@@ -504,8 +504,13 @@ async function enforceStudentSession(request, env, corsHeaders, token, routeTag)
   if (memberContext) {
     if (memberContext.token !== token) return errRes(corsHeaders, 403, '허용되지 않은 학생 정보입니다.');
     try {
-      const student = await findStudentForAuth(makeNotion(env.NOTION_TOKEN, { strict: true }), token);
-      if (!student || normalizeStudentAppId(student.id) !== memberContext.studentId) return errRes(corsHeaders, 403, '허용되지 않은 학생 정보입니다.');
+      // The guest router resolved this exact page/phone/reservation proof before
+      // dispatch. Its fresh check below repeats that proof; a token query here
+      // would only resolve the same server-selected identity a second time.
+      if (memberContext.authKind !== 'student-otp') {
+        const student = await findStudentForAuth(makeNotion(env.NOTION_TOKEN, { strict: true }), token);
+        if (!student || normalizeStudentAppId(student.id) !== memberContext.studentId) return errRes(corsHeaders, 403, '허용되지 않은 학생 정보입니다.');
+      }
       await requireCurrentStudentAccess(request, env); return null;
     } catch (error) {
       if (error instanceof StudentAppAccessError) return errRes(corsHeaders, error.status, error.message);

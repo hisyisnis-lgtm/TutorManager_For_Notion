@@ -177,6 +177,10 @@ async function performWithdrawal(env, id, state, impact, reason = 'requested') {
     SELECT ?1,?2,?4,?5,?6,?7,?8 WHERE (${SNAPSHOT.replace(' AS snapshot FROM', ' FROM')})=?3`)
     .bind(id, operation, state.text, at, JSON.stringify({ deleted: impact.deletion, retained: impact.retained }), sid, sid ? 'pending' : 'not_required', reason)];
   if (sid) {
+    // The verified link is removed later in this same transaction. Preserve an
+    // explicit deletion before detaching it, so an old member fallback cannot
+    // resurrect a shared student photo after a later student-app regrant.
+    statements.push(statement(`UPDATE student_app_avatars SET jpeg=NULL WHERE student_id=?3 AND ${GATE}`, sid));
     statements.push(statement(`INSERT INTO student_app_access(student_id,allowed,revision,revoked_at,revoked_by,last_operation_id)
       SELECT ?3,0,1,?4,'member_withdrawal',?2 WHERE ${GATE}
       ON CONFLICT(student_id) DO UPDATE SET allowed=0,revision=student_app_access.revision+1,revoked_at=?4,revoked_by='member_withdrawal',last_operation_id=?2`, sid, at));

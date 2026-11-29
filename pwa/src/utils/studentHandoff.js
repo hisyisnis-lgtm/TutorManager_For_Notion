@@ -2,7 +2,7 @@ import { startStudentHandoff, completeStudentHandoff } from '../api/studentApp.j
 import { getStudentSession } from '../api/studentAuth.js';
 import { fetchWithTimeout } from '../api/fetchTimeout.js';
 import { WORKER_URL } from '../config.js';
-import { canonicalStudentPath, STUDENT_APP_ORIGIN } from './studentAppPaths.js';
+import { canonicalStudentPath, isLegacyInstalledStudentApp, STUDENT_APP_ORIGIN } from './studentAppPaths.js';
 import {
   HANDOFF_ATTEMPT_KEY, HANDOFF_PENDING_KEY, HANDOFF_REQUEST_ID, HANDOFF_SUPPRESS_KEY, HANDOFF_TOKEN,
   LEGACY_STUDENT_APP_ORIGIN, STUDENT_HANDOFF_PATH, legacyStudentProof, readStudentHandoffCallback,
@@ -21,6 +21,7 @@ export async function createStudentHandoffPkce(cryptoApi = globalThis.crypto) {
   return { verifier, challenge };
 }
 export async function bootstrapStudentHandoff(context, browser = window, signal) {
+  if (isLegacyInstalledStudentApp(browser)) return bootstrapInstalledStudentHandoff(context, browser, signal);
   if (browser.location.origin !== STUDENT_APP_ORIGIN || !/^\/personal(?:\/|$)/.test(browser.location.pathname)) return false;
   let received = captureCanonicalStudentHandoff(browser);
   callbacks.set(browser, null);
@@ -57,6 +58,41 @@ export async function bootstrapStudentHandoff(context, browser = window, signal)
     try { storage.removeItem(HANDOFF_PENDING_KEY); } catch { /* 제한된 저장소 */ }
     return false;
   }
+}
+
+// The same PKCE exchange runs inside the old installed app. No navigation to
+// the canonical origin is needed, and the HttpOnly cookie stays host-only.
+async function bootstrapInstalledStudentHandoff(context, browser, signal) {
+  if (context?.allowed || !/^\/personal(?:\/|$)/.test(browser.location.pathname) || signal?.aborted
+    || context?.reason === 'connection_error') return false;
+  let storage;
+  try {
+    storage = browser.sessionStorage;
+    if (storage.getItem(HANDOFF_ATTEMPT_KEY) || browser.localStorage.getItem(HANDOFF_SUPPRESS_KEY)
+      || legacyStudentProof(browser).state !== 'ready') return false;
+    storage.setItem(HANDOFF_ATTEMPT_KEY, '1');
+    const { verifier, challenge } = await createStudentHandoffPkce();
+    if (signal?.aborted) return false;
+    const returnPath = canonicalStudentPath(browser.location.pathname) || '/personal/';
+    const started = await startStudentHandoff(challenge, returnPath, signal);
+    if (started.alreadyAuthenticated || signal?.aborted) return false;
+    if (!HANDOFF_REQUEST_ID.test(started.requestId) || !Number.isFinite(started.expiresIn) || started.expiresIn <= 0) return false;
+    const authorized = await authorizeOldStudentHandoff(started.requestId, browser);
+    if (signal?.aborted || authorized.state !== 'ready') return false;
+    // Authorize returned only our fixed canonical callback. Consume its opaque
+    // ticket locally; never put it or the verifier in the address bar.
+    const callback = new URL(authorized.target);
+    if (callback.origin !== STUDENT_APP_ORIGIN || callback.pathname !== '/personal/' || callback.search) return false;
+    const match = callback.hash.match(/^#student-transfer=([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})$/i);
+    if (!match || match[1] !== started.requestId || !HANDOFF_TOKEN.test(match[2])) return false;
+    await completeStudentHandoff(started.requestId, match[2], verifier, signal);
+  } catch {
+    // Existing credentials remain untouched. Failed/expired evidence falls
+    // back to the normal phone login instead of guessing a different student.
+  } finally {
+    try { storage?.removeItem(HANDOFF_PENDING_KEY); } catch { /* 제한된 저장소 */ }
+  }
+  return false;
 }
 
 export function authorizeOldStudentHandoff(requestId, browser = window) {

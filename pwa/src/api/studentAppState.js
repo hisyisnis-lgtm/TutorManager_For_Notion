@@ -19,7 +19,8 @@ export function normalizeStudentAppContext(data) {
   }
   const scope = `app-${encodeURIComponent(JSON.stringify([authKind, data.memberId ?? null, data.studentId, data.revision, data.studentScope]))}`;
   return { allowed: true, authKind, ...(authKind === 'member' ? { memberId: data.memberId } : {}), studentId: data.studentId,
-    revision: data.revision, studentScope: data.studentScope, capabilities: { avatar: authKind === 'member' && data.capabilities?.avatar !== false }, scope };
+    revision: data.revision, studentScope: data.studentScope,
+    capabilities: { avatar: authKind === 'member' ? data.capabilities?.avatar !== false : data.capabilities?.avatar === true }, scope };
 }
 export function setStudentAppContext(next) {
   if (JSON.stringify(context) === JSON.stringify(next)) return false;

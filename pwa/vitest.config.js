@@ -23,6 +23,8 @@ export default defineConfig({
     },
   },
   test: {
+    // Windows의 fork IPC 초기화 정지를 피한다. 테스트 격리와 범위는 그대로 유지한다.
+    ...(process.platform === 'win32' ? { pool: 'threads', maxWorkers: 2, reporters: ['verbose'] } : {}),
     environment: 'jsdom',
     include: ['src/**/*.test.{js,jsx}'],
     globals: false,

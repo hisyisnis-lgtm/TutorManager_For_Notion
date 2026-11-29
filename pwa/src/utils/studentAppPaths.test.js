@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { canonicalStudentPath, isLegacyStudentGamePath, normalizeStudentAppEntry, redirectStudentAppEntry, studentAppRedirectTarget } from './studentAppPaths.js';
+import { canonicalStudentPath, isLegacyInstalledStudentApp, isLegacyStudentGamePath, normalizeStudentAppEntry, prepareStudentAppEntry, redirectStudentAppEntry, restoreLegacyRootStudentEntry, STUDENT_APP_INSTALLED_DEVICE_KEY, studentAppRedirectTarget } from './studentAppPaths.js';
+import { fixtureSession } from '../api/authFixtures.js';
 
-afterEach(() => { window.history.replaceState(null, '', '/'); localStorage.clear(); });
+afterEach(() => { window.history.replaceState(null, '', '/'); localStorage.clear(); sessionStorage.clear(); });
 describe('학생 주소의 개인 코드 제거', () => {
   it.each([
     ['/personal', '/personal/'],
@@ -106,5 +107,85 @@ describe('통합웹 학생앱으로 단일 진입', () => {
     const browser = { location: { ...entry('/student.html', { origin: 'http://localhost:5173', hash: '#/personal/' }), replace: vi.fn() } };
     expect(redirectStudentAppEntry(browser, { development: true })).toBe(false);
     expect(browser.location.replace).not.toHaveBeenCalled();
+  });
+});
+
+describe('기존 홈 화면 아이콘의 실행 origin 보존', () => {
+  const legacy = (extra = {}) => ({
+    location: { origin: 'https://tiantian-chinese.pages.dev', pathname: '/personal/OLDCODE', search: '?private=removed', hash: '', replace: vi.fn() },
+    history: { replaceState: vi.fn() }, localStorage, sessionStorage, navigator: { standalone: true }, ...extra,
+  });
+  it('iOS 설치 아이콘과 display-mode standalone만 trusted old origin에서 식별한다', () => {
+    expect(isLegacyInstalledStudentApp(legacy())).toBe(true);
+    expect(isLegacyInstalledStudentApp(legacy({ navigator: {}, matchMedia: () => ({ matches: true }) }))).toBe(true);
+    expect(isLegacyInstalledStudentApp(legacy({ navigator: {} }))).toBe(false);
+    const untrusted = legacy(); untrusted.location.origin = 'https://untrusted.example';
+    expect(isLegacyInstalledStudentApp(untrusted)).toBe(false);
+  });
+  it('기존 학생 아이콘은 외부 이동 없이 URL의 개인코드만 정리한다', () => {
+    const browser = legacy();
+    expect(redirectStudentAppEntry(browser)).toBe(false);
+    expect(prepareStudentAppEntry(browser)).toBe(false);
+    expect(browser.location.replace).not.toHaveBeenCalled();
+    expect(browser.history.replaceState).toHaveBeenCalledWith(null, '', '/personal/');
+    expect(JSON.parse(sessionStorage.getItem('student_handoff_legacy_hint_v1')).token).toBe('OLDCODE');
+    expect(localStorage.getItem(STUDENT_APP_INSTALLED_DEVICE_KEY)).toBe('1');
+  });
+  it('루트 해시로 추가한 아이콘도 같은 origin에서 학생 경로로 정리한다', () => {
+    const browser = legacy(); browser.location.pathname = '/'; browser.location.search = ''; browser.location.hash = '#/personal/OLDCODE/homework/hw-1';
+    expect(prepareStudentAppEntry(browser)).toBe(false);
+    expect(browser.history.replaceState).toHaveBeenCalledWith(null, '', '/personal/homework/hw-1');
+    expect(browser.location.replace).not.toHaveBeenCalled();
+  });
+  it('저장 힌트가 이미 제거된 루트·빈 해시 아이콘도 단일 유효 학생 인증으로 복구한다', () => {
+    const browser = legacy(); browser.location.pathname = '/'; browser.location.search = ''; browser.location.hash = '';
+    localStorage.setItem('student_session_OLD_STUDENT', fixtureSession('student', 'personal:OLD_STUDENT'));
+    expect(localStorage.getItem('personal_student_token')).toBeNull();
+    expect(restoreLegacyRootStudentEntry(browser)).toBe(true);
+    expect(browser.history.replaceState).toHaveBeenCalledWith(null, '', '/personal/');
+    expect(browser.location.replace).not.toHaveBeenCalled();
+  });
+  it.each(['teacher_device', 'auth_token', 'ambiguous', 'expired', 'normal-browser'])('%s 상태의 루트 아이콘을 임의로 학생 앱으로 복구하지 않는다', state => {
+    const browser = legacy(); browser.location.pathname = '/'; browser.location.search = ''; browser.location.hash = '';
+    localStorage.setItem('student_session_OLD_STUDENT', fixtureSession('student', 'personal:OLD_STUDENT', state === 'expired' ? { exp: Math.floor(Date.now() / 1000) - 60 } : {}));
+    if (state === 'teacher_device' || state === 'auth_token') localStorage.setItem(state, 'teacher-hint');
+    if (state === 'ambiguous') localStorage.setItem('student_session_ANOTHER', fixtureSession('student', 'personal:ANOTHER'));
+    if (state === 'normal-browser') browser.navigator = {};
+    expect(restoreLegacyRootStudentEntry(browser)).toBe(false);
+    expect(browser.history.replaceState).not.toHaveBeenCalled();
+    expect(browser.location.replace).not.toHaveBeenCalled();
+  });
+  it('legacy JWT 없이 HttpOnly guest 세션으로 쓰던 루트 아이콘도 비보안 설치 표식으로 학생 진입을 유지한다', () => {
+    const browser = legacy();
+    prepareStudentAppEntry(browser);
+    expect(localStorage.getItem(STUDENT_APP_INSTALLED_DEVICE_KEY)).toBe('1');
+    localStorage.removeItem('personal_student_token'); sessionStorage.clear();
+    browser.history.replaceState.mockClear();
+    browser.location.pathname = '/'; browser.location.search = ''; browser.location.hash = '';
+    expect(restoreLegacyRootStudentEntry(browser)).toBe(true);
+    expect(browser.history.replaceState).toHaveBeenCalledWith(null, '', '/personal/');
+    expect(localStorage.length).toBe(1);
+    expect(browser.location.replace).not.toHaveBeenCalled();
+  });
+  it.each(['teacher_device', 'auth_token', 'normal-browser'])('설치 표식이 있어도 %s 가드를 넘지 않는다', state => {
+    const browser = legacy(); browser.location.pathname = '/'; browser.location.search = ''; browser.location.hash = '';
+    localStorage.setItem(STUDENT_APP_INSTALLED_DEVICE_KEY, '1');
+    if (state === 'normal-browser') browser.navigator = {};
+    else localStorage.setItem(state, 'teacher-hint');
+    expect(restoreLegacyRootStudentEntry(browser)).toBe(false);
+    expect(browser.history.replaceState).not.toHaveBeenCalled();
+  });
+  it('일반 브라우저의 옛 링크는 정본 이동 정책을 유지한다', () => {
+    const browser = legacy({ navigator: {} });
+    expect(prepareStudentAppEntry(browser)).toBe(true);
+    expect(browser.location.replace).toHaveBeenCalledWith('https://tiantianchinese.com/personal/');
+  });
+  it('강사와 독립 게임 설치 진입을 학생 홈으로 바꾸지 않는다', () => {
+    const browser = legacy(); browser.location.pathname = '/'; browser.location.search = ''; browser.location.hash = '#/home';
+    expect(prepareStudentAppEntry(browser)).toBe(false);
+    expect(browser.history.replaceState).not.toHaveBeenCalled();
+    browser.location.hash = '#/personal/OLDCODE/game/tone';
+    expect(prepareStudentAppEntry(browser)).toBe(false);
+    expect(browser.history.replaceState).not.toHaveBeenCalled();
   });
 });

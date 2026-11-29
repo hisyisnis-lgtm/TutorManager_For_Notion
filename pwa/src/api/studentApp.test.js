@@ -213,7 +213,9 @@ describe('회원과 학생 휴대폰 인증의 공통 앱', () => {
     expect(student.scope).not.toBe(member.scope);
     expect(() => normalizeStudentAppContext({ ...guest, memberId: 'unexpected-member' })).toThrow();
     expect(() => normalizeStudentAppContext({ ...allowed, authKind: 'member', memberId: undefined })).toThrow();
-    expect(normalizeStudentAppContext({ ...guest, capabilities: { avatar: true } }).capabilities.avatar).toBe(false);
+    expect(normalizeStudentAppContext({ ...guest, capabilities: { avatar: true } }).capabilities.avatar).toBe(true);
+    expect(normalizeStudentAppContext({ ...guest, capabilities: undefined }).capabilities.avatar).toBe(false);
+    expect(normalizeStudentAppContext({ ...guest, capabilities: { avatar: 'true' } }).capabilities.avatar).toBe(false);
   });
   it('같은 학생도 인증 종류가 바뀌면 옛 조회 응답을 폐기한다', async () => {
     const scope = setupContext(allowed);
@@ -289,7 +291,7 @@ describe('회원과 학생 휴대폰 인증의 공통 앱', () => {
     expect(getStudentAppContext()).toBe(selected);
     expect(selected.authKind).toBe('member');
   });
-  it('guest 사진 API는 서버요청 없이 거부하고 학생 인증은 유지한다', async () => {
+  it('사진 권한이 없는 guest는 서버요청 없이 거부하고 학생 인증은 유지한다', async () => {
     const scope = setupContext(guest);
     const fetchMock = vi.spyOn(globalThis, 'fetch');
     await expect(getStudentProfilePhoto(scope)).rejects.toMatchObject({ status: 403 });
@@ -297,6 +299,25 @@ describe('회원과 학생 휴대폰 인증의 공통 앱', () => {
     await expect(deleteStudentProfilePhoto(scope)).rejects.toMatchObject({ status: 403 });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(getStudentAppContext().allowed).toBe(true);
+  });
+  it('사진 권한이 있는 휴대폰 인증 학생은 같은 학생 API와 CSRF로 사진을 변경·삭제한다', async () => {
+    const scope = setupContext({ ...guest, capabilities: { avatar: true } });
+    const photo = new Blob(['fixture-jpeg'], { type: 'image/jpeg' });
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(photo, { headers: { 'Content-Type': 'image/jpeg' } }))
+      .mockResolvedValueOnce(json({ authKind: 'student-otp', studentScope: guest.studentScope, csrfToken: 'guest-avatar-csrf' }))
+      .mockResolvedValueOnce(json({ ok: true })).mockResolvedValueOnce(json({ ok: true }));
+    expect(await getStudentProfilePhoto(scope)).toBeInstanceOf(Blob);
+    await saveStudentProfilePhoto(scope, photo);
+    await deleteStudentProfilePhoto(scope);
+    expect(fetchMock).toHaveBeenNthCalledWith(3, '/api/site/student-app/avatar', expect.objectContaining({
+      method: 'PUT', headers: expect.objectContaining({ 'X-Student-App-Auth': 'student-otp', 'X-CSRF-Token': 'guest-avatar-csrf' }), body: photo,
+    }));
+    expect(fetchMock).toHaveBeenNthCalledWith(4, '/api/site/student-app/avatar', expect.objectContaining({
+      method: 'DELETE', headers: expect.objectContaining({ 'X-Student-App-Auth': 'student-otp', 'X-CSRF-Token': 'guest-avatar-csrf' }),
+    }));
+    expect(fetchMock.mock.calls.every(([url]) => url.startsWith('/api/site/student-app/'))).toBe(true);
+    expect(getStudentAppContext().memberId).toBeUndefined();
   });
   it('guest 진행률 업로드도 같은 인증종류와 CSRF를 붙인다', async () => {
     const scope = setupContext(guest);

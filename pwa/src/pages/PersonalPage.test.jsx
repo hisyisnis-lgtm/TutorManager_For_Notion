@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import PersonalPage from './PersonalPage.jsx';
 import SitePersonalPage from './SitePersonalPage.jsx';
-import { fetchStudentByToken } from '../api/bookingApi.js';
+import { fetchStudentByToken, fetchMyClasses } from '../api/bookingApi.js';
 import { fetchMyHomework } from '../api/homework.js';
 import { fetchStudentNotices } from '../api/notices.js';
 import { normalizeStudentAppContext, setStudentAppContext, getStudentAppContext } from '../api/studentAppState.js';
@@ -18,10 +18,10 @@ import { ONBOARDING_KEY } from '../constants/studentOnboarding.js';
 
 vi.mock('../context/StudentAppContext.jsx', () => ({ useStudentAppContext: () => getStudentAppContext() }));
 vi.mock('../api/studentApp.js', () => ({ logoutStudentApp: vi.fn() }));
-vi.mock('../api/bookingApi.js', () => ({ fetchStudentByToken: vi.fn() }));
+vi.mock('../api/bookingApi.js', () => ({ fetchStudentByToken: vi.fn(), fetchMyClasses: vi.fn(async () => []) }));
 vi.mock('../api/homework.js', () => ({ fetchMyHomework: vi.fn(async () => []), parseHomework: h => h }));
 vi.mock('../api/notices.js', () => ({ fetchStudentNotices: vi.fn(async () => []) }));
-vi.mock('./personal/HomeTab.jsx', () => ({ default: ({ hwLoading, hwError, hwAlerts, onRetryHomework, onOpenGuide }) => <>
+vi.mock('./personal/HomeTab.jsx', async importOriginal => ({ ...await importOriginal(), default: ({ hwLoading, hwError, hwAlerts, onRetryHomework, onOpenGuide }) => <>
   <p>학생 홈 콘텐츠</p>
   {onOpenGuide && <button onClick={onOpenGuide}>앱 이용 가이드</button>}
   {hwLoading && <p>숙제 로딩</p>}
@@ -65,6 +65,7 @@ beforeEach(() => {
   vi.mocked(useInstallPrompt).mockReturnValue({ isInstalled: true });
   vi.mocked(useTabTip).mockImplementation((_tab, enabled) => ({ visible: enabled, dismiss: vi.fn() }));
   vi.mocked(fetchStudentByToken).mockReset();
+  vi.mocked(fetchMyClasses).mockReset().mockResolvedValue([]);
   vi.mocked(fetchMyHomework).mockReset().mockResolvedValue([]);
   vi.mocked(fetchStudentNotices).mockReset().mockResolvedValue([]);
 });
@@ -76,6 +77,18 @@ describe.each([
 ])('%s 자동 소개 없이 앱 이용', (_name, Page) => {
   beforeEach(() => {
     vi.mocked(fetchStudentByToken).mockResolvedValue(recovered);
+  });
+
+  it('학생 정보가 늦어도 수업 조회를 함께 시작하고 정보 확인 전 정상 홈은 표시하지 않는다', async () => {
+    let finishStudent;
+    vi.mocked(fetchStudentByToken).mockImplementationOnce(() => new Promise(resolve => { finishStudent = resolve; }));
+    renderPage(Page);
+    expect(fetchStudentByToken).toHaveBeenCalledOnce();
+    expect(fetchMyClasses).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText('학생 홈 콘텐츠')).toBeNull();
+    await act(async () => finishStudent(recovered));
+    expect(await screen.findByText('학생 홈 콘텐츠')).toBeTruthy();
+    expect(fetchMyClasses).toHaveBeenCalledTimes(3);
   });
 
   it('처음 접속하거나 다시 방문해도 랴오랴오 소개 팝업을 표시하지 않는다', async () => {

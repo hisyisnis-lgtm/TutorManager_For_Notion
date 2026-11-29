@@ -1,6 +1,32 @@
-import { legacyStudentProof } from './studentHandoffState.js';
+import { captureLegacyStudentHint, legacyStudentProof, LEGACY_STUDENT_APP_ORIGIN } from './studentHandoffState.js';
 const fixedRoute = /^\/(?:homework\/[a-zA-Z0-9_-]+|notice\/[a-zA-Z0-9_-]+|consent|panda)\/?$/;
 export const STUDENT_APP_ORIGIN = 'https://tiantianchinese.com';
+export const STUDENT_APP_INSTALLED_DEVICE_KEY = 'student_app_installed_device_v1';
+
+// iOS opens another origin outside the installed app in Safari View Controller.
+// Only an existing installation on the trusted legacy origin keeps its address.
+export function isLegacyInstalledStudentApp(browser = typeof window === 'undefined' ? null : window) {
+  if (browser?.location?.origin !== LEGACY_STUDENT_APP_ORIGIN) return false;
+  try {
+    return browser.navigator?.standalone === true || browser.matchMedia?.('(display-mode: standalone)').matches === true;
+  } catch { return false; }
+}
+
+export function restoreLegacyRootStudentEntry(browser = typeof window === 'undefined' ? null : window) {
+  if (!isLegacyInstalledStudentApp(browser) || browser.location.pathname !== '/'
+    || !['', '#', '#/'].includes(browser.location.hash || '')) return false;
+  try {
+    // The teacher routing hint survives logout and must remain authoritative.
+    if (browser.localStorage.getItem('auth_token') || browser.localStorage.getItem('teacher_device')) return false;
+    // This role hint contains no identity or credential. It only chooses the
+    // student login shell after legacy JWT expiry; StudentAuthGate still checks
+    // the current HttpOnly session and grant before displaying any data.
+    if (browser.localStorage.getItem(STUDENT_APP_INSTALLED_DEVICE_KEY) !== '1'
+      && legacyStudentProof(browser).state !== 'ready') return false;
+    browser.history.replaceState(null, '', '/personal/');
+    return true;
+  } catch { return false; }
+}
 
 // 이 경로는 학생 자료가 아니라 독립 게임의 이전 진입점이다.
 export function isLegacyStudentGamePath(path) {
@@ -36,6 +62,7 @@ export function studentAppRedirectTarget(location, { development = false } = {})
 
 export function redirectStudentAppEntry(browser = typeof window === 'undefined' ? null : window, options) {
   if (!browser) return false;
+  if (!options?.development && isLegacyInstalledStudentApp(browser)) return false;
   let target = studentAppRedirectTarget(browser.location, options);
   if (!target) return false;
   if (!options?.development && legacyStudentProof(browser).state === 'ready') target += '#student-transfer-ready';
@@ -49,15 +76,29 @@ export function redirectStudentAppEntry(browser = typeof window === 'undefined' 
   return true;
 }
 
-export function normalizeStudentAppEntry() {
-  if (typeof window === 'undefined') return false;
-  const target = studentEntryPath(window.location);
+export function normalizeStudentAppEntry(browser = typeof window === 'undefined' ? null : window) {
+  if (!browser) return false;
+  const target = studentEntryPath(browser.location);
   if (!target) return false;
-  try { localStorage.removeItem('personal_student_token'); } catch { /* 저장소 차단 */ }
-  if (`${window.location.pathname}${window.location.search}${window.location.hash}` !== target) {
-    window.history.replaceState(null, '', target);
+  try { browser.localStorage.removeItem('personal_student_token'); } catch { /* 저장소 차단 */ }
+  if (`${browser.location.pathname}${browser.location.search}${browser.location.hash}` !== target) {
+    browser.history.replaceState(null, '', target);
   }
   return true;
+}
+
+export function prepareStudentAppEntry(browser = typeof window === 'undefined' ? null : window) {
+  if (!browser) return false;
+  // Capture the selected legacy identity before stripping the old URL code.
+  captureLegacyStudentHint(browser);
+  if (browser.location.origin === LEGACY_STUDENT_APP_ORIGIN && !isLegacyInstalledStudentApp(browser)) {
+    return redirectStudentAppEntry(browser);
+  }
+  if (isLegacyInstalledStudentApp(browser) && studentEntryPath(browser.location)) {
+    try { browser.localStorage.setItem(STUDENT_APP_INSTALLED_DEVICE_KEY, '1'); } catch { /* 선택적 비보안 진입 힌트 */ }
+  }
+  normalizeStudentAppEntry(browser);
+  return false;
 }
 
 // Preserve the old game callers while routing member/student scopes to the canonical app.

@@ -60,7 +60,7 @@ describe('independent student phone auth in actual workerd and D1', () => {
       await db.prepare(`INSERT INTO student_app_access(student_id,allowed,revision,granted_at,granted_by,last_operation_id)
         VALUES(?1,1,1,'fixture','synthetic','fixture')`).bind(studentId).run();
       const response = await runtime.dispatchFetch('http://student-phone-fixture.invalid/'); expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ statuses: [200,200,200,200,200], allowed: true, authKind: 'student-otp', avatar: false, hasMemberId: false,
+      expect(await response.json()).toEqual({ statuses: [200,200,200,200,200], allowed: true, authKind: 'student-otp', avatar: true, hasMemberId: false,
         members: 0, links: 0, authenticated: 1, replay: 403 });
     } finally { await runtime.dispose(); }
   }, 60000);

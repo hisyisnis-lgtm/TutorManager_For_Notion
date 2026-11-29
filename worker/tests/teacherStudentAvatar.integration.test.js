@@ -77,6 +77,19 @@ describe('강사 학생 프로필 사진 읽기', () => {
     local.sqlite.prepare('INSERT INTO site_student_identity_claims(student_id,member_id,created_at) VALUES(?,?,?)').run(ID, OTHER, '2026-11-25');
     expect((await send()).status).toBe(404);
   });
+  it('회원 없는 학생 사진을 공유하고 삭제·탈퇴 후 옛 회원 사진으로 돌아가지 않는다', async () => {
+    local.sqlite.prepare('INSERT INTO student_app_avatars(student_id,jpeg) VALUES(?,?)').run(ID, PHOTO);
+    local.sqlite.prepare('DELETE FROM site_student_links WHERE member_id=?').run(MEMBER);
+    expect(new Uint8Array(await (await send()).arrayBuffer())).toEqual(PHOTO);
+    local.sqlite.prepare("INSERT INTO site_student_links(member_id,student_id,verified_at,verified_by) VALUES(?,?,?,'teacher')")
+      .run(MEMBER, STUDENT, '2026-11-25T00:00:00.000Z');
+    local.sqlite.prepare('UPDATE student_app_avatars SET jpeg=NULL WHERE student_id=?').run(ID);
+    expect((await send()).status).toBe(404);
+    local.sqlite.prepare('UPDATE student_app_avatars SET jpeg=? WHERE student_id=?').run(PHOTO, ID);
+    local.sqlite.prepare("UPDATE site_members SET status='withdrawn' WHERE id=?").run(MEMBER);
+    expect((await send()).status).toBe(404);
+    expect(local.sqlite.prepare('SELECT jpeg FROM student_app_avatars WHERE student_id=?').get(ID).jpeg).toBeNull();
+  });
   it('정지 회원과 회수된 학생앱 권한 또는 미확인 동기화는 거부한다', async () => {
     local.sqlite.prepare("UPDATE site_members SET status='suspended' WHERE id=?").run(MEMBER);
     expect((await send()).status).toBe(404);

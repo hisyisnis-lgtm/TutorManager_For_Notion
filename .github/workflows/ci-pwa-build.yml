@@ -79,25 +79,12 @@ jobs:
       - name: 배포 보호 도구 회귀 검사
         run: node --test 02_devtools/release-guard.test.mjs 02_devtools/public-price-check.test.mjs
 
-      # 게임 순수 로직(gameLogic·tgWordStats·streak·gameXp 등) 회귀 방어.
-      # 테스트는 예전부터 있었지만 CI가 빌드만 돌려서 한 번도 실행되지 않고 있었다(2026-08-10 검수).
-      - name: 단위 테스트
-        run: npm test
-        working-directory: pwa
-
-      # 미사용 import·죽은 분기 탐지. 경고는 통과시키고 에러(no-undef 등)만 막는다.
-      - name: 린트 (에러만)
-        run: npx eslint src/ --quiet
-        working-directory: pwa
-
-      # 디자인 규칙 정적 검사 — 색 리터럴·deprecated API·transition:all 등(게임 포함). ERROR면 실패.
-      # 로컬 검수 플로우(CLAUDE.md 1-bis)와 같은 기준을 CI에서도 강제한다(2026-08-31).
-      - name: 디자인 규칙 검사
-        run: node 02_devtools/design-audit.mjs --quiet
-
-      - name: 빌드 검증
-        run: npm run build
-        working-directory: pwa
+      # 전체 테스트·린트·디자인 감사·빌드를 유지하고 배포와 같은 소스 해시/가격/Panda 검사를 추가한다.
+      - name: 동일 소스 전체 테스트·린트·감사·빌드 및 해시 기록
+        env:
+          VITE_WORKER_URL: ${{ secrets.VITE_WORKER_URL }}
+          VITE_PANDA_SERVER_PERSISTENCE: ${{ vars.VITE_PANDA_SERVER_PERSISTENCE }}
+        run: node 02_devtools/release-guard.mjs check pwa
 
       # main push 실패만 critical 알림. PR 실패는 GitHub UI에서 확인 (알림 폭주 방지).
       - name: 알림 (main push 실패 시)

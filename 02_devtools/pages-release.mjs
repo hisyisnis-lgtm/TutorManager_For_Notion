@@ -126,10 +126,56 @@ export async function assertPages(target, { root = ROOT, api = pagesApi() } = {}
   assert.equal(current.id, record.previous?.id, '검사 중 운영 배포가 바뀌었습니다. 새 운영 기준으로 다시 준비해 주세요.');
   return record;
 }
+export async function smokeInstalledStudentProxy(base, { fetchImpl = fetch } = {}) {
+  const reference = await getBytes(new URL('/personal/', TARGETS.site.url), { fetchImpl });
+  const installed = await getBytes(new URL('/personal/', base), { fetchImpl });
+  checkContent('/personal/', reference.type, reference.bytes);
+  checkContent('/personal/', installed.type, installed.bytes);
+  const html = reference.bytes.toString('utf8');
+  const scripts = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)]
+    .map(match => match[1]).filter(src => /^\/personal\/assets\/[A-Za-z0-9_-]+\.js$/.test(src));
+  assert.ok(scripts.length, '정본 학생앱 진입 스크립트가 없습니다.');
+  for (const script of scripts) assert.ok(installed.bytes.toString('utf8').includes(script), '기존 설치 주소가 정본 학생앱을 제공하지 않습니다.');
+  const resourceSet = new Set([...scripts, '/personal/manifest.webmanifest', '/personal/sw.js']);
+  const addResource = value => {
+    const url = new URL(value, `${TARGETS.site.url}/personal/`);
+    assert.ok(url.origin === TARGETS.site.url && url.pathname.startsWith('/personal/') && !url.search && !url.hash, '학생앱 참조 자산 경로 이탈');
+    resourceSet.add(url.pathname);
+  };
+  for (const [, value] of html.matchAll(/<link\b[^>]*\bhref=["']([^"']+)["']/gi)) addResource(value);
+  const manifestReference = await getBytes(new URL('/personal/manifest.webmanifest', TARGETS.site.url), { fetchImpl });
+  for (const icon of JSON.parse(manifestReference.bytes).icons || []) addResource(icon.src);
+  const swReference = await getBytes(new URL('/personal/sw.js', TARGETS.site.url), { fetchImpl });
+  const sw = swReference.bytes.toString('utf8');
+  for (const [, value] of sw.matchAll(/\burl:["']([^"']+)["']/g)) addResource(value);
+  for (const [, value] of sw.matchAll(/["']((?:\.\/)?workbox-[A-Za-z0-9_-]+\.js)["']/g)) addResource(value);
+  const resources = [...resourceSet];
+  const verifyResource = async resource => {
+    const expected = await getBytes(new URL(resource, TARGETS.site.url), { fetchImpl });
+    const actual = await getBytes(new URL(resource, base), { fetchImpl });
+    if (resource.endsWith('.webmanifest')) {
+      assert.match(actual.type, /(?:manifest\+json|application\/json)/i, '학생앱 manifest 응답 필요');
+      const manifest = JSON.parse(actual.bytes);
+      assert.equal(manifest.display, 'standalone');
+      assert.equal(manifest.start_url, '/personal/');
+      assert.equal(manifest.scope, '/personal/');
+    } else checkContent(resource, actual.type, actual.bytes);
+    assert.equal(actual.type.split(';')[0].toLowerCase(), expected.type.split(';')[0].toLowerCase(), `${resource}: 학생 자산 MIME 불일치`);
+    assert.equal(sha256(actual.bytes), sha256(expected.bytes), `${resource}: 정본과 기존 설치 주소의 학생 자산이 다릅니다.`);
+  };
+  for (let offset = 0; offset < resources.length; offset += 6) await Promise.all(resources.slice(offset, offset + 6).map(verifyResource));
+  return { route: '/personal', status: 200, source: 'canonical-student-app', assets: resources.length };
+}
 export async function smokePages(target, base, files, { root = ROOT, fetchImpl = fetch } = {}) {
   const config = TARGETS[target];
   const results = [];
-  for (const route of config.routes) {
+  const installedProxy = target === 'pwa' && files['/_worker.js'] && files['/_routes.json'];
+  const routes = [...config.routes, ...(installedProxy ? ['/personal/preview/game/tone', '/student-session-transfer'] : [])];
+  for (const route of routes) {
+    if (installedProxy && route === '/personal') {
+      results.push(await smokeInstalledStudentProxy(base, { fetchImpl }));
+      continue;
+    }
     const item = await getBytes(new URL(route, base), { fetchImpl });
     checkContent(`${route.replace(/\/$/, '')}/`, item.type, item.bytes);
     const localName = target === 'pwa' ? '/index.html' : route === '/' ? '/index.html' : `${route}index.html`;

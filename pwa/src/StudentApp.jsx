@@ -7,20 +7,26 @@ import LoadingSpinner from './components/ui/LoadingSpinner.jsx';
 import InAppBrowserWarning from './components/ui/InAppBrowserWarning.jsx';
 import DynamicStudentManifest from './components/DynamicStudentManifest.jsx';
 import StudentAuthGate from './components/StudentAuthGate.jsx';
-const PersonalPage = lazy(() => import('./pages/PersonalPage.jsx'));
+const loadPersonalPage = () => import('./pages/PersonalPage.jsx');
+const PersonalPage = lazy(loadPersonalPage);
 const PersonalHomeworkDetailPage = lazy(() => import('./pages/PersonalHomeworkDetailPage.jsx'));
 const PersonalNoticeDetailPage = lazy(() => import('./pages/PersonalNoticeDetailPage.jsx'));
 const PandaPage = lazy(() => import('./pages/PandaPage.jsx'));
 const AuthenticatedConsentPage = lazy(() => import('./pages/ConsentPage.jsx').then(module => ({ default: module.AuthenticatedConsentPage })));
 import { startGuardedSwUpdate } from './utils/swUpdateGuard.js';
-import { normalizeStudentAppEntry } from './utils/studentAppPaths.js';
+import { prepareStudentAppEntry } from './utils/studentAppPaths.js';
 import { captureCanonicalStudentHandoff } from './utils/studentHandoff.js';
 
 captureCanonicalStudentHandoff();
-normalizeStudentAppEntry();
+const entryNavigating = prepareStudentAppEntry();
 
 function StudentRoutes() {
   const { pathname } = useLocation();
+  useEffect(() => {
+    // Only public code loads while access is checked. Protected components
+    // still mount after StudentAuthGate authorizes the current session.
+    if (pathname === '/personal/') void loadPersonalPage().catch(() => {});
+  }, [pathname]);
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
   return <StudentAuthGate>
     <Suspense fallback={<LoadingSpinner />}>
@@ -58,7 +64,7 @@ export default function StudentApp() {
     reloadRef.current = controller;
     return () => { reloadRef.current = null; controller.dispose(); };
   }, [needRefresh, updateServiceWorker]);
-  if (updating) return <div className="flex min-h-[100dvh] items-center justify-center"><LoadingSpinner message="최신 버전으로 업데이트 중이에요" /></div>;
+  if (entryNavigating || updating) return <div className="flex min-h-[100dvh] items-center justify-center"><LoadingSpinner message={updating ? '최신 버전으로 업데이트 중이에요' : '학생앱으로 이동하고 있어요'} /></div>;
   return <>
     <Toaster position="top-center" />
     <InAppBrowserWarning />

@@ -17,13 +17,109 @@ const studentContext = normalizeStudentAppContext({ allowed: true, memberId: 'qa
 const token = studentContext.scope;
 const view = (props = {}) => render(<MemoryRouter><HomeTab studentToken={token} studentLoaded {...props} /></MemoryRouter>);
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-03T08:00:00Z'));
   localStorage.clear(); sessionStorage.clear(); notifyAuthChange();
   clearStudentAppMemory(); setStudentAppContext(studentContext); notifyAuthChange();
   fetchMyClasses.mockReset().mockResolvedValue([]);
 });
-afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); clearStudentAppMemory(); setStudentAppContext(null); notifyAuthChange(); });
+afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear(); clearStudentAppMemory(); setStudentAppContext(null); notifyAuthChange(); vi.useRealTimers(); });
 
 describe('학생 홈 조회 상태', () => {
+  it('이번 달 다음 수업을 먼저 보여주고 먼 달이 완료될 때만 전체 목록을 확정한다', async () => {
+    const finish = [];
+    const loaded = vi.fn();
+    fetchMyClasses.mockImplementation(() => new Promise(resolve => finish.push(resolve)));
+    view({ onUpcomingLoaded: loaded });
+    const current = { id: 'current', date: '2026-11-04', startTime: '13:00', durationMin: 60, location: '먼저 확인한 장소' };
+    await act(async () => finish[0]([current]));
+    expect(screen.getByText(/먼저 확인한 장소/)).toBeTruthy();
+    expect(screen.queryByText('수업을 불러오는 중이에요…')).toBeNull();
+    expect(loaded).not.toHaveBeenCalled();
+    expect(peekCache(`student:upcoming:${token}`)).toBeUndefined();
+    const next = { ...current, id: 'next', date: '2026-12-04' };
+    await act(async () => { finish[1]([next]); finish[2]([]); });
+    expect(loaded).toHaveBeenCalledExactlyOnceWith([current, next]);
+    expect(peekCache(`student:upcoming:${token}`)).toEqual([current, next]);
+  });
+
+  it('나중 달이 먼저 와도 앞선 달이 확인될 때까지 다음 수업으로 표시하지 않는다', async () => {
+    const finish = [];
+    fetchMyClasses.mockImplementation(() => new Promise(resolve => finish.push(resolve)));
+    view();
+    const next = { id: 'next', date: '2026-12-04', startTime: '13:00', durationMin: 60, location: '다음 달 장소' };
+    await act(async () => finish[1]([next]));
+    expect(screen.queryByText(/다음 달 장소/)).toBeNull();
+    expect(screen.getByText('수업을 불러오는 중이에요…')).toBeTruthy();
+    await act(async () => finish[0]([]));
+    expect(screen.getByText(/다음 달 장소/)).toBeTruthy();
+    await act(async () => finish[2]([]));
+  });
+
+  it('먼 달 조회가 실패해도 먼저 확인한 수업을 유지하고 전체 완료로 처리하지 않는다', async () => {
+    const finish = [], reject = [];
+    const loaded = vi.fn();
+    fetchMyClasses.mockImplementation(() => new Promise((resolve, fail) => { finish.push(resolve); reject.push(fail); }));
+    view({ onUpcomingLoaded: loaded });
+    const current = { id: 'current', date: '2026-11-04', startTime: '13:00', durationMin: 60, location: '확인된 수업 장소' };
+    await act(async () => finish[0]([current]));
+    await act(async () => { finish[1]([]); reject[2](new Error('일시적 실패')); });
+    expect(screen.getByText(/확인된 수업 장소/)).toBeTruthy();
+    expect(screen.getByText('수업 정보를 불러오지 못했어요')).toBeTruthy();
+    expect(loaded).not.toHaveBeenCalled();
+    expect(peekCache(`student:upcoming:${token}`)).toBeUndefined();
+  });
+
+  it('가까운 달이 실패하면 나중 달 수업이나 수업 없음으로 확정하지 않는다', async () => {
+    fetchMyClasses.mockImplementation((_scope, month) => month === '2026-11'
+      ? Promise.reject(new Error('일시적 실패'))
+      : Promise.resolve([{ id: month, date: `${month}-04`, startTime: '13:00', durationMin: 60, location: '확정할 수 없는 다음 달' }]));
+    view();
+    expect(await screen.findByText('수업 정보를 불러오지 못했어요')).toBeTruthy();
+    expect(screen.queryByText(/확정할 수 없는 다음 달/)).toBeNull();
+    expect(screen.queryByText('아직 예약된 수업이 없어요')).toBeNull();
+  });
+
+  it('전체 달이 오기 전에는 수업이 없다고 표시하지 않는다', async () => {
+    const finish = [];
+    fetchMyClasses.mockImplementation(() => new Promise(resolve => finish.push(resolve)));
+    view();
+    await act(async () => { finish[0]([]); finish[1]([]); });
+    expect(screen.getByText('수업을 불러오는 중이에요…')).toBeTruthy();
+    expect(screen.queryByText('아직 예약된 수업이 없어요')).toBeNull();
+    await act(async () => finish[2]([]));
+    expect(screen.getByText('아직 예약된 수업이 없어요')).toBeTruthy();
+  });
+
+  it('로그아웃 후 도착한 월 응답은 화면과 캐시에 반영하지 않는다', async () => {
+    const finish = [];
+    const loaded = vi.fn();
+    fetchMyClasses.mockImplementation(() => new Promise(resolve => finish.push(resolve)));
+    const page = view({ onUpcomingLoaded: loaded });
+    page.unmount();
+    clearStudentAppMemory(); setStudentAppContext(null); notifyAuthChange();
+    await act(async () => finish.forEach(resolve => resolve([{ id: 'late', date: '2026-11-04', startTime: '13:00', durationMin: 60 }])));
+    expect(loaded).not.toHaveBeenCalled();
+    expect(peekCache(`student:upcoming:${token}`)).toBeUndefined();
+    expect(peekCache(`student:classes:${token}:2026-11`)).toBeUndefined();
+  });
+
+  it('학생 범위가 바뀌면 이전 수업을 숨기고 늦은 이전 응답도 무시한다', async () => {
+    const finish = [];
+    fetchMyClasses.mockImplementation(() => new Promise(resolve => finish.push(resolve)));
+    const page = view();
+    await act(async () => finish[0]([{ id: 'old', date: '2026-11-04', startTime: '13:00', durationMin: 60, location: '이전 학생 장소' }]));
+    expect(screen.getByText(/이전 학생 장소/)).toBeTruthy();
+    const nextContext = normalizeStudentAppContext({ allowed: true, memberId: 'new-member', studentId: 'new-student', revision: 1, studentScope: 'new-scope' });
+    clearStudentAppMemory(); setStudentAppContext(nextContext); notifyAuthChange();
+    page.rerender(<MemoryRouter><HomeTab studentToken={nextContext.scope} studentLoaded /></MemoryRouter>);
+    expect(screen.queryByText(/이전 학생 장소/)).toBeNull();
+    expect(screen.getByText('수업을 불러오는 중이에요…')).toBeTruthy();
+    await act(async () => { finish[1]([]); finish[2]([]); finish[3]([]); finish[4]([]); finish[5]([]); });
+    expect(screen.getByText('아직 예약된 수업이 없어요')).toBeTruthy();
+    expect(peekCache(`student:upcoming:${token}`)).toBeUndefined();
+  });
+
   it('먼저 도착한 월별 수업은 나머지 달을 기다리지 않고 수업 일정 캐시에 저장한다', async () => {
     const finish = [];
     fetchMyClasses.mockImplementation(() => new Promise(resolve => finish.push(resolve)));

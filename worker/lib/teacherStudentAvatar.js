@@ -1,5 +1,6 @@
 import { siteJson } from './siteAuth.js';
-import { normalizeStudentAppId, eligibleWebsiteMember } from './studentAppAccess.js';
+import { normalizeStudentAppId } from './studentAppAccess.js';
+import { avatarImageResponse, studentAvatarGrantSql, studentAvatarPhotoSql } from './studentAvatarStorage.js';
 import { NotionPageIdSchema } from './schemas.js';
 import { verifySiteNotionPage, SITE_LEDGER_DATABASES } from './siteNotionSync.js';
 
@@ -25,21 +26,11 @@ export async function handleTeacherStudentAvatarRoutes(request, env, { authorize
     // member eligibility and current grant are read in one D1 statement.
     const expired = await authorizeTeacher(request, env, {});
     if (expired) return expired;
-    const row = await env.GAME_DB.prepare(`SELECT photo.jpeg FROM site_member_avatars photo
-      JOIN (${eligibleWebsiteMember('?1')}) member ON member.member_id=photo.member_id
-      JOIN student_app_access access ON access.student_id=?1 AND access.allowed=1
-        AND typeof(access.revision)='integer' AND access.revision>=1
-      WHERE NOT EXISTS(SELECT 1 FROM student_app_homework_sync sync WHERE sync.student_id=?1
-        AND (sync.state IS NOT 'synced' OR sync.verified_allowed IS NOT 1 OR sync.result_revision IS NOT access.revision))`)
+    const row = await env.GAME_DB.prepare(`SELECT ${studentAvatarPhotoSql('?1')} AS jpeg
+      WHERE ${studentAvatarGrantSql('?1')}`)
       .bind(studentId).first();
     if (!row?.jpeg) return missing();
-    const bytes = new Uint8Array(row.jpeg);
-    if (!bytes.length || bytes.length > 128 * 1024) throw new Error('invalid_avatar');
-    return new Response(bytes, { headers: {
-      'Content-Type': 'image/jpeg', 'Content-Disposition': 'inline', 'Cache-Control': 'private, no-store',
-      'Cross-Origin-Resource-Policy': 'same-origin', 'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'none'; sandbox",
-    } });
+    return avatarImageResponse(row.jpeg);
   } catch {
     return fail(503, 'avatar_unavailable', '프로필 사진을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.');
   }

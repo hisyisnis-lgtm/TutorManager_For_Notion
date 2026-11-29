@@ -184,10 +184,9 @@ export async function handleSiteStudentAppRoutes(request, env, ctx, { authorizeT
     if (descriptor.operation === 'context') {
       const { memberId, studentId, revision, studentScope } = context;
       const response = siteJson({ allowed: true, authKind, ...(authKind === 'member' ? { memberId } : {}), studentId, revision, studentScope,
-        capabilities: { avatar: authKind === 'member' } });
+        capabilities: { avatar: true } });
       return selectedResponse(response);
     }
-    if (authKind === 'student-otp' && descriptor.operation === 'avatar') return fail(403, '회원 프로필 사진은 회원 로그인 후 이용해주세요.', 'member_required');
     if (typeof dispatch !== 'function') return unavailable();
     const response = await dispatch(request, context, descriptor, ctx);
     const denial = await revalidateSiteStudentAppAccess(env, context);

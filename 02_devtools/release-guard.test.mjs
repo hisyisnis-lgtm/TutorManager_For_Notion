@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { assertRelease, assertWorkerSourceHistory, checkRelease, deployWorker, inventory, publicOrigin, recordPath, releaseVersion, runCommand, safeFile, sha256, smokeWorker, sourceHash } from './release-guard.mjs';
-import { assertPages, checkContent, finishPages, pagesApi, preparePages, retainPreviousAssets } from './pages-release.mjs';
+import { assertPages, checkContent, finishPages, pagesApi, preparePages, retainPreviousAssets, smokeInstalledStudentProxy, smokePages } from './pages-release.mjs';
 
 const roots = [];
 afterEach(async () => {
@@ -327,5 +327,72 @@ test('PWA 검사 후 전환 마이그레이션만 변경되어도 배포를 막�
   await assertRelease('pwa', { root });
   await put(root, migration, '-- changed transition migration');
   await assert.rejects(assertRelease('pwa', { root }), /소스가 변경/);
+});
+
+test('PWA 검사 후 기존 설치 프록시 실행 소스가 바뀌면 배포를 막는다', async () => {
+  const root = await fixture();
+  await put(root, 'pwa/scripts/legacy-student-proxy.mjs', 'export default { checked: true };');
+  await checkRelease('pwa', { root, run: fakeRun(root) });
+  await put(root, 'pwa/scripts/legacy-student-proxy.mjs', 'export default { changed: true };');
+  await assert.rejects(assertRelease('pwa', { root }), /소스가 변경/);
+});
+
+function installedProxyFixture(change) {
+  const records = new Map([
+    ['/personal/', ['text/html', '<html><head><script type="module" src="/personal/assets/student-fixture.js"></script><link rel="stylesheet" href="/personal/assets/student-fixture.css"><link rel="manifest" href="/personal/manifest.webmanifest"></head></html>']],
+    ['/personal/assets/student-fixture.js', ['text/javascript', 'export default 1;']],
+    ['/personal/assets/student-fixture.css', ['text/css', 'body{margin:0}']],
+    ['/personal/manifest.webmanifest', ['application/manifest+json', JSON.stringify({ display: 'standalone', start_url: '/personal/', scope: '/personal/', icons: [{ src: '/personal/pwa-192x192.png' }] })]],
+    ['/personal/pwa-192x192.png', ['image/png', 'fixture-png']],
+    ['/personal/sw.js', ['application/javascript', 'define(["./workbox-fixture.js"],function(){precache([{url:"fonts/fixture.woff2",revision:"1"}])});']],
+    ['/personal/workbox-fixture.js', ['application/javascript', 'export default {};']],
+    ['/personal/fonts/fixture.woff2', ['font/woff2', 'fixture-font']],
+  ]);
+  const called = [];
+  return { called, fetchImpl: async (value, options) => {
+    const url = new URL(value); called.push(url.href);
+    assert.equal(options.method, 'GET'); assert.equal(options.body, undefined);
+    const original = records.get(url.pathname);
+    const row = url.origin === 'https://installed.example' ? change?.(url.pathname, original) || original : original;
+    return new Response(row?.[1] || 'missing', { status: row ? 200 : 404, headers: { 'Content-Type': row?.[0] || 'text/plain' } });
+  } };
+}
+
+test('기존 설치 학생 프록시는 정본 entry·CSS·manifest·SW·precache 자산까지 검사한다', async () => {
+  const fixture = installedProxyFixture();
+  const result = await smokeInstalledStudentProxy('https://installed.example', fixture);
+  assert.equal(result.source, 'canonical-student-app');
+  assert.equal(result.assets, 7);
+  assert.ok(fixture.called.includes('https://installed.example/personal/fonts/fixture.woff2'));
+});
+
+test('정본과 다른 설치용 학생 자산·MIME·구 강사 진입은 배포 검증에 실패한다', async () => {
+  for (const change of [
+    (name, row) => name.endsWith('.css') ? [row[0], 'different-css'] : row,
+    (name, row) => name.endsWith('.woff2') ? ['text/html', row[1]] : row,
+    (name, row) => name === '/personal/' ? ['text/html', '<html><script src="/assets/teacher.js"></script></html>'] : row,
+  ]) await assert.rejects(smokeInstalledStudentProxy('https://installed.example', installedProxyFixture(change)));
+});
+
+test('학생 프록시 배포에서도 강사 루트·기존 게임·인증 이관과 정적 자산 검사를 유지한다', async () => {
+  const root = await fixture();
+  const html = '<html><script src="/assets/teacher.js"></script></html>';
+  await put(root, 'pwa/dist/index.html', html);
+  await put(root, 'pwa/dist/assets/teacher.js', 'export default 1;');
+  await put(root, 'pwa/dist/_worker.js', 'export default {};');
+  await put(root, 'pwa/dist/_routes.json', '{}');
+  await put(root, 'pwa/dist/release-assets.json', '{}');
+  const files = await inventory(path.join(root, 'pwa/dist'));
+  const proxy = installedProxyFixture(), visited = [];
+  const result = await smokePages('pwa', 'https://installed.example', files, { root, fetchImpl: async (value, options) => {
+    const url = new URL(value); visited.push(url.pathname);
+    if (['/', '/personal/preview/game/tone', '/student-session-transfer'].includes(url.pathname)) return new Response(html, { headers: { 'Content-Type': 'text/html' } });
+    if (url.pathname === '/assets/teacher.js') return new Response('export default 1;', { headers: { 'Content-Type': 'text/javascript' } });
+    if (url.pathname === '/release-assets.json') return new Response('{}', { headers: { 'Content-Type': 'application/json' } });
+    return proxy.fetchImpl(value, options);
+  } });
+  assert.deepEqual(result.routes.map(item => item.route), ['/', '/personal', '/personal/preview/game/tone', '/student-session-transfer']);
+  assert.ok(visited.includes('/assets/teacher.js'));
+  assert.ok(visited.includes('/release-assets.json'));
 });
 

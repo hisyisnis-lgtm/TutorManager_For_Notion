@@ -96,3 +96,54 @@ describe('통합 학생앱 PKCE 이관', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 });
+
+describe('기존 설치 학생앱의 같은 origin PKCE 전환', () => {
+  const requestId = '77777777-7777-4777-8777-777777777777';
+  function installed() {
+    const browser = target();
+    browser.location.origin = LEGACY_STUDENT_APP_ORIGIN;
+    browser.navigator = { standalone: true };
+    browser.localStorage = localStorage; browser.sessionStorage = sessionStorage;
+    return browser;
+  }
+  it('선택된 학생 인증으로 이관하고 어떤 브라우저 이동도 하지 않는다', async () => {
+    const browser = installed();
+    const student = fixtureSession('student', 'personal:INSTALLED_STUDENT');
+    localStorage.setItem('student_session_INSTALLED_STUDENT', student);
+    localStorage.setItem('auth_token', fixtureSession());
+    startStudentHandoff.mockResolvedValueOnce({ requestId, expiresIn: 120 });
+    const send = vi.fn(async () => Response.json({ ok: true, requestId, ticket })); vi.stubGlobal('fetch', send);
+    expect(await bootstrapStudentHandoff({ allowed: false }, browser)).toBe(false);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${student}`);
+    expect(completeStudentHandoff).toHaveBeenCalledWith(requestId, ticket, expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), undefined);
+    expect(browser.location.replace).not.toHaveBeenCalled();
+    expect(sessionStorage.getItem(HANDOFF_PENDING_KEY)).toBeNull();
+    await bootstrapStudentHandoff({ allowed: false }, browser);
+    expect(startStudentHandoff).toHaveBeenCalledOnce();
+  });
+  it.each(['missing', 'ambiguous', 'suppressed', 'authenticated', 'aborted'])('%s 상태는 이관 요청을 새로 만들지 않는다', async state => {
+    const browser = installed();
+    if (state !== 'missing') localStorage.setItem('student_session_INSTALLED_STUDENT', fixtureSession('student', 'personal:INSTALLED_STUDENT'));
+    if (state === 'ambiguous') localStorage.setItem('student_session_ANOTHER', fixtureSession('student', 'personal:ANOTHER'));
+    if (state === 'suppressed') localStorage.setItem(HANDOFF_SUPPRESS_KEY, '1');
+    const controller = new AbortController(); if (state === 'aborted') controller.abort();
+    vi.stubGlobal('fetch', vi.fn());
+    await bootstrapStudentHandoff({ allowed: state === 'authenticated' }, browser, controller.signal);
+    expect(startStudentHandoff).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(browser.location.replace).not.toHaveBeenCalled();
+  });
+  it('같은 origin 이관의 서버 오류에도 기존 인증은 보존하고 외부 이동하지 않는다', async () => {
+    const browser = installed();
+    const student = fixtureSession('student', 'personal:INSTALLED_STUDENT');
+    localStorage.setItem('student_session_INSTALLED_STUDENT', student);
+    const failedId = '88888888-8888-4888-8888-888888888888';
+    startStudentHandoff.mockResolvedValueOnce({ requestId: failedId, expiresIn: 120 });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
+    await bootstrapStudentHandoff({ allowed: false }, browser);
+    expect(completeStudentHandoff).not.toHaveBeenCalled();
+    expect(localStorage.getItem('student_session_INSTALLED_STUDENT')).toBe(student);
+    expect(browser.location.replace).not.toHaveBeenCalled();
+  });
+});

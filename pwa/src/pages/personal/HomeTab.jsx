@@ -64,26 +64,30 @@ function EmptyHome({ onOpenGuide, onSwitchToHanul, homeworkEnabled }) {
   </div>;
 }
 
-// ===== 홈 탭 =====
-export default function HomeTab({ studentToken, studentLoaded, onUpcomingLoaded, hwAlerts,
-  hwLoading = false, hwRefreshing = false, hwError = null, hwLastSuccessAt = null, onRetryHomework,
-  homeworkEnabled = true, onSwitchToClasses, onOpenGuide, onSwitchToHanul }) {
-  const nowKST = new Date(Date.now() + 9 * 60 * 60 * 1000);
-  const pad = n => String(n).padStart(2, '0');
-  const todayStr = `${nowKST.getUTCFullYear()}-${pad(nowKST.getUTCMonth() + 1)}-${pad(nowKST.getUTCDate())}`;
-  const nowMin = nowKST.getUTCHours() * 60 + nowKST.getUTCMinutes();
-
+// Start after authentication, alongside student information, without fetching twice.
+export function useHomeUpcoming(studentToken, { enabled = true, refreshKey = 0, onUpcomingLoaded } = {}) {
+  const callbackRef = useRef(onUpcomingLoaded);
+  callbackRef.current = onUpcomingLoaded;
   const [upcoming, setUpcoming] = useState([]);
   const [upcomingLoading, setUpcomingLoading] = useState(true);
   // 캐시 없는 첫 방문에서 네트워크 실패를 "수업 없음" 빈 상태로 위장하지 않기
   const [upcomingError, setUpcomingError] = useState(false);
   const [upcomingRefreshing, setUpcomingRefreshing] = useState(false);
   const upcomingRequestId = useRef(0);
+  const dataScope = useRef(studentToken);
   const upcomingLastSuccess = useRef(peekCacheSavedAt(`student:upcoming:${studentToken}`));
 
   const loadInitialData = useCallback(async () => {
+    if (!enabled || !studentToken) return;
     const auth = captureAuthScope(`student:${studentToken}`);
     if (!isAuthScopeCurrent(auth)) return;
+    if (dataScope.current !== studentToken) {
+      dataScope.current = studentToken;
+      upcomingLastSuccess.current = peekCacheSavedAt(`student:upcoming:${studentToken}`);
+      setUpcoming([]);
+      setUpcomingError(false);
+      setUpcomingLoading(true);
+    }
     const request = ++upcomingRequestId.current;
     const isCurrent = () => request === upcomingRequestId.current && isAuthScopeCurrent(auth);
     // 캐시 있으면 즉시 표시(홈 첫 화면 빠르게), 뒤에서 갱신. dot 판정(onUpcomingLoaded)은
@@ -99,46 +103,70 @@ export default function HomeTab({ studentToken, studentLoaded, onUpcomingLoaded,
     setUpcomingRefreshing(true);
     try {
       const kst = new Date(Date.now() + 9 * 60 * 60 * 1000);
-      const thisMonth = `${kst.getUTCFullYear()}-${pad(kst.getUTCMonth() + 1)}`;
+      const thisMonth = `${kst.getUTCFullYear()}-${String(kst.getUTCMonth() + 1).padStart(2, '0')}`;
+      const today = `${thisMonth}-${String(kst.getUTCDate()).padStart(2, '0')}`;
+      const nowMin = kst.getUTCHours() * 60 + kst.getUTCMinutes();
       const months = [thisMonth, addMonths(thisMonth, 1), addMonths(thisMonth, 2)];
-      const [curr, next, after] = await trackRevalidation(() => Promise.all(months.map(async month => {
-        const classes = await fetchMyClasses(studentToken, month);
-        // 홈에서 받은 월별 원본을 수업 일정 탭도 사용한다. 다른 달이 늦거나 실패해도
-        // 완료된 월은 다시 열 때 전체 스피너 없이 표시할 수 있다.
-        if (isCurrent()) writeCacheValue(`student:classes:${studentToken}:${month}`, classes, auth);
-        return classes;
-      })), { key: CK, label: '다음 수업', lastSuccessAt: upcomingLastSuccess.current,
+      const completed = new Array(months.length);
+      const upcomingFrom = lists => lists.flat().filter(c => !c.isCancelled && (
+        c.date > today || (c.date === today && timeToMin(c.startTime) + c.durationMin > nowMin)
+      )).sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
+      const all = await trackRevalidation(async () => {
+        const results = await Promise.allSettled(months.map(async (month, index) => {
+          const classes = await fetchMyClasses(studentToken, month);
+          if (!isCurrent()) return classes;
+          writeCacheValue(`student:classes:${studentToken}:${month}`, classes, auth);
+          completed[index] = classes;
+          // A later month cannot be next until every earlier month is known.
+          const prefix = [];
+          for (const list of completed) {
+            if (!list) break;
+            prefix.push(list);
+          }
+          const knownUpcoming = upcomingFrom(prefix);
+          if (knownUpcoming.length) {
+            setUpcoming(knownUpcoming);
+            setUpcomingLoading(false);
+            setUpcomingError(false);
+          }
+          return classes;
+        }));
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+        return upcomingFrom(results.map(result => result.value));
+      }, { key: CK, label: '다음 수업', lastSuccessAt: upcomingLastSuccess.current,
         retry: () => loadInitialData(), isCurrent });
       if (!isCurrent()) return;
-      // 잘라내지 않고 전부 담는다 — '예약된 수업' 개수가 실제 예약 건수여야 하기 때문.
-      // (이전 slice(0,5) 때문에 10건 잡혀 있어도 5개로 보였다. 2026-08-26 실측: 활성 학생
-      //  대부분이 8~11건이라 사실상 전원이 이 상한에 걸려 있었다.)
-      // 화면에 카드로 펼치는 건 아래 렌더에서 따로 제한한다(다음 수업 1건 + 목록 3건).
-      // 조회창은 이번 달 + 2개월(2026-09-04, 2개월→3개월). 일시중단 뒤 두 달 뒤로 잡힌 복귀 수업이
-      //  "예정 수업 없음"으로 보이던 구멍을 막는다. 더 넓히면 홈 로딩마다 월별 요청이 그만큼 는다.
-      // 오늘 수업은 **끝나기 전까지만** '다음 수업'이다 — date만 비교하면 끝난 수업이
-      // 자정까지 홈에 남는다(2026-08-30 검수 지적). 진행 중(시작~종료 사이)은 계속 보여준다.
-      const nowMinFresh = kst.getUTCHours() * 60 + kst.getUTCMinutes();
-      const all = [...curr, ...next, ...after]
-        .filter(c => !c.isCancelled && (
-          c.date > todayStr
-          || (c.date === todayStr && timeToMin(c.startTime) + c.durationMin > nowMinFresh)
-        ))
-        .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
+      // Only the complete window updates counts, dots and the aggregate cache.
       setUpcoming(all);
       setUpcomingError(false);
       writeCacheValue(CK, all, auth);
       upcomingLastSuccess.current = Date.now();
-      onUpcomingLoaded?.(all);
+      callbackRef.current?.(all);
     } catch {
       if (!isCurrent()) return;
       setUpcomingError(true);
     } finally {
       if (isCurrent()) { setUpcomingLoading(false); setUpcomingRefreshing(false); }
     }
-  }, [studentToken]);
+  }, [studentToken, enabled]);
 
-  useEffect(() => { loadInitialData(); return () => { upcomingRequestId.current += 1; pruneRevalidations(); }; }, [loadInitialData]);
+  useEffect(() => { loadInitialData(); return () => { upcomingRequestId.current += 1; pruneRevalidations(); }; }, [loadInitialData, refreshKey]);
+
+  const sameScope = dataScope.current === studentToken;
+  return { upcoming: sameScope ? upcoming : [], upcomingLoading: !sameScope || upcomingLoading,
+    upcomingError: sameScope && upcomingError, upcomingRefreshing, upcomingLastSuccess, loadInitialData };
+}
+
+// ===== 홈 탭 =====
+export default function HomeTab({ studentToken, studentLoaded, onUpcomingLoaded, hwAlerts,
+  hwLoading = false, hwRefreshing = false, hwError = null, hwLastSuccessAt = null, onRetryHomework,
+  homeworkEnabled = true, onSwitchToClasses, onOpenGuide, onSwitchToHanul, upcomingState }) {
+  const nowKST = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const todayStr = `${nowKST.getUTCFullYear()}-${String(nowKST.getUTCMonth() + 1).padStart(2, '0')}-${String(nowKST.getUTCDate()).padStart(2, '0')}`;
+  const nowMin = nowKST.getUTCHours() * 60 + nowKST.getUTCMinutes();
+  const localUpcoming = useHomeUpcoming(studentToken, { enabled: !upcomingState, onUpcomingLoaded });
+  const { upcoming, upcomingLoading, upcomingError, upcomingRefreshing, upcomingLastSuccess, loadInitialData } = upcomingState ?? localUpcoming;
 
   // 잡혀 있는 수업은 결제 잔여와 무관하게 전부 보여준다.
   //

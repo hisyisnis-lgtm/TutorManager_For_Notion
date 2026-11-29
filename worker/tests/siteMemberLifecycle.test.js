@@ -166,12 +166,20 @@ describe('explicit administrator member withdrawal', () => {
   });
   it('revokes only the linked member student, synchronizes VIP OFF, preserves unlinked legacy access and idempotent receipts', async () => {
     link(); await writeStudentAppAccess(env, STUDENT, { allowed: true, expectedRevision: 0 }); await writeStudentAppAccess(env, LEGACY, { allowed: true, expectedRevision: 0 });
+    const photo = new Uint8Array([255,216,255,217]);
+    sqlite.prepare('INSERT INTO student_app_avatars(student_id,jpeg) VALUES(?,?),(?,?)').run(STUDENT, photo, LEGACY, photo);
+    sqlite.prepare('INSERT INTO site_member_avatars(member_id,jpeg) VALUES(?,?),(?,?)').run(MEMBER, photo, OTHER, photo);
     const legacy = sqlite.prepare('SELECT * FROM student_app_access WHERE student_id=?').get(LEGACY);
     const response = await execute(); expect(response.status).toBe(200); expect(await response.json()).toMatchObject({ syncState: 'synced', alreadyWithdrawn: false });
     expect(vip).toBe(false); expect(sqlite.prepare('SELECT allowed FROM student_app_access WHERE student_id=?').get(STUDENT).allowed).toBe(0);
     expect(sqlite.prepare('SELECT COUNT(*) n FROM site_student_links').get().n).toBe(0);
     expect(sqlite.prepare('SELECT * FROM student_app_access WHERE student_id=?').get(LEGACY)).toEqual(legacy);
+    expect(sqlite.prepare('SELECT jpeg FROM student_app_avatars WHERE student_id=?').get(STUDENT).jpeg).toBeNull();
+    expect(new Uint8Array(sqlite.prepare('SELECT jpeg FROM student_app_avatars WHERE student_id=?').get(LEGACY).jpeg)).toEqual(photo);
+    expect(sqlite.prepare('SELECT count(*) n FROM site_member_avatars WHERE member_id=?').get(MEMBER).n).toBe(0);
+    expect(new Uint8Array(sqlite.prepare('SELECT jpeg FROM site_member_avatars WHERE member_id=?').get(OTHER).jpeg)).toEqual(photo);
     const calls = fetch.mock.calls.length; expect(await (await execute()).json()).toMatchObject({ alreadyWithdrawn: true, syncState: 'synced' }); expect(fetch).toHaveBeenCalledTimes(calls);
+    expect(sqlite.prepare('SELECT jpeg FROM student_app_avatars WHERE student_id=?').get(STUDENT).jpeg).toBeNull();
     expect((await details()).withdrawal.syncState).toBe('synced');
   });
   it('fails closed on external VIP failure without pretending synchronization is complete or permitting stale ON', async () => {

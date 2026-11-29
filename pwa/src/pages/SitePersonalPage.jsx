@@ -20,6 +20,7 @@ import PageHeader from '../components/layout/PageHeader.jsx';
 import CoachMarkOverlay from '../components/ui/CoachMarkOverlay.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import { useTabTip, resetAllTabTips } from '../hooks/useTabTip.js';
+import HomeTab, { useHomeUpcoming } from './personal/HomeTab.jsx';
 import {
   PRIMARY,
   TEXT_PRIMARY, TEXT_INACTIVE, TEXT_TERTIARY,
@@ -27,7 +28,6 @@ import {
   STATUS_ERROR_TEXT,
 } from '../constants/theme.js';
 
-const HomeTab = lazy(() => import('./personal/HomeTab.jsx'));
 const MyClassesTab = lazy(() => import('./personal/MyClassesTab.jsx'));
 const ArchiveTab = lazy(() => import('./personal/ArchiveTab.jsx'));
 const NoticeTab = lazy(() => import('./personal/NoticeTab.jsx'));
@@ -163,6 +163,8 @@ export default function SitePersonalPage() {
       setClassDot(true);
     }
   }, [studentToken]);
+
+  const upcomingState = useHomeUpcoming(studentToken, { enabled: tab === '홈', refreshKey: classRefreshKey, onUpcomingLoaded: handleUpcomingLoaded });
 
   useEffect(() => { checkDots(); return () => { homeworkRequestId.current += 1; pruneRevalidations(); }; }, [checkDots]);
 
@@ -490,6 +492,7 @@ export default function SitePersonalPage() {
             key={classRefreshKey}
             studentToken={studentToken}
             studentLoaded={student !== null}
+            upcomingState={upcomingState}
             onUpcomingLoaded={handleUpcomingLoaded}
             hwAlerts={hwAlerts}
             hwLoading={hwLoading}

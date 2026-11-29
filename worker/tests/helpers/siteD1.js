@@ -20,6 +20,7 @@ export function siteD1({ signupPhoneAuth = false, memberGender = true } = {}) {
   }
   // 0028 rebuilds site_members with SELECT *, so append new columns only after that historical migration.
   if (memberGender) sqlite.exec(readFileSync(new URL('../../migrations/0038_site_member_gender.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../../migrations/0043_student_app_avatars.sql', import.meta.url), 'utf8'));
   const db = { prepare(sql) {
     const statement=sqlite.prepare(sql);
     const bound=(args=[])=>{

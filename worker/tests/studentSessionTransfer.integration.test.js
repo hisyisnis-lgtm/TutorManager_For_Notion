@@ -85,7 +85,7 @@ describe('legacy student proof is exchanged without a new OTP', () => {
     expect(flow).toMatchObject({ returnPath: '/personal/panda', expiresIn: 60 }); expect(flow.ticket).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const response = await complete(flow); expect(response.status).toBe(200); expect(await response.json()).toEqual({ ok: true, returnPath: '/personal/panda' });
     expect(response.headers.get('Set-Cookie')).toMatch(/HttpOnly; SameSite=Lax; Secure/);
-    const context = await (await send('/context', { session: flow.session })).json(); expect(context).toMatchObject({ allowed: true, authKind: 'student-otp', capabilities: { avatar: false } });
+    const context = await (await send('/context', { session: flow.session })).json(); expect(context).toMatchObject({ allowed: true, authKind: 'student-otp', capabilities: { avatar: true } });
     expect(context).not.toHaveProperty('memberId');
     const row = local.sqlite.prepare('SELECT * FROM student_app_guest_sessions WHERE student_id IS NOT NULL').get(), claim = await verifyTypedToken(env.JWT_SECRET, legacy, 'student');
     expect(row.auth_source).toBe('legacy-session'); expect(row.legacy_proof_hash).toBeTruthy(); expect(row.expires_at).toBeLessThanOrEqual(claim.exp);

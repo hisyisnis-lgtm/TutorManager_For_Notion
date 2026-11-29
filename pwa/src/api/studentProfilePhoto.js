@@ -6,7 +6,7 @@ const AVATAR_PATH = '/avatar';
 const MAX_PHOTO_BYTES = 128 * 1024;
 function requireAvatar(scope) {
   const context = requireStudentAppContext(scope);
-  if (context.capabilities?.avatar !== true) throw Object.assign(new Error('프로필 사진은 홈페이지 계정으로 이용할 수 있어요.'), { status: 403 });
+  if (context.capabilities?.avatar !== true) throw Object.assign(new Error('프로필 사진을 이용할 수 없어요. 로그인 상태를 다시 확인해 주세요.'), { status: 403 });
   return context;
 }
 

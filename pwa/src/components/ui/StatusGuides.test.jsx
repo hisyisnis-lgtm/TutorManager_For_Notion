@@ -8,7 +8,10 @@ describe('공통 상태 안내', () => {
     const onOpen = vi.fn(), dismiss = vi.fn();
     render(<InstallBanner showIOSGuide isIOS setShowIOSGuide={onOpen} dismiss={dismiss} />);
     expect(screen.getByRole('dialog')).toBeTruthy();
-    expect(screen.getByText('1. 공유 버튼 누르기')).toBeTruthy();
+    expect(screen.getByText('1. Safari의 공유 메뉴 열기')).toBeTruthy();
+    expect(screen.getByText('2. 홈 화면에 추가')).toBeTruthy();
+    expect(screen.getByText(/‘웹 앱으로 열기’가 보이면 켜 주세요/)).toBeTruthy();
+    expect(screen.getByText('3. 추가한 아이콘으로 실행')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '확인' }));
     expect(onOpen).toHaveBeenCalledWith(false);
     expect(dismiss).toHaveBeenCalledOnce();

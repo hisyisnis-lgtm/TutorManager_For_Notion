@@ -147,9 +147,30 @@ async function currentGuestIdentity(env, context) {
     .bind(context.studentId, context.revision, context.sessionId, now(), ...(row.auth_source === 'legacy-session' ? [row.legacy_proof_hash] : [])).first();
   return live ? student : stale(denied());
 }
+// A context belongs to one authorized HTTP request. Parallel business reads in
+// that request may share an in-flight check, never a completed permission result.
+const pendingGuestChecks = new WeakMap();
 export async function revalidateStudentGuestAccess(env, context) {
-  const identity = await currentGuestIdentity(env, context);
-  return identity instanceof Response ? identity : null;
+  const identityKey = JSON.stringify([context.sessionId, context.studentId, context.revision,
+    context.sessionCsrfHash, context.authSource, context.sessionPhoneHash,
+    context.sessionReservationHash, context.legacyProofHash, context.sessionExpiresAt]);
+  let pending = pendingGuestChecks.get(context);
+  if (!pending || pending.env !== env || pending.identityKey !== identityKey) {
+    pending = { env, identityKey, promise: currentGuestIdentity(env, context).then(async identity => {
+      if (!(identity instanceof Response)) return null;
+      // Read one bounded error body once, then give every caller an independent
+      // response. Response.clone() tees the body and makes cancel() await an
+      // abandoned original branch when the outer access gate rejects a result.
+      return { body: await identity.text(), status: identity.status, statusText: identity.statusText, headers: new Headers(identity.headers) };
+    }) };
+    pendingGuestChecks.set(context, pending);
+  }
+  try {
+    const identity = await pending.promise;
+    return identity ? new Response(identity.body, { status: identity.status, statusText: identity.statusText, headers: identity.headers }) : null;
+  } finally {
+    if (pendingGuestChecks.get(context) === pending) pendingGuestChecks.delete(context);
+  }
 }
 export async function authorizeStudentGuest(request, env, { requireCsrf = false } = {}) {
   const access = await readSession(request, env, requireCsrf);
@@ -157,7 +178,10 @@ export async function authorizeStudentGuest(request, env, { requireCsrf = false 
   const row = access.session;
   if (!row.student_id) return expired();
   const context = { authKind: 'student-otp', authSource: row.auth_source || 'student-otp', studentId: row.student_id, revision: row.access_revision,
-    sessionId: row.id, sessionCsrfHash: row.csrf_hash, studentScope: `student-otp:${row.id}:${row.student_id}:${row.access_revision}` };
+    sessionId: row.id, sessionCsrfHash: row.csrf_hash, studentScope: `student-otp:${row.id}:${row.student_id}:${row.access_revision}`,
+    // Server-only snapshots for the avatar's final, atomic write guard.
+    sessionPhoneHash: row.phone_hash, sessionReservationHash: row.reservation_hash,
+    legacyProofHash: row.legacy_proof_hash ?? null, sessionExpiresAt: row.expires_at };
   const student = await currentGuestIdentity(env, context);
   if (student instanceof Response) return student;
   return { ...context, token: student.token };

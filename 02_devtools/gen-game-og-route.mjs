@@ -7,9 +7,10 @@
 //
 // 이미지 교체: public/ 에 **새 파일명**으로 넣고 아래 image URL을 그 이름으로 바꾼다.
 // ⚠️ 같은 파일명으로 덮어쓰면 카카오톡·SNS 스크래퍼가 예전 썸네일을 계속 보여준다(캐시가 URL 단위).
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { LEGACY_STUDENT_PROXY_ROUTES } from '../pwa/scripts/legacy-student-proxy.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
 const DIST = path.join(ROOT, 'pwa', 'dist');
@@ -66,3 +67,8 @@ const outDir = path.join(DIST, 'game');
 mkdirSync(outDir, { recursive: true });
 writeFileSync(path.join(outDir, 'tone.html'), html, 'utf8');
 console.log('✅ dist/game/tone.html 생성 — /game/tone 공유 시 게임 OG 노출');
+
+// Only the legacy/teacher Pages artifact needs this compatibility boundary.
+// The canonical student's dedicated build never receives a second proxy.
+copyFileSync(path.join(ROOT, 'pwa/scripts/legacy-student-proxy.mjs'), path.join(DIST, '_worker.js'));
+writeFileSync(path.join(DIST, '_routes.json'), JSON.stringify(LEGACY_STUDENT_PROXY_ROUTES, null, 2) + '\n', 'utf8');

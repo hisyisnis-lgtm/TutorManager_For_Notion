@@ -56,9 +56,10 @@ import InAppBrowserWarning from './components/ui/InAppBrowserWarning.jsx';
 import LegacyStudentGameAuthGate, { LegacyStudentGameManifest } from './components/LegacyStudentGameAuthGate.jsx';
 import LoadingSpinner from './components/ui/LoadingSpinner.jsx';
 import { isPublicHashRoute } from './utils/publicHashRoute.js';
-import { isLegacyStudentGamePath, normalizeStudentAppEntry, redirectStudentAppEntry, studentAppRedirectTarget } from './utils/studentAppPaths.js';
+import { isLegacyInstalledStudentApp, isLegacyStudentGamePath, normalizeStudentAppEntry, redirectStudentAppEntry, restoreLegacyRootStudentEntry, studentAppRedirectTarget } from './utils/studentAppPaths.js';
 import { captureLegacyStudentHint, STUDENT_HANDOFF_PATH } from './utils/studentHandoffState.js';
 const OldStudentSessionTransfer = lazy(() => import('./components/OldStudentSessionTransfer.jsx'));
+const InstalledStudentApp = lazy(() => import('./StudentApp.jsx'));
 
 // 앱 초기 로드 / SW 업데이트 중 스플래시 — 시안 "로딩 — 편집본"(755:7, 2026-08-08):
 //   브랜드 레드 전면 + 흰 로고(248×36, y378) + "잠시만 기다려 주세요..." 14/20 (y431 → 간격 17).
@@ -130,6 +131,7 @@ function isPublicBookingRoute() {
 if (typeof window !== 'undefined') {
   try {
     captureLegacyStudentHint();
+    restoreLegacyRootStudentEntry();
     const studentEntry = window.location.pathname === STUDENT_HANDOFF_PATH || normalizeStudentAppEntry();
     const pathname = window.location.pathname.replace(/\/+$/, '');
     if ((pathname === '/group-class' || pathname === '/bootcamp') && !window.location.hash) {
@@ -165,6 +167,7 @@ export default function App() {
   if (window.location.pathname === STUDENT_HANDOFF_PATH) return <Suspense fallback={<SplashScreen />}><OldStudentSessionTransfer /></Suspense>;
   captureLegacyStudentHint();
   const target = studentAppRedirectTarget(window.location);
+  if (target && isLegacyInstalledStudentApp(window)) return <Suspense fallback={<SplashScreen />}><InstalledStudentApp /></Suspense>;
   if (target) return <StudentEntryRedirect target={target} />;
   return <TeacherApp />;
 }

@@ -173,7 +173,7 @@ export default function StudentProfilePhoto({ profile, name, onClose, onCloseAut
       >
         <DialogHeader>
           <DialogTitle>프로필 사진</DialogTitle>
-          <DialogDescription>홈페이지 마이페이지와 학생앱에 같은 사진이 표시돼요.</DialogDescription>
+          <DialogDescription>연결된 홈페이지 계정이 있으면 같은 사진이 표시돼요.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col items-center gap-3 py-2">
           <StudentProfileAvatar photoUrl={photoUrl} name={name} className="size-24 text-2xl" />

@@ -20,7 +20,7 @@ import AppIcon from '../components/ui/AppIcon.jsx';
 import CoachMarkOverlay from '../components/ui/CoachMarkOverlay.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import { useTabTip, resetAllTabTips } from '../hooks/useTabTip.js';
-import HomeTab from './personal/HomeTab.jsx';
+import HomeTab, { useHomeUpcoming } from './personal/HomeTab.jsx';
 import './personal/StudentApp.css';
 import StudentProfilePhoto, { StudentProfileAvatar, useStudentProfilePhoto } from './personal/StudentProfilePhoto.jsx';
 import {
@@ -171,6 +171,8 @@ export default function PersonalPage() {
       setClassDot(true);
     }
   }, [studentToken]);
+
+  const upcomingState = useHomeUpcoming(studentToken, { enabled: tab === '홈', refreshKey: classRefreshKey, onUpcomingLoaded: handleUpcomingLoaded });
 
   useEffect(() => { checkDots(); return () => { homeworkRequestId.current += 1; pruneRevalidations(); }; }, [checkDots]);
 
@@ -483,6 +485,7 @@ export default function PersonalPage() {
             key={classRefreshKey}
             studentToken={studentToken}
             studentLoaded={student !== null}
+            upcomingState={upcomingState}
             onUpcomingLoaded={handleUpcomingLoaded}
             hwAlerts={hwAlerts}
             hwLoading={hwLoading}

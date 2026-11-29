@@ -94,7 +94,7 @@ describe('independent student phone proof', () => {
     expect(await verified.json()).toEqual({ ok: true }); expect(verified.headers.get('Set-Cookie')).toMatch(/HttpOnly; SameSite=Lax; Secure/);
     expect(verified.headers.get('Set-Cookie')).not.toContain('_mode');
     const context = await (await send('/context', { session })).json();
-    expect(context).toMatchObject({ allowed: true, authKind: 'student-otp', studentId: STUDENT, revision: 1, capabilities: { avatar: false } });
+    expect(context).toMatchObject({ allowed: true, authKind: 'student-otp', studentId: STUDENT, revision: 1, capabilities: { avatar: true } });
     expect(context).not.toHaveProperty('memberId'); expect(JSON.stringify(context)).not.toContain(TOKEN);
     for (const table of ['site_members', 'site_member_identities', 'site_student_links']) expect(local.sqlite.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n).toBe(0);
     const before = fetch.mock.calls.filter(([url]) => new URL(url).pathname.includes('/query')).length;
@@ -254,7 +254,7 @@ describe('student session boundaries and revocation', () => {
     const foreign = await handleSiteAuthRoutes(new Request(`${ORIGIN}/api/site/auth/phone/verify`, { method: 'POST', body: JSON.stringify({ challengeId: proof.challengeId, code: proof.code }),
       headers: { Origin: ORIGIN, Cookie: site.cookie, 'X-CSRF-Token': site.csrf, 'Content-Type': 'application/json' } }), env);
     expect(foreign.status).toBe(400); expect((await verify(session, proof)).status).toBe(200);
-    expect((await send('/avatar', { session })).status).toBe(403);
+    expect((await send('/avatar', { session })).status).toBe(200);
     const copied = await handleSiteAuthRoutes(new Request(`${ORIGIN}/api/site/me`, { headers: { Origin: ORIGIN, Cookie: `__Host-hanul_site=${session.values.get('__Host-hanul_student')}` } }), env);
     expect(copied.status).toBe(401);
     for (const path of ['/api/site/me/avatar', '/api/site/shop-orders']) {
