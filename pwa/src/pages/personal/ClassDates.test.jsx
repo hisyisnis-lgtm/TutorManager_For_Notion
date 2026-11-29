@@ -3,12 +3,12 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ClassCard from './ClassCard.jsx';
 import HomeTab from './HomeTab.jsx';
-import { fetchMyClasses } from '../../api/bookingApi.js';
+import { fetchMyClassesRange } from '../../api/bookingApi.js';
 import { setStudentSession } from '../../api/studentAuth.js';
 import { fixtureSession } from '../../api/authFixtures.js';
 import { notifyAuthChange } from '../../api/authState.js';
 
-vi.mock('../../api/bookingApi.js', () => ({ fetchMyClasses: vi.fn() }));
+vi.mock('../../api/bookingApi.js', () => ({ fetchMyClassesRange: vi.fn() }));
 const token = 'ABCD1234EFGH';
 const cls = { id: 'class-1', date: '2026-09-10', startTime: '10:00', durationMin: 60, isCancelled: false };
 const zones = ['Asia/Seoul', 'Asia/Shanghai', 'UTC', 'America/Los_Angeles'];
@@ -17,7 +17,7 @@ beforeEach(() => {
   localStorage.clear(); sessionStorage.clear(); notifyAuthChange();
   setStudentSession(token, fixtureSession('student', `personal:${token}`));
   vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-07T10:00:00+09:00'));
-  vi.mocked(fetchMyClasses).mockImplementation(async (_, month) => month === '2026-09' ? [cls] : []);
+  vi.mocked(fetchMyClassesRange).mockImplementation(async (_, month) => month === '2026-09' ? [cls] : []);
 });
 afterEach(() => {
   cleanup(); vi.restoreAllMocks(); vi.unstubAllEnvs(); localStorage.clear(); sessionStorage.clear(); notifyAuthChange();

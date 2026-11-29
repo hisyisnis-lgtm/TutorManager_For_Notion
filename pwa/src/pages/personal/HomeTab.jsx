@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { CaretRightIcon } from '@phosphor-icons/react';
 import { Button } from '../../components/shadcn/button';
 import { peekCache, peekCacheSavedAt, writeCacheValue, trackRevalidation, pruneRevalidations } from '../../hooks/useCachedResource.js';
-import { fetchMyClasses } from '../../api/bookingApi.js';
+import { fetchMyClassesRange } from '../../api/bookingApi.js';
 import { markViewed } from '../../utils/homeworkViewed.js';
 import { DAY_KR, timeToMin, formatDuration, addMonths } from '../../utils/dateUtils.js';
 import ClassCard, { LOCATION_LABEL } from './ClassCard.jsx';
@@ -107,33 +107,31 @@ export function useHomeUpcoming(studentToken, { enabled = true, refreshKey = 0, 
       const today = `${thisMonth}-${String(kst.getUTCDate()).padStart(2, '0')}`;
       const nowMin = kst.getUTCHours() * 60 + kst.getUTCMinutes();
       const months = [thisMonth, addMonths(thisMonth, 1), addMonths(thisMonth, 2)];
-      const completed = new Array(months.length);
-      const upcomingFrom = lists => lists.flat().filter(c => !c.isCancelled && (
+      const upcomingFrom = classes => classes.filter(c => !c.isCancelled && (
         c.date > today || (c.date === today && timeToMin(c.startTime) + c.durationMin > nowMin)
       )).sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime));
+      if (!cached) {
+        const prefix = [];
+        for (const month of months) {
+          const known = peekCache(`student:classes:${studentToken}:${month}`);
+          if (!Array.isArray(known)) break;
+          prefix.push(...known);
+        }
+        const knownUpcoming = upcomingFrom(prefix);
+        if (knownUpcoming.length) {
+          setUpcoming(knownUpcoming);
+          setUpcomingLoading(false);
+        }
+      }
       const all = await trackRevalidation(async () => {
-        const results = await Promise.allSettled(months.map(async (month, index) => {
-          const classes = await fetchMyClasses(studentToken, month);
-          if (!isCurrent()) return classes;
-          writeCacheValue(`student:classes:${studentToken}:${month}`, classes, auth);
-          completed[index] = classes;
-          // A later month cannot be next until every earlier month is known.
-          const prefix = [];
-          for (const list of completed) {
-            if (!list) break;
-            prefix.push(list);
-          }
-          const knownUpcoming = upcomingFrom(prefix);
-          if (knownUpcoming.length) {
-            setUpcoming(knownUpcoming);
-            setUpcomingLoading(false);
-            setUpcomingError(false);
-          }
-          return classes;
-        }));
-        const failure = results.find(result => result.status === 'rejected');
-        if (failure) throw failure.reason;
-        return upcomingFrom(results.map(result => result.value));
+        const classes = await fetchMyClassesRange(studentToken, months[0], months[2]);
+        if (!isCurrent()) return [];
+        // Only a complete, current range confirms an empty month or next class.
+        // The calendar retains its existing student/month cache keys.
+        for (const month of months) {
+          writeCacheValue(`student:classes:${studentToken}:${month}`, classes.filter(cls => cls.date.slice(0, 7) === month), auth);
+        }
+        return upcomingFrom(classes);
       }, { key: CK, label: '다음 수업', lastSuccessAt: upcomingLastSuccess.current,
         retry: () => loadInitialData(), isCurrent });
       if (!isCurrent()) return;

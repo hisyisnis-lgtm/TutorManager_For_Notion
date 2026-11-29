@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
-import { authorizeOldStudentHandoff, bootstrapStudentHandoff, captureCanonicalStudentHandoff, createStudentHandoffPkce } from './studentHandoff.js';
+import { authorizeOldStudentHandoff, bootstrapStudentHandoff, canRetryInstalledStudentHandoff, captureCanonicalStudentHandoff, createStudentHandoffPkce, resetInstalledStudentHandoffAttempt } from './studentHandoff.js';
 import { completeStudentHandoff, startStudentHandoff } from '../api/studentApp.js';
 import { HANDOFF_ATTEMPT_KEY, HANDOFF_PENDING_KEY, HANDOFF_SUPPRESS_KEY, LEGACY_STUDENT_APP_ORIGIN } from './studentHandoffState.js';
 import { STUDENT_APP_ORIGIN } from './studentAppPaths.js';
@@ -141,9 +141,96 @@ describe('기존 설치 학생앱의 같은 origin PKCE 전환', () => {
     const failedId = '88888888-8888-4888-8888-888888888888';
     startStudentHandoff.mockResolvedValueOnce({ requestId: failedId, expiresIn: 120 });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })));
-    await bootstrapStudentHandoff({ allowed: false }, browser);
+    await expect(bootstrapStudentHandoff({ allowed: false }, browser)).rejects.toMatchObject({ code: 'student_handoff_unavailable' });
     expect(completeStudentHandoff).not.toHaveBeenCalled();
     expect(localStorage.getItem('student_session_INSTALLED_STUDENT')).toBe(student);
     expect(browser.location.replace).not.toHaveBeenCalled();
+  });
+  let sequence = 0;
+  function retryFixture() {
+    const browser = installed();
+    const student = fixtureSession('student', 'personal:RETRY_STUDENT');
+    localStorage.setItem('student_session_RETRY_STUDENT', student);
+    const request = () => `9${String(++sequence).padStart(7, '0')}-0000-4000-8000-000000000000`;
+    const first = request(), second = request();
+    startStudentHandoff.mockResolvedValueOnce({ requestId: first, expiresIn: 120 }).mockResolvedValueOnce({ requestId: second, expiresIn: 120 });
+    return { browser, student, first, second };
+  }
+  it.each(['start-network', 'start-429', 'start-503', 'authorize-network', 'authorize-429', 'authorize-503', 'complete-network', 'complete-429', 'complete-503'])('%s 실패 뒤 명시적 재연결은 새 요청·verifier로 서버 확인하고 외부로 이동하지 않는다', async failure => {
+    const { browser, student, first, second } = retryFixture();
+    const [stage, status] = failure.split('-');
+    const error = status === 'network' ? new TypeError('offline') : Object.assign(new Error('unavailable'), { status: Number(status) });
+    if (stage === 'start') startStudentHandoff.mockReset().mockRejectedValueOnce(error).mockResolvedValueOnce({ requestId: second, expiresIn: 120 });
+    if (stage === 'complete') completeStudentHandoff.mockRejectedValueOnce(error);
+    const send = vi.fn(async (_url, options) => Response.json({ ok: true, requestId: JSON.parse(options.body).requestId, ticket }));
+    if (stage === 'authorize') {
+      if (status === 'network') send.mockRejectedValueOnce(error);
+      else send.mockResolvedValueOnce(new Response(null, { status: Number(status) }));
+    }
+    vi.stubGlobal('fetch', send);
+    await expect(bootstrapStudentHandoff({ allowed: false }, browser)).rejects.toMatchObject({ code: 'student_handoff_unavailable' });
+    expect(canRetryInstalledStudentHandoff(browser)).toBe(true);
+    expect(localStorage.getItem('student_session_RETRY_STUDENT')).toBe(student);
+    const initialCalls = startStudentHandoff.mock.calls.length;
+    await bootstrapStudentHandoff({ allowed: false }, browser);
+    expect(startStudentHandoff).toHaveBeenCalledTimes(initialCalls);
+    expect(resetInstalledStudentHandoffAttempt(browser)).toBe(true);
+    await bootstrapStudentHandoff({ allowed: false }, browser);
+    expect(startStudentHandoff).toHaveBeenCalledTimes(2);
+    expect(completeStudentHandoff).toHaveBeenLastCalledWith(second, ticket, expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), undefined);
+    expect(startStudentHandoff.mock.calls[0][0]).not.toBe(startStudentHandoff.mock.calls[1][0]);
+    if (stage === 'complete') expect(completeStudentHandoff.mock.calls[0][2]).not.toBe(completeStudentHandoff.mock.calls[1][2]);
+    expect(send.mock.calls.every(([, options]) => options.headers.Authorization === `Bearer ${student}`)).toBe(true);
+    expect(browser.location.replace).not.toHaveBeenCalled();
+    expect(first).not.toBe(second);
+  });
+  it.each(['start-401', 'start-403', 'authorize-401', 'authorize-403', 'complete-401', 'complete-403'])('%s 거절은 재연결 대상으로 추정하지 않는다', async failure => {
+    const { browser } = retryFixture();
+    const [stage, status] = failure.split('-');
+    const error = Object.assign(new Error('denied'), { status: Number(status) });
+    if (stage === 'start') startStudentHandoff.mockReset().mockRejectedValueOnce(error);
+    if (stage === 'complete') completeStudentHandoff.mockRejectedValueOnce(error);
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => stage === 'authorize'
+      ? new Response(null, { status: Number(status) }) : Response.json({ ok: true, requestId: JSON.parse(options.body).requestId, ticket })));
+    await bootstrapStudentHandoff({ allowed: false }, browser);
+    expect(canRetryInstalledStudentHandoff(browser)).toBe(false);
+    expect(resetInstalledStudentHandoffAttempt(browser)).toBe(false);
+    await bootstrapStudentHandoff({ allowed: false }, browser);
+    expect(startStudentHandoff).toHaveBeenCalledOnce();
+    expect(browser.location.replace).not.toHaveBeenCalled();
+  });
+  it('이전 버전에서 남은 attempt만 있어도 유효한 단일 증거에 한해 명시적으로 다시 확인한다', () => {
+    const { browser } = retryFixture();
+    sessionStorage.setItem(HANDOFF_ATTEMPT_KEY, '1');
+    expect(canRetryInstalledStudentHandoff(browser)).toBe(true);
+    expect(resetInstalledStudentHandoffAttempt(browser)).toBe(true);
+    expect(sessionStorage.getItem(HANDOFF_ATTEMPT_KEY)).toBeNull();
+    expect(startStudentHandoff).not.toHaveBeenCalled();
+  });
+  it.each(['expired', 'ambiguous', 'suppressed', 'not-installed', 'canonical', 'rejected'])('%s 상태는 attempt 키도 다시 열지 않는다', state => {
+    const { browser } = retryFixture();
+    sessionStorage.setItem(HANDOFF_ATTEMPT_KEY, state === 'rejected' ? 'rejected' : '1');
+    if (state === 'expired') localStorage.setItem('student_session_RETRY_STUDENT', fixtureSession('student', 'personal:RETRY_STUDENT', { exp: 1 }));
+    if (state === 'ambiguous') localStorage.setItem('student_session_ANOTHER', fixtureSession('student', 'personal:ANOTHER'));
+    if (state === 'suppressed') localStorage.setItem(HANDOFF_SUPPRESS_KEY, '1');
+    if (state === 'not-installed') browser.navigator.standalone = false;
+    if (state === 'canonical') browser.location.origin = STUDENT_APP_ORIGIN;
+    expect(canRetryInstalledStudentHandoff(browser)).toBe(false);
+    expect(resetInstalledStudentHandoffAttempt(browser)).toBe(false);
+    expect(sessionStorage.getItem(HANDOFF_ATTEMPT_KEY)).not.toBeNull();
+    expect(startStudentHandoff).not.toHaveBeenCalled();
+  });
+  it('취소 뒤 도착한 시작 응답은 authorize·complete·오류 복구를 새로 실행하지 않는다', async () => {
+    const { browser, first } = retryFixture();
+    let finish;
+    startStudentHandoff.mockReset().mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const controller = new AbortController();
+    vi.stubGlobal('fetch', vi.fn());
+    const pending = bootstrapStudentHandoff({ allowed: false }, browser, controller.signal);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    controller.abort(); finish({ requestId: first, expiresIn: 120 });
+    await expect(pending).resolves.toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(completeStudentHandoff).not.toHaveBeenCalled();
   });
 });

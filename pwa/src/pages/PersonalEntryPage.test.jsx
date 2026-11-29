@@ -24,6 +24,16 @@ describe('공통 학생 진입 안내', () => {
     expect(retry).toHaveBeenCalledOnce();
     expect(screen.queryByRole('link', { name: /마이페이지|로그인 상태 확인/ })).toBeNull();
   });
+  it('기존 로그인 연결 오류는 명시적 재연결을 먼저 제공하고 휴대폰 인증은 직접 선택한다', () => {
+    const retry = vi.fn();
+    render(<PersonalEntryPage reason="handoff_connection_error" authKind="student-otp" onRetry={retry} />);
+    expect(screen.getByText('기존 로그인 연결을 확인하지 못했어요')).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: '휴대폰 번호' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '다시 연결' }));
+    expect(retry).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('button', { name: '휴대폰 번호로 인증' }));
+    expect(screen.getByRole('textbox', { name: '휴대폰 번호' })).toBeTruthy();
+  });
   it('guest 거절 상태는 문의를 표시하고 명시적으로 휴대폰 재인증을 시작할 수 있다', () => {
     render(<PersonalEntryPage reason="not_provided" authKind="student-otp" />);
     expect(screen.queryByRole('textbox')).toBeNull();

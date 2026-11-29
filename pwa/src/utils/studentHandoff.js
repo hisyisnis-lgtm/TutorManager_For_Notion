@@ -10,6 +10,9 @@ import {
 
 const callbacks = new WeakMap();
 const oldRequests = new Map();
+const HANDOFF_REJECTED = 'rejected';
+const handoffUnavailable = () => Object.assign(new Error('기존 로그인 연결을 확인하지 못했어요.'), { code: 'student_handoff_unavailable' });
+const transientHandoffError = error => error?.name !== 'AbortError' && (!error?.status || error.status === 429 || error.status >= 500);
 const base64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 export function captureCanonicalStudentHandoff(browser = window) {
   if (!callbacks.has(browser)) callbacks.set(browser, readStudentHandoffCallback(browser));
@@ -62,6 +65,25 @@ export async function bootstrapStudentHandoff(context, browser = window, signal)
 
 // The same PKCE exchange runs inside the old installed app. No navigation to
 // the canonical origin is needed, and the HttpOnly cookie stays host-only.
+export function canRetryInstalledStudentHandoff(browser = window) {
+  if (!isLegacyInstalledStudentApp(browser) || !/^\/personal(?:\/|$)/.test(browser.location.pathname)) return false;
+  try {
+    return browser.sessionStorage.getItem(HANDOFF_ATTEMPT_KEY) === '1'
+      && !browser.localStorage.getItem(HANDOFF_SUPPRESS_KEY) && legacyStudentProof(browser).state === 'ready';
+  } catch { return false; }
+}
+
+// This only permits a new server-verified exchange after an explicit click.
+// It never promotes a local JWT to an allowed app context or clears logout.
+export function resetInstalledStudentHandoffAttempt(browser = window) {
+  if (!canRetryInstalledStudentHandoff(browser)) return false;
+  try {
+    browser.sessionStorage.removeItem(HANDOFF_ATTEMPT_KEY);
+    browser.sessionStorage.removeItem(HANDOFF_PENDING_KEY);
+    return true;
+  } catch { return false; }
+}
+
 async function bootstrapInstalledStudentHandoff(context, browser, signal) {
   if (context?.allowed || !/^\/personal(?:\/|$)/.test(browser.location.pathname) || signal?.aborted
     || context?.reason === 'connection_error') return false;
@@ -74,19 +96,37 @@ async function bootstrapInstalledStudentHandoff(context, browser, signal) {
     const { verifier, challenge } = await createStudentHandoffPkce();
     if (signal?.aborted) return false;
     const returnPath = canonicalStudentPath(browser.location.pathname) || '/personal/';
-    const started = await startStudentHandoff(challenge, returnPath, signal);
+    const exchange = async operation => {
+      try { return await operation(); }
+      catch (error) {
+        if (!signal?.aborted && transientHandoffError(error)) throw handoffUnavailable();
+        if (!signal?.aborted && error?.name !== 'AbortError') storage.setItem(HANDOFF_ATTEMPT_KEY, HANDOFF_REJECTED);
+        throw error;
+      }
+    };
+    const started = await exchange(() => startStudentHandoff(challenge, returnPath, signal));
     if (started.alreadyAuthenticated || signal?.aborted) return false;
-    if (!HANDOFF_REQUEST_ID.test(started.requestId) || !Number.isFinite(started.expiresIn) || started.expiresIn <= 0) return false;
+    if (!HANDOFF_REQUEST_ID.test(started.requestId) || !Number.isFinite(started.expiresIn) || started.expiresIn <= 0) {
+      storage.setItem(HANDOFF_ATTEMPT_KEY, HANDOFF_REJECTED); return false;
+    }
     const authorized = await authorizeOldStudentHandoff(started.requestId, browser);
-    if (signal?.aborted || authorized.state !== 'ready') return false;
+    if (signal?.aborted) return false;
+    if (authorized.state === 'unavailable') throw handoffUnavailable();
+    if (authorized.state !== 'ready') { storage.setItem(HANDOFF_ATTEMPT_KEY, HANDOFF_REJECTED); return false; }
     // Authorize returned only our fixed canonical callback. Consume its opaque
     // ticket locally; never put it or the verifier in the address bar.
     const callback = new URL(authorized.target);
-    if (callback.origin !== STUDENT_APP_ORIGIN || callback.pathname !== '/personal/' || callback.search) return false;
+    if (callback.origin !== STUDENT_APP_ORIGIN || callback.pathname !== '/personal/' || callback.search) {
+      storage.setItem(HANDOFF_ATTEMPT_KEY, HANDOFF_REJECTED); return false;
+    }
     const match = callback.hash.match(/^#student-transfer=([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})$/i);
-    if (!match || match[1] !== started.requestId || !HANDOFF_TOKEN.test(match[2])) return false;
-    await completeStudentHandoff(started.requestId, match[2], verifier, signal);
-  } catch {
+    if (!match || match[1] !== started.requestId || !HANDOFF_TOKEN.test(match[2])) {
+      storage.setItem(HANDOFF_ATTEMPT_KEY, HANDOFF_REJECTED); return false;
+    }
+    const next = await exchange(() => completeStudentHandoff(started.requestId, match[2], verifier, signal));
+    if (!signal?.aborted && !next?.allowed) storage.setItem(HANDOFF_ATTEMPT_KEY, HANDOFF_REJECTED);
+  } catch (error) {
+    if (error?.code === 'student_handoff_unavailable' && !signal?.aborted) throw error;
     // Existing credentials remain untouched. Failed/expired evidence falls
     // back to the normal phone login instead of guessing a different student.
   } finally {

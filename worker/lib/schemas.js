@@ -89,11 +89,29 @@ export const HomeworkSubmitSchema = withInputLimits(z.object({
 
 /**
  * /booking/my-classes/:token?month=YYYY-MM
- * month는 선택 (없으면 전체 조회).
+ * month는 선택 (없으면 전체 조회). 범위는 시작·종료 월을 함께 지정하며 최대 3개월.
  */
+const ClassRangeMonthSchema = MonthSchema.refine(value => {
+  const [year, month] = value.split('-').map(Number);
+  return year >= 1 && month >= 1 && month <= 12;
+}, '유효한 연월을 선택해주세요');
 export const MyClassesQuerySchema = z.object({
   month: MonthSchema.optional(),
-}).strip();
+  startMonth: ClassRangeMonthSchema.optional(),
+  endMonth: ClassRangeMonthSchema.optional(),
+}).strip().superRefine((value, context) => {
+  const range = value.startMonth !== undefined || value.endMonth !== undefined;
+  if (!range) return;
+  if (value.month !== undefined || !value.startMonth || !value.endMonth) {
+    context.addIssue({ code: 'custom', message: '시작·종료 월을 함께 선택하고 단일 월과 구분해주세요' });
+    return;
+  }
+  const ordinal = month => Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1;
+  const distance = ordinal(value.endMonth) - ordinal(value.startMonth);
+  if (distance < 0 || distance > 2 || value.endMonth === '9999-12') {
+    context.addIssue({ code: 'custom', path: ['endMonth'], message: '종료 월은 시작 월부터 최대 3개월 이내로 선택해주세요' });
+  }
+});
 
 // ===== /game/best/:token/:gameKey (미니게임 베스트) =====
 

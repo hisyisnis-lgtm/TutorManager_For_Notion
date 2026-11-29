@@ -147,4 +147,91 @@ describe('phone-authenticated student request performance and revocation', () =>
     }
     expect(JSON.stringify(json)).not.toContain(PHONE);
   });
+
+  it('queries a three-month window once with the same current-identity protection as a month', async () => {
+    const response = await send('/classes?startMonth=2026-12&endMonth=2027-02');
+    expect(response.status).toBe(200); expect(await response.json()).toEqual([]);
+    const queries = calls.filter(call => call.path === `/v1/databases/${CLASS_DB}/query`);
+    expect(queries).toHaveLength(1);
+    expect(queries[0].body.filter).toEqual({ and: [
+      { property: '학생', relation: { contains: STUDENT } },
+      { property: '수업 일시', date: { on_or_after: '2026-12-01' } },
+      { property: '수업 일시', date: { before: '2027-03-01' } },
+    ] });
+    expect(calls).toHaveLength(9);
+  });
+
+  it.each([
+    'startMonth=2026-11', 'endMonth=2027-01', 'startMonth=&endMonth=2027-01',
+    'startMonth=2026-00&endMonth=2026-02', 'startMonth=2026-11&endMonth=2026-13',
+    'startMonth=2026-12&endMonth=2026-11', 'startMonth=2026-11&endMonth=2027-02',
+    'month=2026-11&startMonth=2026-11&endMonth=2027-01',
+    'startMonth=2026-11&startMonth=2026-12&endMonth=2027-01',
+    'startMonth=2026-11&endMonth=2026-12&endMonth=2027-01',
+  ])('rejects an invalid range without falling back to an unbounded class query: %s', async query => {
+    const response = await send(`/classes?${query}`);
+    expect(response.status).toBe(400);
+    expect(calls.some(call => call.path === `/v1/databases/${CLASS_DB}/query`)).toBe(false);
+  });
+
+  it('retains all pages and preserves the same range predicate on later pages', async () => {
+    const rows = Array.from({ length: 101 }, (_, index) => ({ id: `fixture-${index}`, properties: {
+      '수업 일시': { date: { start: index % 2 ? '2027-01-01T00:30:00+09:00' : '2026-12-31T23:30:00+09:00' } },
+      '수업 시간(분)': { select: { name: '60' } },
+    } }));
+    hook = call => {
+      if (call.path !== `/v1/databases/${CLASS_DB}/query`) return;
+      const start = call.body.start_cursor ? Number(call.body.start_cursor) : 0;
+      return Response.json({ results: rows.slice(start, start + 100), has_more: start + 100 < rows.length,
+        next_cursor: start + 100 < rows.length ? String(start + 100) : null });
+    };
+    const response = await send('/classes?startMonth=2026-11&endMonth=2027-01');
+    expect(response.status).toBe(200);
+    const classes = await response.json();
+    expect(classes).toHaveLength(101);
+    expect(classes[0]).toMatchObject({ date: '2026-12-31', startTime: '23:30' });
+    expect(classes[1]).toMatchObject({ date: '2027-01-01', startTime: '00:30' });
+    const queries = calls.filter(call => call.path === `/v1/databases/${CLASS_DB}/query`);
+    expect(queries).toHaveLength(2);
+    expect(queries[1].body).toEqual({ ...queries[0].body, start_cursor: '100' });
+  });
+
+  it('returns the same union as three month requests while resolving a shared class type once', async () => {
+    const typeId = '33333333-3333-4333-8333-333333333333';
+    const rows = ['2026-11-30T23:30:00+09:00', '2026-12-01T00:30:00+09:00', '2027-01-01T09:00:00+09:00']
+      .map((start, index) => ({ id: `union-${index}`, properties: { '수업 일시': { date: { start } },
+        '수업 시간(분)': { select: { name: '60' } }, '수업 유형': { relation: [{ id: typeId }] } } }));
+    hook = call => {
+      if (call.path === `/v1/pages/${typeId}`) return Response.json({ properties: { '수업 유형': { select: { name: '1:1 중국어' } } } });
+      if (call.path !== `/v1/databases/${CLASS_DB}/query`) return;
+      const conditions = call.body.filter.and;
+      const from = conditions[1].date.on_or_after, until = conditions[2].date.before;
+      return Response.json({ results: rows.filter(row => {
+        const date = row.properties['수업 일시'].date.start.slice(0, 10); return date >= from && date < until;
+      }), has_more: false });
+    };
+    const months = [];
+    for (const month of ['2026-11', '2026-12', '2027-01']) months.push(...await (await send(`/classes?month=${month}`)).json());
+    expect(calls.filter(call => call.path === `/v1/pages/${typeId}`)).toHaveLength(3);
+    calls = [];
+    const response = await send('/classes?startMonth=2026-11&endMonth=2027-01');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(months);
+    expect(calls.filter(call => call.path === `/v1/pages/${typeId}`)).toHaveLength(1);
+    expect(calls.filter(call => call.path === `/v1/databases/${CLASS_DB}/query`)).toHaveLength(1);
+  });
+
+  it.each(['grant', 'session', 'phone', 'reservation', 'vip'])('never returns a range when %s changes during its class query', async change => {
+    hook = call => {
+      if (call.path !== `/v1/databases/${CLASS_DB}/query`) return;
+      if (change === 'grant') revoke();
+      if (change === 'session') local.sqlite.exec('UPDATE student_app_guest_sessions SET revoked_at=1');
+      if (change === 'phone') page.properties['전화번호'].phone_number = '01011112222';
+      if (change === 'reservation') page.properties['예약 코드'].rich_text[0].plain_text = 'OTHERABC1234';
+      if (change === 'vip') page.properties.VIP.checkbox = false;
+    };
+    const response = await send('/classes?startMonth=2026-11&endMonth=2027-01');
+    expect([401, 403]).toContain(response.status);
+    expect(await response.json()).not.toBeInstanceOf(Array);
+  });
 });

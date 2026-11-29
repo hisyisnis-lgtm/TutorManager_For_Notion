@@ -39,6 +39,63 @@ describe('회원 세션 기반 학생 인증 게이트', () => {
     expect(await screen.findByText('연결을 확인하지 못했어요')).toBeTruthy();
     expect(bridge).not.toHaveBeenCalled();
   });
+  it('기존 로그인 일시 실패는 명시적으로 다시 연결하고 서버가 허용하기 전 보호 화면을 숨긴다', async () => {
+    let retryAvailable = false;
+    let finish;
+    const bridge = vi.spyOn(studentHandoff, 'bootstrapStudentHandoff')
+      .mockImplementationOnce(async () => {
+        retryAvailable = true;
+        throw Object.assign(new Error('unavailable'), { code: 'student_handoff_unavailable' });
+      })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = () => { setStudentAppContext(normalizeStudentAppContext({ ...allowed, authKind: 'student-otp', memberId: undefined })); resolve(false); }; }));
+    vi.spyOn(studentHandoff, 'canRetryInstalledStudentHandoff').mockImplementation(() => retryAvailable);
+    const reset = vi.spyOn(studentHandoff, 'resetInstalledStudentHandoffAttempt').mockImplementation(() => { retryAvailable = false; return true; });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ code: 'session_expired', authKind: 'member' }, 401));
+    mount();
+    expect(await screen.findByRole('button', { name: '다시 연결' })).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: '휴대폰 번호' })).toBeNull();
+    expect(screen.queryByText('학생 개인정보')).toBeNull();
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('pageshow'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(bridge).toHaveBeenCalledOnce();
+    act(() => {
+      const button = screen.getByRole('button', { name: '다시 연결' });
+      fireEvent.click(button); fireEvent.click(button);
+    });
+    await act(async () => {});
+    expect(reset).toHaveBeenCalledOnce();
+    expect(bridge).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('학생 개인정보')).toBeNull();
+    await act(async () => finish());
+    expect(screen.getByText('학생 개인정보')).toBeTruthy();
+  });
+  it('이전 시도의 키만 남은 설치앱도 명시적 다시 연결 기회가 있고 focus는 재시도하지 않는다', async () => {
+    vi.spyOn(studentHandoff, 'canRetryInstalledStudentHandoff').mockReturnValue(true);
+    const bridge = vi.spyOn(studentHandoff, 'bootstrapStudentHandoff').mockResolvedValue(false);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ code: 'session_expired', authKind: 'member' }, 401));
+    mount();
+    await screen.findByRole('button', { name: '다시 연결' });
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(bridge).toHaveBeenCalledOnce();
+    expect(screen.queryByText('학생 개인정보')).toBeNull();
+  });
+  it('명시적 재연결 전에 로그아웃·기존 증거 변경이 확인되면 이관을 다시 시작하지 않는다', async () => {
+    let retryAvailable = true;
+    vi.spyOn(studentHandoff, 'canRetryInstalledStudentHandoff').mockImplementation(() => retryAvailable);
+    const reset = vi.spyOn(studentHandoff, 'resetInstalledStudentHandoffAttempt').mockImplementation(() => { retryAvailable = false; return false; });
+    const bridge = vi.spyOn(studentHandoff, 'bootstrapStudentHandoff').mockResolvedValue(false);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ code: 'session_expired', authKind: 'member' }, 401));
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: '다시 연결' }));
+    await act(async () => {});
+    expect(reset).toHaveBeenCalledOnce();
+    expect(bridge).toHaveBeenCalledOnce();
+    expect(screen.getByRole('textbox', { name: '휴대폰 번호' })).toBeTruthy();
+    expect(screen.queryByText('학생 개인정보')).toBeNull();
+  });
   it('강사와 옛 학생 인증이 있어도 회원 세션 확인 없이 보호 화면을 열지 않는다', async () => {
     localStorage.setItem('auth_token', fixtureSession());
     localStorage.setItem('student_session_STUDENT_A', fixtureSession('student'));

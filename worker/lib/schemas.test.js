@@ -222,6 +222,18 @@ describe('MyClassesQuerySchema', () => {
   it('잘못된 month 형식 거부', () => {
     expect(MyClassesQuerySchema.safeParse({ month: '2026-4' }).success).toBe(false);
   });
+
+  it.each([['2026-11', '2026-11'], ['2026-12', '2027-02']])('최대 세 달의 범위 %s ~ %s 허용', (startMonth, endMonth) => {
+    expect(MyClassesQuerySchema.safeParse({ startMonth, endMonth }).success).toBe(true);
+  });
+
+  it.each([
+    { startMonth: '2026-11' }, { endMonth: '2027-01' }, { startMonth: '2026-00', endMonth: '2026-02' },
+    { startMonth: '2026-11', endMonth: '2026-13' }, { startMonth: '2026-12', endMonth: '2026-11' },
+    { startMonth: '2026-11', endMonth: '2027-02' }, { month: '2026-11', startMonth: '2026-11', endMonth: '2027-01' },
+  ])('불완전하거나 혼합된 범위를 제거해 전체 조회로 바꾸지 않음: %j', query => {
+    expect(MyClassesQuerySchema.safeParse(query).success).toBe(false);
+  });
 });
 
 describe('GameEventSchema — 게임 이벤트 측정(POST /game/event)', () => {

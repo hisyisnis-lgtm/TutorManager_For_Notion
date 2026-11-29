@@ -3,13 +3,14 @@ import { clearStudentAppContext, fetchStudentAppContext, getStudentAppContext, s
 import { StudentAppContext } from '../context/StudentAppContext.jsx';
 import LoadingSpinner from './ui/LoadingSpinner.jsx';
 import PersonalEntryPage from '../pages/PersonalEntryPage.jsx';
-import { bootstrapStudentHandoff } from '../utils/studentHandoff.js';
+import { bootstrapStudentHandoff, canRetryInstalledStudentHandoff, resetInstalledStudentHandoffAttempt } from '../utils/studentHandoff.js';
 
 // 권한은 주소·강사 토큰·옛 OTP 세션으로 추정하지 않고 서버의 HttpOnly 인증 쿠키로 확인한다.
 export default function StudentAuthGate({ children }) {
   const context = useSyncExternalStore(subscribeStudentAppContext, getStudentAppContext, () => null);
   const [verified, setVerified] = useState(false);
   const [entryRevision, setEntryRevision] = useState(0);
+  const [handoffUnavailable, setHandoffUnavailable] = useState(false);
   const requestRef = useRef(null);
   const mountedRef = useRef(false);
   const initialRef = useRef(true);
@@ -21,11 +22,15 @@ export default function StudentAuthGate({ children }) {
     requestRef.current = request;
     if (invalidate) {
       clearStudentAppContext('login_required');
+      setHandoffUnavailable(false);
       setEntryRevision(revision => revision + 1);
     }
     const transferInitialSession = async next => {
       if (initialRef.current && requestRef.current === request && !request.controller.signal.aborted) {
-        request.navigating = await bootstrapStudentHandoff(next, window, request.controller.signal);
+        try { request.navigating = await bootstrapStudentHandoff(next, window, request.controller.signal); }
+        catch (error) {
+          if (error?.code === 'student_handoff_unavailable' && requestRef.current === request && !request.controller.signal.aborted) setHandoffUnavailable(true);
+        }
       }
     };
     request.promise = fetchStudentAppContext(request.controller.signal).then(transferInitialSession).catch(async error => {
@@ -42,6 +47,15 @@ export default function StudentAuthGate({ children }) {
     });
     return request.promise;
   }, []);
+  const retryHandoff = useCallback(() => {
+    if (requestRef.current) return requestRef.current.promise;
+    setHandoffUnavailable(false);
+    setVerified(false);
+    if (resetInstalledStudentHandoffAttempt()) {
+      initialRef.current = true;
+    }
+    return refresh();
+  }, [refresh]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -70,6 +84,10 @@ export default function StudentAuthGate({ children }) {
 
   // 백그라운드 확인 중에는 OTP challenge·입력·재발송 대기 상태를 유지한다.
   if (!verified) return <div className="flex min-h-[100dvh] items-center justify-center"><LoadingSpinner message="학생 앱 이용 상태를 확인하고 있어요" /></div>;
-  if (!context?.allowed) return <PersonalEntryPage key={entryRevision} reason={context?.reason} authKind={context?.authKind} onRetry={() => refresh()} />;
+  if (!context?.allowed) {
+    const retryInstalled = canRetryInstalledStudentHandoff();
+    return <PersonalEntryPage key={entryRevision} reason={retryInstalled && (handoffUnavailable || context?.reason !== 'connection_error') ? 'handoff_connection_error' : context?.reason}
+      authKind={context?.authKind} onRetry={retryInstalled ? retryHandoff : () => refresh()} />;
+  }
   return <StudentAppContext.Provider value={context} key={context.scope}>{children}</StudentAppContext.Provider>;
 }

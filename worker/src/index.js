@@ -1598,9 +1598,12 @@ async function handleBookingRoutes(request, env, corsHeaders, url) {
     if (!tv.ok) return tv.response;
     const gate = await enforceStudentSession(request, env, corsHeaders, token, 'booking/my-classes');
     if (gate) return gate;
+    if (['startMonth', 'endMonth'].some(key => url.searchParams.getAll(key).length > 1)) {
+      return errRes(corsHeaders, 400, '조회 기간을 한 번씩 선택해주세요.');
+    }
     const qv = validateParams(MyClassesQuerySchema, Object.fromEntries(url.searchParams), corsHeaders);
     if (!qv.ok) return qv.response;
-    const month = url.searchParams.get('month'); // "YYYY-MM" 형식
+    const { month, startMonth, endMonth } = qv.data;
 
     const studentRes = await n('POST', `/databases/${STUDENT_DB_ID}/query`, {
       filter: { property: '예약 코드', rich_text: { equals: token } },
@@ -1615,15 +1618,16 @@ async function handleBookingRoutes(request, env, corsHeaders, url) {
     }
 
     let classFilter;
-    if (month && /^\d{4}-\d{2}$/.test(month)) {
-      const [y, m] = month.split('-').map(Number);
+    const firstMonth = startMonth || month, lastMonth = endMonth || month;
+    if (firstMonth) {
+      const [y, m] = lastMonth.split('-').map(Number);
       const nextY = m === 12 ? y + 1 : y;
       const nextM = m === 12 ? 1 : m + 1;
-      const nextMonthStart = `${nextY}-${String(nextM).padStart(2, '0')}-01`;
+      const nextMonthStart = `${String(nextY).padStart(4, '0')}-${String(nextM).padStart(2, '0')}-01`;
       classFilter = {
         and: [
           { property: '학생', relation: { contains: studentPage.id } },
-          { property: '수업 일시', date: { on_or_after: `${month}-01` } },
+          { property: '수업 일시', date: { on_or_after: `${firstMonth}-01` } },
           { property: '수업 일시', date: { before: nextMonthStart } },
         ],
       };

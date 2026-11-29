@@ -81,6 +81,26 @@ export async function fetchMyClasses(studentToken, month) {
   return bookingFetch('GET', `/booking/my-classes/${encodeURIComponent(studentToken)}${params}`, undefined, { studentToken });
 }
 
+/** 같은 학생의 최대 3개월 일정을 한 번 조회한다. 월별 조회의 인증·오류 처리를 공유한다. */
+export async function fetchMyClassesRange(studentToken, startMonth, endMonth) {
+  const validMonth = value => typeof value === 'string' && /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(value);
+  const ordinal = month => Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1;
+  if (!validMonth(startMonth) || !validMonth(endMonth) || endMonth === '9999-12'
+    || ordinal(endMonth) < ordinal(startMonth) || ordinal(endMonth) - ordinal(startMonth) > 2) {
+    throw new Error('조회 기간은 시작 월부터 최대 3개월 이내로 선택해 주세요.');
+  }
+  const params = new URLSearchParams({ startMonth, endMonth });
+  const classes = isStudentAppScope(studentToken)
+    ? await studentAppJson(`/classes?${params}`, { scope: studentToken })
+    : await bookingFetch('GET', `/booking/my-classes/${encodeURIComponent(studentToken)}?${params}`, undefined, { studentToken });
+  // A malformed or incomplete response must not populate every month as empty.
+  if (!Array.isArray(classes) || classes.some(cls => !cls || typeof cls.date !== 'string'
+    || !/^\d{4}-\d{2}-\d{2}$/.test(cls.date) || cls.date.slice(0, 7) < startMonth || cls.date.slice(0, 7) > endMonth)) {
+    throw new Error('수업 일정을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.');
+  }
+  return classes;
+}
+
 /** 예약 불가 날짜 목록 조회 (강사 인증 필요) */
 export async function fetchBlockedDates() {
   return bookingFetch('GET', '/booking/blocked', undefined, { auth: true });
