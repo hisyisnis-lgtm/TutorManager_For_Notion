@@ -15,5 +15,6 @@ export async function handleSitePublicReviewRoutes(request, env) {
   url.pathname = reviewPath;
   return handleReviewRoutes(new Request(url, request), env, {}, {
     authorizeTeacher: async () => siteJson({ error: '관리자 권한이 필요합니다.' }, { status: 403 }),
+    allowThumbnail: true,
   });
 }

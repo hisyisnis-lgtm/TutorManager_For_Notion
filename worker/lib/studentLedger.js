@@ -4,6 +4,9 @@ const finite = value => typeof value === 'number' && Number.isFinite(value) ? va
 const sum = values => values.some(value => value === null) ? null : values.reduce((total, value) => total + value, 0);
 const dateValue = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
 const numeric = (props, name, type) => finite(props?.[name]?.[type]?.number);
+// A zero-hour amount-only payment must never import a stale negative formula.
+const amountOnly = props => props?.['결제 구분']?.select?.name === '특강' || props?.['시간 회차']?.number === 0;
+const creditedHours = props => amountOnly(props) ? 0 : numeric(props, '유효 시간 회차', 'formula');
 
 // Notion의 4xx JSON, 누락/반복 cursor를 정상 빈 결과로 취급하지 않는다.
 export async function queryStudentTimePages(n, databaseId, studentId) {
@@ -28,7 +31,7 @@ export async function queryStudentTimePages(n, databaseId, studentId) {
 }
 
 export function studentSessionTotals(payments, studentProps) {
-  const paidSessions = sum(payments.map(page => numeric(page.properties, '유효 시간 회차', 'formula')));
+  const paidSessions = sum(payments.map(page => creditedHours(page.properties)));
   const usedSessions = numeric(studentProps, '사용 시간 회차', 'rollup');
   return { paidSessions, usedSessions,
     remainingSessions: paidSessions === null || usedSessions === null ? null : paidSessions - usedSessions };
@@ -37,7 +40,7 @@ export function studentSessionTotals(payments, studentProps) {
 export function buildStudentLedger({ payments, classes, studentProps, asOf }) {
   if (!dateValue(asOf)) throw new Error('시간 내역의 기준 시각을 확인할 수 없습니다.');
   const now = Date.parse(asOf), issues = new Set();
-  const paymentRows = payments.map(page => {
+  const paymentRows = payments.filter(page => !amountOnly(page.properties)).map(page => {
     const p = page.properties || {};
     const hours = finite(p['시간 회차']?.number);
     const effectiveHours = numeric(p, '유효 시간 회차', 'formula');

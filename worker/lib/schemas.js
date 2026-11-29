@@ -3,6 +3,7 @@
 
 import { z } from 'zod';
 import { MAX_HOMEWORK_FILES } from './upload.js';
+import { GAME_FREEZE_CAP, isCalendarDay } from './gameProgressValidation.js';
 
 // ===== 공통 =====
 
@@ -153,6 +154,20 @@ export const GameDataSchema = z.object({
     longest: GameCounterSchema,
   }).strict().optional(),
 }).strict();
+
+// Keep the stored-data schema above compatible with older snapshots. New writes
+// must respect the current game rules; an explicit valid save can repair an old
+// out-of-range value without deleting or silently truncating the stored record.
+export const IncomingGameDataSchema = GameDataSchema.superRefine((value, context) => {
+  const reject = (path, message) => context.addIssue({ code: z.ZodIssueCode.custom, path, message });
+  if (value.frz !== undefined && value.frz > GAME_FREEZE_CAP) {
+    reject(['frz'], '스트릭 보호권은 최대 2장까지 보관할 수 있습니다.');
+  }
+  if (value.streak) {
+    if (!isCalendarDay(value.streak.lastDate)) reject(['streak', 'lastDate'], '실제 날짜를 입력해주세요.');
+    if (value.streak.current > value.streak.longest) reject(['streak', 'current'], '현재 연속 학습일은 최장 기록을 넘을 수 없습니다.');
+  }
+});
 
 /**
  * PUT /game/me 의 nickname(선택) — 소셜 로그인 직후 사용자가 직접 입력하는 자유 텍스트.

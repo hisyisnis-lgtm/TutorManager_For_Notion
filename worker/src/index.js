@@ -2,17 +2,19 @@
 // 새 순수 함수 추가 시 lib/ 안에 두고 여기서 import.
 import { stripEmoji, normalizeId, normalizePhone } from '../lib/string.js';
 import { dashboardAccess } from '../lib/gameDashboardAccess.js';
-import { makeNotion, NotionResponseError } from '../lib/notion.js';
+import { makeNotion, NotionResponseError, NotionRateLimitError, notionRetryAfterSeconds, readNotionRateLimitInfo } from '../lib/notion.js';
 import { runLessonLogAutomation, handleLessonLogRequest } from '../lib/lessonLogs.js';
 import { collectBusinessEvent, queryBusinessAnalytics } from '../lib/businessAnalytics.js';
 import { isSafeExternalUrl, maskPhone, maskToken, sanitizePath } from '../lib/security.js';
 import { validateFileUpload, validateFileContent, isNotionUploadUrl, resolveFileMime, dedupeFileNames, MAX_HOMEWORK_FILES, HomeworkFileLimitError, readHomeworkFileSizes, validateHomeworkFileTotals, validateHomeworkPropertyFiles } from '../lib/upload.js';
-import { boundedRequest, RequestTooLarge, secureResponse } from '../lib/httpSecurity.js';
+import { boundedRequest, isReviewPhotoSubmission, RequestTooLarge, secureResponse } from '../lib/httpSecurity.js';
 import { authorizeNotionRequest, pageInDatabase } from '../lib/notionScope.js';
 import { handleConsentTerms } from '../lib/consentTerms.js';
 import { handlePandaRoutes } from '../lib/pandaRoutes.js';
 import { handleReviewRoutes, isGuestReviewPath } from '../lib/reviews.js';
+import { cleanupReviewPhotos } from '../lib/reviewPhotoCleanup.js';
 import { handleSiteAuthRoutes, siteOrigin, cleanupSiteAuthState } from '../lib/siteAuth.js';
+import { handleSiteMemberAvatarRoutes, SITE_MEMBER_AVATAR_PATH } from '../lib/siteMemberAvatar.js';
 import { studentHomeworkNotification } from '../lib/studentAppNotifications.js';
 import { handleSiteCommerceRoutes } from '../lib/siteCommerce.js';
 import { handleSiteShopRoutes } from '../lib/siteShop.js';
@@ -42,7 +44,7 @@ import {
   NotionPageIdSchema,
   MyClassesQuerySchema,
   GameEventSchema,
-  GameDataSchema,
+  IncomingGameDataSchema,
   GameNicknameSchema,
   StudentAuthRequestSchema,
   StudentAuthVerifySchema,
@@ -2572,7 +2574,7 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
     }
     // PUT — 최신 서버 진행도와 병합한 뒤 원자적으로 갱신
     const body = await request.json().catch(() => null);
-    const gameData = GameDataSchema.safeParse(body?.gameData);
+    const gameData = IncomingGameDataSchema.safeParse(body?.gameData);
     if (!gameData.success) return errRes(corsHeaders, 400, '게임데이터 형식이 올바르지 않습니다. 기존 기록은 유지됩니다.');
     // D1 TEXT는 사실상 무제한이지만 남용 방지 상한(100KB). 초과 시 이번 저장만 거부(이전 데이터 보존).
     const json = JSON.stringify(gameData.data);
@@ -2588,7 +2590,7 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
     try {
       res = await updateGameData(env.GAME_DB, claim.sub, gameData.data, nickname);
     } catch (error) {
-      if (error.status === 409 || error.status === 413) return errRes(corsHeaders, error.status, error.message);
+      if (error.status === 400 || error.status === 409 || error.status === 413) return errRes(corsHeaders, error.status, error.message);
       throw error;
     }
     if (res?.meta?.changes === 0) return errRes(corsHeaders, 404, '계정을 찾을 수 없습니다.'); // 대상 행 없음
@@ -2683,7 +2685,13 @@ async function handleFetch(request, env, ctx) {
         return new Response(denial.body, { status: denial.status, headers });
       }
     }
-    try { request = await boundedRequest(request); }
+    // The image handlers bound uploads after checking the member's access.
+    try {
+      if (url.pathname !== SITE_MEMBER_AVATAR_PATH
+        && !isReviewPhotoSubmission(url.pathname, request.method, request.headers.get('Content-Type') || '')) {
+        request = await boundedRequest(request);
+      }
+    }
     catch (error) { if (error instanceof RequestTooLarge) return errRes(cors, 413, error.message); throw error; }
     const response = await handleSiteAdminAuthRoutes(request, env, { sendPhoneSms: (to, text) => sendSms(env, to, text) })
       || await handleSiteHealthRoutes(request, env)
@@ -2694,8 +2702,9 @@ async function handleFetch(request, env, ctx) {
       || await handleSiteShopRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
       || await handleSiteMemberLifecycleRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
       || await handleSiteStudentMemberRoutes(request, env, ctx, { authorizeTeacher: requireJwt })
-      || await handleSiteStudentAppRoutes(request, env, ctx, { authorizeTeacher: requireJwt, dispatch: (req, context, descriptor, execution) => dispatchSiteStudentApp(req, context, descriptor, execution, env) })
+      || await handleSiteStudentAppRoutes(request, env, ctx, { authorizeTeacher: requireJwt, authorizeWebsiteAdmin: authorizeAdmin, dispatch: (req, context, descriptor, execution) => dispatchSiteStudentApp(req, context, descriptor, execution, env) })
       || await handleSiteAuthRoutes(request, env, { sendPhoneSms: (to, text) => sendSms(env, to, text) })
+      || await handleSiteMemberAvatarRoutes(request, env)
       || await handleSiteMemberReviewRoutes(request, env)
       || await handleSiteCommerceRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
       || errRes({}, 404, '요청한 항목을 찾을 수 없습니다.');
@@ -2790,7 +2799,11 @@ async function handleFetch(request, env, ctx) {
       });
     }
 
-    try { request = await boundedRequest(request); }
+    try {
+      if (!isReviewPhotoSubmission(url.pathname, request.method, request.headers.get('Content-Type') || '')) {
+        request = await boundedRequest(request);
+      }
+    }
     catch (error) { if (error instanceof RequestTooLarge) return errRes(corsHeaders, 413, error.message); throw error; }
 
     if (url.pathname === '/reviews' || url.pathname.startsWith('/reviews/')) {
@@ -3091,16 +3104,18 @@ async function handleFetch(request, env, ctx) {
       body: body || undefined,
     };
 
-    let notionResponse;
+    let notionResponse, finalRetryAfter;
     for (let attempt = 0; ; attempt++) {
       notionResponse = await fetch(notionUrl, notionInit);
-      if (notionResponse.status !== 429 || attempt >= 3) break;
-      // Retry-After(초) 우선, 없으면 지수 백오프(1·2·4초). 과도한 대기는 피하려 상한 5초.
-      const retryAfter = Number(notionResponse.headers.get('Retry-After'));
-      const waitMs = Math.min(
-        (Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 2 ** attempt) * 1000,
-        5000,
-      );
+      if (notionResponse.status !== 429) break;
+      const info = /application\/json/i.test(notionResponse.headers.get('Content-Type') || '')
+        ? await readNotionRateLimitInfo(notionResponse.clone())
+        : { seconds: notionRetryAfterSeconds(notionResponse.headers.get('Retry-After')), reason: '' };
+      finalRetryAfter = info.seconds;
+      if (attempt >= 3 || info.reason === 'public_api_request_blocked') break;
+      // 긴 대기시간은 줄여서 재시도하지 않고 원래 429와 헤더를 전달한다.
+      const waitMs = (info.seconds ?? 2 ** attempt) * 1000;
+      if (waitMs > 5000) break;
       // Release a rejected body before opening the next upstream connection.
       await notionResponse.body?.cancel().catch(() => {});
       await new Promise((r) => setTimeout(r, waitMs));
@@ -3110,9 +3125,9 @@ async function handleFetch(request, env, ctx) {
     // (브라우저가 읽으려면 Expose-Headers 필요)
     const responseHeaders = { ...corsHeaders, 'Content-Type': 'application/json' };
     if (notionResponse.status === 429) {
-      const retryAfter = notionResponse.headers.get('Retry-After');
-      if (retryAfter) {
-        responseHeaders['Retry-After'] = retryAfter;
+      const retryAfter = finalRetryAfter ?? notionRetryAfterSeconds(notionResponse.headers.get('Retry-After'));
+      if (retryAfter !== null) {
+        responseHeaders['Retry-After'] = String(retryAfter);
         responseHeaders['Access-Control-Expose-Headers'] = 'Retry-After';
       }
     }
@@ -3134,7 +3149,8 @@ export default {
   // 결제 복구와 수업 일지를 5분 주기로 확인한다. 정각에는 hourly 작업이 복구를 맡는다.
   async scheduled(event, env, ctx) {
     if (event.cron === '17 * * * *') {
-      if (env.SITE_SESSION_SECRET) ctx.waitUntil(runSiteMemberMaintenance(env));
+      if (env.SITE_SESSION_SECRET) ctx.waitUntil(runSiteMemberMaintenance(env).then(() =>
+        cleanupReviewPhotos(env).catch(() => console.error('[reviews] photo cleanup failed'))));
       return;
     }
     if (event.cron === '*/5 * * * *') {
@@ -3187,7 +3203,17 @@ export default {
       // unhandled exception → critical 알림 (dedup으로 폭주 방지)
       // ctx.waitUntil로 알림 발송이 응답을 막지 않도록 처리
       const notionFailure = err instanceof NotionResponseError;
+      const rateLimited = err instanceof NotionRateLimitError;
       const accessFailure = err instanceof StudentAppAccessError;
+      if (rateLimited) {
+        ctx.waitUntil(sendAlert(env, {
+          level: err.retryable ? 'warn' : 'critical',
+          title: err.retryable ? 'Notion 요청 일시 제한' : 'Notion 연결 접근 제한',
+          message: err.retryable ? `Notion 요청량 제한으로 ${err.retryAfter}초 대기가 필요합니다. 일시적으로 조회가 지연될 수 있습니다.` : err.message,
+          tags: ['warning', 'worker'],
+          dedupKey: err.retryable ? 'notion-rate-limited' : 'notion-access-blocked', ttlSeconds: 600,
+        }).catch(() => {}));
+      }
       if (!notionFailure && !accessFailure) {
         ctx.waitUntil(captureWorkerError(err, env, request).catch(() => {}));
         console.error('[unhandled]', err?.stack || err);
@@ -3198,9 +3224,10 @@ export default {
       const allowed = reviewsSite || ALLOWED_ORIGINS.has(origin) || (env.ALLOWED_ORIGIN && origin === env.ALLOWED_ORIGIN)
         || /^https:\/\/[a-z0-9-]+\.tiantian-chinese\.pages\.dev$/.test(origin) || /^https?:\/\/localhost(:\d+)?$/.test(origin) || origin === 'capacitor://localhost';
       const unavailable = err instanceof SecurityStoreUnavailable;
-      return secureResponse(new Response(JSON.stringify({ error: notionFailure || accessFailure ? err.message : unavailable ? '인증 서비스를 잠시 사용할 수 없습니다. 다시 시도해주세요.' : 'Internal Server Error' }), {
-        status: accessFailure ? err.status : notionFailure ? 502 : unavailable ? 503 : 500,
-        headers: { 'Content-Type': 'application/json', 'Vary': 'Origin', ...(allowed ? { 'Access-Control-Allow-Origin': origin } : {}) },
+      return secureResponse(new Response(JSON.stringify({ error: notionFailure || accessFailure ? err.message : unavailable ? '인증 서비스를 잠시 사용할 수 없습니다. 다시 시도해주세요.' : 'Internal Server Error', ...(rateLimited ? { retryable: err.retryable } : {}) }), {
+        status: accessFailure ? err.status : rateLimited ? 429 : notionFailure ? 502 : unavailable ? 503 : 500,
+        headers: { 'Content-Type': 'application/json', 'Vary': 'Origin', ...(allowed ? { 'Access-Control-Allow-Origin': origin } : {}),
+          ...(rateLimited ? { 'Retry-After': String(err.retryAfter), 'Access-Control-Expose-Headers': 'Retry-After', 'Cache-Control': 'no-store' } : {}) },
       }));
     }
   },

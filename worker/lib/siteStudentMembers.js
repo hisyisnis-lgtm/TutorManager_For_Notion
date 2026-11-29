@@ -33,6 +33,78 @@ async function completeMember(db, id) {
   return row;
 }
 
+const MAX_STUDENT_RESULTS = 15;
+const contactValue = (value, maxLength) => typeof value === 'string' && value.trim().length <= maxLength
+  ? value.trim() || null : null;
+const canonicalStudentId = id => normalizeStudentAppId(id).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+
+function contactStudent(page) {
+  if (!page || page.object !== 'page' || page.archived || page.in_trash || !NotionPageIdSchema.safeParse(page.id).success
+    || !NotionPageIdSchema.safeParse(page.parent?.database_id).success
+    || normalizeStudentAppId(page.parent.database_id) !== normalizeStudentAppId(SITE_LEDGER_DATABASES.student)) return null;
+  const properties = page.properties;
+  const title = properties?.['이름']?.title;
+  if (!Array.isArray(title)) return null;
+  const name = title.map(part => part?.plain_text ?? part?.text?.content ?? '').join('').trim();
+  if (!name || name.length > 200) return null;
+  return { id: canonicalStudentId(page.id), name, phone: contactValue(properties?.['전화번호']?.phone_number, 60),
+    email: contactValue(properties?.['이메일']?.email, 254) };
+}
+
+async function linkSnapshot(db, memberId) {
+  const row = await db.prepare(`SELECT m.id,m.name,m.phone,m.email,l.student_id,l.verified_by,l.verified_at
+    FROM site_members m LEFT JOIN site_student_links l ON l.member_id=m.id WHERE m.id=?1 AND ${COMPLETE}`).bind(memberId).first();
+  if (!row) throw new StudentMemberError(404, 'member_unavailable', '가입을 완료한 회원을 찾을 수 없습니다.');
+  return row;
+}
+
+async function candidateStudents(env, memberId, query) {
+  const result = await siteNotionOnce(env, 'POST', `/databases/${SITE_LEDGER_DATABASES.student}/query`, {
+    filter: { property: '이름', title: { contains: query } }, page_size: MAX_STUDENT_RESULTS,
+  });
+  if (!Array.isArray(result.results) || result.results.length > MAX_STUDENT_RESULTS) throw unavailable();
+  const candidates = new Map();
+  for (const page of result.results) {
+    const student = contactStudent(page);
+    if (student?.name.toLowerCase().includes(query.toLowerCase())) candidates.set(normalizeStudentAppId(student.id), student);
+  }
+  if (!candidates.size) return [];
+  const ids = [...candidates.keys()];
+  const placeholders = ids.map((_, index) => `?${index + 2}`).join(',');
+  const { results } = await env.GAME_DB.prepare(`SELECT lower(replace(student_id,'-','')) AS student_id FROM site_student_links
+    WHERE member_id!=?1 AND lower(replace(student_id,'-','')) IN (${placeholders})
+    UNION SELECT student_id FROM site_student_identity_claims WHERE member_id!=?1 AND student_id IN (${placeholders})`)
+    .bind(memberId, ...ids).all();
+  for (const row of results) candidates.delete(row.student_id);
+  return [...candidates.values()];
+}
+
+export async function readSiteStudentMemberLink(env, memberId, params) {
+  if (params.size > 1 || (params.size && !params.has('query'))) {
+    throw new StudentMemberError(400, 'invalid_student_query', '학생 이름을 확인해주세요.');
+  }
+  const query = params.get('query')?.trim();
+  if (query !== undefined && (query.length < 2 || query.length > 60 || /[\x00-\x1f\x7f]/.test(query))) {
+    throw new StudentMemberError(400, 'invalid_student_query', '학생 이름을 2자 이상 60자 이하로 입력해주세요.');
+  }
+  let row = await linkSnapshot(env.GAME_DB, memberId), student = null, candidates = [];
+  if (row.student_id) {
+    if (!NotionPageIdSchema.safeParse(row.student_id).success) throw conflict('student_invalid', '연결된 학생의 정보를 확인해주세요.');
+    student = contactStudent(await verifySiteNotionPage(env, row.student_id, SITE_LEDGER_DATABASES.student));
+    if (!student || student.id !== canonicalStudentId(row.student_id)) throw conflict('student_invalid', '연결된 학생의 정보를 확인해주세요.');
+  } else if (query) candidates = await candidateStudents(env, memberId, query);
+
+  if (row.student_id || query) {
+    const latest = await linkSnapshot(env.GAME_DB, memberId);
+    if (latest.student_id !== row.student_id || latest.verified_at !== row.verified_at || latest.verified_by !== row.verified_by) {
+      throw conflict('student_link_changed', '학생 연결이 변경되었습니다. 최신 정보를 다시 확인해주세요.');
+    }
+    row = latest;
+  }
+  return siteJson({ member: { id: row.id.toLowerCase(), name: row.name, phone: contactValue(row.phone, 60), email: contactValue(row.email, 254) },
+    student, verified: !!student && row.verified_by === 'teacher' && Number.isFinite(Date.parse(row.verified_at)), candidates });
+}
+
 // Shared by the explicit approval API and the older manual link API. Both
 // identities are claimed in the same transaction as the link. Never reassign.
 export async function linkSiteStudentMember(env, memberId, id) {
@@ -54,7 +126,8 @@ export async function linkSiteStudentMember(env, memberId, id) {
       AND NOT EXISTS(SELECT 1 FROM site_student_links WHERE member_id!=?1 AND lower(replace(student_id,'-',''))=?2)
       AND NOT EXISTS(SELECT 1 FROM site_student_enrollments WHERE member_id=?1 AND COALESCE(student_id,target_student_id,'')!=?2)
       ON CONFLICT(member_id) DO UPDATE SET verified_at=excluded.verified_at,verified_by='teacher'
-      WHERE lower(replace(site_student_links.student_id,'-',''))=?2 AND site_student_links.verified_by!='teacher'`)
+      WHERE lower(replace(site_student_links.student_id,'-',''))=?2
+      AND (site_student_links.verified_by!='teacher' OR julianday(site_student_links.verified_at) IS NULL)`)
       .bind(memberId, studentId, at, id),
   ]);
   // Use the ordinary read API for the final authorization snapshot too: local

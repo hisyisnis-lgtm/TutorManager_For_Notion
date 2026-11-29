@@ -52,6 +52,10 @@ binding = "GAME_DB"
 database_name = "tone-game-users"
 database_id = "1cb6265b-95e4-47cc-a0c8-5ac00266b9fa"
 
+# Resize private R2 review photos after visibility checks.
+[images]
+binding = "REVIEW_IMAGES"
+
 # NOTION_TOKEN은 아래 명령으로 등록 (이 파일에 직접 기입 금지)
 # npx wrangler secret put NOTION_TOKEN
 

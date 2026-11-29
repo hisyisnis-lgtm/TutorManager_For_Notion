@@ -1,5 +1,5 @@
 // Inspect bounded raster bytes without relying on filenames or client MIME metadata.
-export function rasterImageInfo(bytes) {
+export function rasterImageInfo(bytes, { maxDimension = 4096 } = {}) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const word = offset => String.fromCharCode(...bytes.slice(offset, offset + 4));
   let width, height, type, extension;
@@ -35,6 +35,52 @@ export function rasterImageInfo(bytes) {
     }
     type = 'image/webp'; extension = 'webp';
   }
-  return Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 && width <= 4096 && height <= 4096
+  return Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 && width <= maxDimension && height <= maxDimension
     && width * height <= 16 * 1024 * 1024 ? { type, extension } : null;
+}
+
+// Drop application and comment segments (including EXIF, XMP and thumbnails).
+// Entropy-coded scans use stuffed FF bytes and restart markers.
+export function jpegWithoutMetadata(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const parts = [bytes.subarray(0, 2)];
+  let offset = 2, inScan = false, sawScan = false;
+  while (offset < bytes.length) {
+    if (inScan) {
+      const scanStart = offset;
+      while (offset < bytes.length) {
+        if (bytes[offset] !== 255) { offset++; continue; }
+        const next = bytes[offset + 1];
+        if (next === 0 || next >= 208 && next <= 215) { offset += 2; continue; }
+        break;
+      }
+      parts.push(bytes.subarray(scanStart, offset));
+      inScan = false;
+    }
+    const markerStart = offset;
+    if (bytes[offset++] !== 255) break;
+    while (bytes[offset] === 255) offset++;
+    const marker = bytes[offset++];
+    if (marker === 217 && offset === bytes.length && sawScan) {
+      parts.push(bytes.subarray(markerStart));
+      return joinJpegParts(parts);
+    }
+    if (!marker || marker === 216 || offset + 2 > bytes.length) break;
+    const length = view.getUint16(offset);
+    if (length < 2 || offset + length > bytes.length) break;
+    offset += length;
+    if (marker !== 254 && (marker < 224 || marker > 239)) parts.push(bytes.subarray(markerStart, offset));
+    if (marker === 218) { inScan = true; sawScan = true; }
+  }
+  return null;
+}
+
+function joinJpegParts(parts) {
+  const result = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0));
+  let offset = 0;
+  for (const part of parts) {
+    result.set(part, offset);
+    offset += part.byteLength;
+  }
+  return result;
 }

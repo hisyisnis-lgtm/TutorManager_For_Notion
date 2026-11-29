@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { authorizeSiteMember, siteOrigin, siteJson, checkSiteOrigin } from './siteAuth.js';
 import { rateLimitCheck } from './securityStore.js';
 import { validateSiteLedgerReferences, verifySiteNotionPage, SITE_LEDGER_DATABASES, runSiteNotionSync, reconcileSiteNotionItem } from './siteNotionSync.js';
-import { linkSiteStudentMember, siteStudentMemberErrorResponse } from './siteStudentMembers.js';
+import { linkSiteStudentMember, readSiteStudentMemberLink, siteStudentMemberErrorResponse } from './siteStudentMembers.js';
 
 const UUID = z.string().uuid();
 const money = z.number().int().positive().max(1_000_000_000);
@@ -471,12 +471,21 @@ async function adminRoutes(request,env,url,ctx) {
     return siteJson({members});
   }
   const studentLink=path.match(/^\/members\/([^/]+)\/student-link$/);
+  if (studentLink && method === 'GET') {
+    if (!UUID.safeParse(studentLink[1]).success) return error(404, '회원을 찾을 수 없습니다.');
+    try { return await readSiteStudentMemberLink(env, studentLink[1].toLowerCase(), url.searchParams); }
+    catch (error) { return siteStudentMemberErrorResponse(error); }
+  }
   if(studentLink&&method==='POST'){
     const parsed=await bodyOf(request,z.object({studentId:UUID}).strict());if(parsed.response)return parsed.response;
     if(!UUID.safeParse(studentLink[1]).success)return error(404,'회원을 찾을 수 없습니다.');
     const member=await db.prepare("SELECT id FROM site_members WHERE id=?1 AND status='active'").bind(studentLink[1]).first();if(!member)return error(404,'회원을 찾을 수 없습니다.');
-    try{await verifySiteNotionPage(env,parsed.value.studentId,SITE_LEDGER_DATABASES.student);}catch{return error(409,'학생 DB 연결을 확인해주세요.');}
-    try { await linkSiteStudentMember(env,member.id,parsed.value.studentId); }
+    const studentId=parsed.value.studentId.toLowerCase();
+    try {
+      const student=await verifySiteNotionPage(env,studentId,SITE_LEDGER_DATABASES.student);
+      if (String(student.id || '').replaceAll('-','').toLowerCase() !== studentId.replaceAll('-','')) return error(409,'학생 DB 연결을 확인해주세요.');
+    } catch { return error(409,'학생 DB 연결을 확인해주세요.'); }
+    try { await linkSiteStudentMember(env,member.id,studentId); }
     catch(error) { return siteStudentMemberErrorResponse(error); }
     return siteJson({ok:true});
   }

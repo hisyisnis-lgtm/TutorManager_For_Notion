@@ -5,7 +5,7 @@
 //
 // parseGameUserRow는 순수(테스트 용이). DB 함수는 D1Database(env.GAME_DB)를 받는다.
 import { mergeGameData } from './gameDataMerge.js';
-import { GameDataSchema } from './schemas.js';
+import { GameDataSchema, IncomingGameDataSchema } from './schemas.js';
 
 // D1 행 → 앱 유저 객체. game_data JSON 파싱(깨지면 {}).
 export function parseGameUserRow(row) {
@@ -46,6 +46,8 @@ export async function getGameUserById(db, id) {
 // 읽은 사본과 같은 행에만 저장한다(CAS). 경합 시 최신 행과 다시 병합하므로
 // 기기 A의 저장 직후 기기 B가 이전 사본으로 UPDATE해도 A의 진행도를 잃지 않는다.
 export async function updateGameData(db, id, gameDataObj, nickname) {
+  const incoming = IncomingGameDataSchema.safeParse(gameDataObj);
+  if (!incoming.success) throw Object.assign(new Error('게임 기록의 수치나 날짜를 확인해주세요. 기존 기록은 유지됩니다.'), { status: 400 });
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const row = await db.prepare('SELECT * FROM game_users WHERE id = ?').bind(id).first();
     if (!row) return { meta: { changes: 0 } };
@@ -54,7 +56,7 @@ export async function updateGameData(db, id, gameDataObj, nickname) {
     catch { throw Object.assign(new Error('기존 게임 기록을 확인할 수 없습니다. 기록은 유지됩니다.'), { status: 409 }); }
     const stored = GameDataSchema.safeParse(existing);
     if (!stored.success) throw Object.assign(new Error('기존 게임 기록을 확인할 수 없습니다. 기록은 유지됩니다.'), { status: 409 });
-    const gameData = mergeGameData(stored.data, gameDataObj);
+    const gameData = mergeGameData(stored.data, incoming.data);
     const json = JSON.stringify(gameData);
     if (json.length > 100000 || !GameDataSchema.safeParse(gameData).success) {
       throw Object.assign(new Error('게임 기록을 합칠 수 없습니다. 기존 기록은 유지됩니다.'), { status: 413 });

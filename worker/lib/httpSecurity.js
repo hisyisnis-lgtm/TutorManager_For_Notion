@@ -4,13 +4,23 @@ export class RequestTooLarge extends Error {
   constructor() { super('요청 용량이 너무 큽니다.'); this.name = 'RequestTooLarge'; }
 }
 
-export function requestByteLimit(path, method = 'POST') {
+const REVIEW_ROOT = /^(?:\/reviews|\/api\/site\/(?:public-)?reviews)$/;
+const REVIEW_UUID = '[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}';
+const REVIEW_EDIT = new RegExp(`^(?:/reviews|/api/site/(?:public-)?reviews)/${REVIEW_UUID}$`);
+const ADMIN_REVIEW_PHOTO_EDIT = new RegExp(`^(?:/reviews/admin|/api/site/admin/reviews)/${REVIEW_UUID}/photos$`);
+export function isReviewPhotoSubmission(path, method, contentType = '') {
+  return /^multipart\/form-data;/i.test(contentType)
+    && (method === 'POST' && REVIEW_ROOT.test(path) || method === 'PUT' && (REVIEW_EDIT.test(path) || ADMIN_REVIEW_PHOTO_EDIT.test(path)));
+}
+
+export function requestByteLimit(path, method = 'POST', contentType = '') {
   if (path === '/contact' || path === '/api/site/contact') return 16 * 1024;
   if (path === '/api/site/student-app/homework/upload') return MAX_FILE_BYTES + 64 * 1024;
   if (method === 'POST' && /^\/api\/site\/admin\/products\/[a-z0-9][a-z0-9-]{0,79}\/file$/.test(path)) return MAX_FILE_BYTES + 64 * 1024;
   if (method === 'POST' && /^\/api\/site\/admin\/products\/[a-z0-9][a-z0-9-]{0,79}\/(thumbnail|images)$/.test(path)) return 2 * 1024 * 1024 + 64 * 1024;
   if (method === 'POST' && /^\/api\/site\/admin\/content\/[a-z0-9][a-z0-9-]{0,79}\/thumbnail$/.test(path)) return 2 * 1024 * 1024 + 64 * 1024;
   if (['POST','PUT'].includes(method) && /^\/api\/site\/admin\/products(?:\/[a-z0-9][a-z0-9-]{0,79})?$/.test(path)) return 64 * 1024;
+  if (isReviewPhotoSubmission(path, method, contentType)) return 10 * 1024 * 1024 + 64 * 1024;
   if (path.startsWith('/api/site/')) return 128 * 1024;
   if (path === '/reviews' || path.startsWith('/reviews/')) return 128 * 1024;
   if (path === '/analytics/event') return 2048;
@@ -25,7 +35,7 @@ export function requestByteLimit(path, method = 'POST') {
 // Count actual bytes before JSON/multipart parsing; Content-Length alone is not trusted.
 export async function boundedRequest(request) {
   if (!request.body || request.method === 'GET' || request.method === 'HEAD') return request;
-  const limit = requestByteLimit(new URL(request.url).pathname, request.method);
+  const limit = requestByteLimit(new URL(request.url).pathname, request.method, request.headers.get('Content-Type') || '');
   const declared = Number(request.headers.get('Content-Length'));
   if (Number.isFinite(declared) && declared > limit) throw new RequestTooLarge();
   const reader = request.body.getReader();

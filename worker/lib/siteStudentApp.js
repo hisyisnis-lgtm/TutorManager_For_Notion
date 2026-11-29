@@ -2,12 +2,13 @@ import { z } from 'zod';
 import { authorizeSiteMember, siteJson } from './siteAuth.js';
 import { NotionPageIdSchema, StudentTokenSchema } from './schemas.js';
 import { verifySiteNotionPage, SITE_LEDGER_DATABASES } from './siteNotionSync.js';
-import { StudentAppAccessError, normalizeStudentAppId, readStudentAppAccess } from './studentAppAccess.js';
+import { StudentAppAccessError, normalizeStudentAppId, readStudentAppAccess, requireWebsiteStudentMember } from './studentAppAccess.js';
 import { readStudentAppProvision, changeStudentAppProvision } from './studentAppProvision.js';
 
 const PREFIX = '/api/site/student-app';
 const ADMIN_PREFIX = '/api/site/admin/student-app/access/';
 const changeSchema = z.object({ allowed: z.boolean(), expectedRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }).strict();
+const websiteChangeSchema = changeSchema.extend({ expectedMemberId: z.string().uuid().refine(id => id === id.toLowerCase()) });
 const fail = (status, error, code) => siteJson({ error, ...(code ? { code } : {}) }, { status });
 const unavailable = () => fail(503, '학생앱 연결을 확인하지 못했습니다. 잠시 후 다시 시도해주세요.', 'student_app_unavailable');
 
@@ -87,21 +88,32 @@ async function linkedMember(request, env, descriptor) {
   return await revalidateSiteStudentAppAccess(env, context, descriptor) || context;
 }
 
-export async function handleSiteStudentAppRoutes(request, env, ctx, { authorizeTeacher, dispatch } = {}) {
+export async function handleSiteStudentAppRoutes(request, env, ctx, { authorizeTeacher, authorizeWebsiteAdmin, dispatch } = {}) {
   const url = new URL(request.url), admin = url.pathname.startsWith(ADMIN_PREFIX);
   if (!admin && !url.pathname.startsWith(`${PREFIX}/`)) return null;
   try {
     if (admin) {
-      if (typeof authorizeTeacher !== 'function') return unavailable();
-      const denial = await authorizeTeacher(request, env, {}); if (denial) return denial;
+      const websiteAdmin = typeof authorizeWebsiteAdmin === 'function' && !request.headers.has('Authorization');
+      const authorize = websiteAdmin ? authorizeWebsiteAdmin : authorizeTeacher;
+      if (typeof authorize !== 'function') return unavailable();
+      const denial = await authorize(request, env, {}); if (denial) return denial;
       const id = url.pathname.slice(ADMIN_PREFIX.length);
       if (!NotionPageIdSchema.safeParse(id).success) return fail(404, '학생을 찾을 수 없습니다.');
       if (!['GET', 'PUT'].includes(request.method)) return siteJson({ error: '지원하지 않는 요청입니다.' }, { status: 405, headers: { Allow: 'GET, PUT' } });
-      if (request.method === 'GET') return siteJson(await readStudentAppProvision(env, id));
-      const body = changeSchema.safeParse(await request.json().catch(() => null));
+      if (request.method === 'GET') {
+        const expectedWebsiteMemberId = websiteAdmin ? await requireWebsiteStudentMember(env, id) : undefined;
+        const current = await readStudentAppProvision(env, id);
+        if (websiteAdmin) await requireWebsiteStudentMember(env, id, expectedWebsiteMemberId);
+        return siteJson(current);
+      }
+      const body = (websiteAdmin ? websiteChangeSchema : changeSchema).safeParse(await request.json().catch(() => null));
       if (!body.success) return fail(400, '이용 상태와 현재 버전을 확인해주세요.');
+      const { expectedMemberId, ...change } = body.data;
+      const expectedWebsiteMemberId = websiteAdmin ? await requireWebsiteStudentMember(env, id, expectedMemberId) : undefined;
       // OFF closes D1 before waiting for Notion. ON grants only after confirmed VIP.
-      return siteJson(await changeStudentAppProvision(env, id, { ...body.data, actor: 'teacher' }));
+      const result = await changeStudentAppProvision(env, id, { ...change, actor: 'teacher', expectedWebsiteMemberId });
+      if (websiteAdmin) await requireWebsiteStudentMember(env, id, expectedWebsiteMemberId);
+      return siteJson(result);
     }
     const descriptor = describeRoute(url.pathname.slice(PREFIX.length), request.method);
     if (!descriptor) return fail(404, '요청한 학생앱 항목을 찾을 수 없습니다.');
