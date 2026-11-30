@@ -18,6 +18,22 @@
         {
           "name": "그룹",
           "color": "purple"
+        },
+        {
+          "name": "특강",
+          "color": "default"
+        },
+        {
+          "name": "교재·자료",
+          "color": "default"
+        },
+        {
+          "name": "행사",
+          "color": "default"
+        },
+        {
+          "name": "기타",
+          "color": "default"
         }
       ]
     },
@@ -34,6 +50,10 @@
     "메모": {
       "type": "rich_text",
       "id": "eUIS"
+    },
+    "특강일": {
+      "type": "date",
+      "id": "gGN%5C"
     },
     "시간(분)": {
       "type": "number",

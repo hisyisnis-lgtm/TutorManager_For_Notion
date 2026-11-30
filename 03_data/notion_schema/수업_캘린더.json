@@ -103,7 +103,7 @@
     "시간 회차": {
       "type": "formula",
       "id": "nKmm",
-      "expression": "if(prop(\"무료 수업\") == 0, 0, if((!empty(prop(\"수업 일시\")) and (prop(\"특이사항\") != \"🟠 보강\")) and (prop(\"특이사항\") != \"🚫 취소\"), toNumber(prop(\"수업 시간(분)\")) / 60, 0))"
+      "expression": "if(prop(\"수업 유형\").some(current.prop(\"수업 유형\") == \"특강\"), 0, if(prop(\"무료 수업\") == 0, 0, if((!empty(prop(\"수업 일시\")) and (prop(\"특이사항\") != \"🟠 보강\")) and (prop(\"특이사항\") != \"🚫 취소\"), toNumber(prop(\"수업 시간(분)\")) / 60, 0)))"
     },
     "숙제": {
       "type": "dual_property",

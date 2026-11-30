@@ -47,6 +47,20 @@
       "rollup_property_name": "유효 시간 회차",
       "function": "sum"
     },
+    "성별": {
+      "type": "select",
+      "id": "SJ_d",
+      "options": [
+        {
+          "name": "남성",
+          "color": "default"
+        },
+        {
+          "name": "여성",
+          "color": "default"
+        }
+      ]
+    },
     "결제": {
       "type": "dual_property",
       "id": "SvI%5C",
