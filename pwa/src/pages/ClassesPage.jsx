@@ -21,6 +21,7 @@ import { formatTime, formatDuration, KST } from '../utils/dateUtils.js';
 import { useData } from '../context/DataContext.jsx';
 import PullToRefresh from '../components/ui/PullToRefresh.jsx';
 import ClassCard from '../components/classes/ClassCard.jsx';
+import ClassCancelledBadge from '../components/classes/ClassCancelledBadge.jsx';
 import ClassKindSheet from '../components/classes/ClassKindChoice.jsx';
 import MonthRangeFilter, { resolveMonthRange } from '../components/ui/MonthRangeFilter.jsx';
 import { stripEmoji } from '../utils/stringUtils.js';
@@ -257,8 +258,9 @@ export default function ClassesPage() {
           const names = cls.studentIds.map(id => studentNameMap[id]).filter(Boolean).join(', ');
           const type = classTypeMap[cls.classTypeId]?.title;
           const title = isSpecialClassType(classTypeMap[cls.classTypeId]) ? cls.title || type : names || cls.title || '학생 미정';
+          const isCancelled = !!cls.notes?.includes('취소');
           return <li key={cls.id} className="border-b border-border last:border-0"><Link to={`/classes/${cls.id}`} className="press flex min-h-[68px] items-start gap-3 py-3">
-            <div className="min-w-0 flex-1"><p className="text-base font-semibold leading-[26px] tabular-nums">{formatTime(cls.datetime)}{cls.endTime && `–${formatTime(cls.endTime)}`} · {title}</p><p className="mt-1 text-sm leading-[22px] text-muted-foreground">{[type, cls.location, cls.duration && formatDuration(parseInt(cls.duration)), stripEmoji(cls.notes || cls.status)].filter(Boolean).join(' · ')}</p></div><CaretRightIcon size={18} weight="bold" className="mt-1 shrink-0 text-muted-foreground" aria-hidden />
+            <div className="min-w-0 flex-1"><div className="flex items-start justify-between gap-3"><p className={`min-w-0 text-base font-semibold leading-[26px] tabular-nums${isCancelled ? ' text-muted-foreground' : ''}`}><span className={isCancelled ? 'line-through decoration-1' : undefined}>{formatTime(cls.datetime)}{cls.endTime && `–${formatTime(cls.endTime)}`}</span> · {title}</p>{isCancelled && <ClassCancelledBadge />}</div><p className="mt-1 text-sm leading-[22px] text-muted-foreground">{[type, cls.location, cls.duration && formatDuration(parseInt(cls.duration)), !isCancelled && stripEmoji(cls.notes || cls.status)].filter(Boolean).join(' · ')}</p></div><CaretRightIcon size={18} weight="bold" className="mt-1 shrink-0 text-muted-foreground" aria-hidden />
           </Link></li>;
         })}</ul>}
       </div>}

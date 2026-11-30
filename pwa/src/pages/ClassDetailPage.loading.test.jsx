@@ -36,4 +36,22 @@ describe('수업 상세 병렬 조회', () => {
     await act(async () => respondLogs({}));
     expect(await screen.findByText('가상 학생', { selector: 'h1' })).toBeTruthy();
   });
+
+  it('취소 상세는 예정 formula와 빈 자동 일지 안내 대신 취소를 보여주고 기존 작성 일지는 보존한다', async () => {
+    getPage.mockResolvedValue({ id: 'class', studentIds: ['student'], datetime: '2026-10-10T10:00:00+09:00', duration: '60', notes: '🚫 취소', status: '예정', lessonLogIds: ['empty-log'] });
+    fetchLogsByClassIds.mockResolvedValue({ class: { anyLogId: 'empty-log' } });
+    const view = render(<MemoryRouter initialEntries={['/classes/class']}><Routes>
+      <Route path="/classes/:id" element={<ClassDetailPage />} />
+    </Routes></MemoryRouter>);
+    expect(await screen.findByText('취소')).toBeTruthy();
+    expect(screen.queryByText('예정')).toBeNull();
+    expect(screen.queryByRole('link', { name: /수업 후 작성/ })).toBeNull();
+    view.unmount();
+    localStorage.clear(); sessionStorage.clear(); notifyAuthChange(); setAuth(fixtureSession());
+    fetchLogsByClassIds.mockResolvedValue({ class: { writtenLogId: 'written-log', anyLogId: 'empty-log' } });
+    render(<MemoryRouter initialEntries={['/classes/class']}><Routes>
+      <Route path="/classes/:id" element={<ClassDetailPage />} />
+    </Routes></MemoryRouter>);
+    expect(await screen.findByRole('link', { name: /작성한 수업 내용을 확인/ })).toHaveProperty('href', expect.stringContaining('/logs/written-log'));
+  });
 });

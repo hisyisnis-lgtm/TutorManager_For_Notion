@@ -57,7 +57,10 @@
 .student-class-row { padding-block: 12px; min-height: 68px; }
 .student-class-row__heading { display: flex; align-items: baseline; gap: 8px; }
 .student-class-row__heading strong { flex: 1; font-size: 15px; line-height: 24px; font-weight: 600; }
-.student-class-row__heading span { font-size: 12px; line-height: 18px; color: var(--student-secondary); }
+.student-class-row__type { font-size: 12px; line-height: 18px; color: var(--student-secondary); }
+.student-class-row--cancelled .student-class-row__heading { align-items: flex-start; }
+.student-class-row--cancelled .student-class-row__heading strong { min-width: 0; color: var(--student-secondary); text-decoration: line-through; text-decoration-thickness: 1px; overflow-wrap: anywhere; }
+.student-class-row--cancelled .student-class-row__heading > span { flex-shrink: 0; }
 .student-class-row p { color: var(--student-secondary); font-size: 13px; line-height: 20px; margin: 3px 0 0; }
 @media (max-width: 370px) { .student-app__home-header { padding-inline: 20px 12px; gap: 4px; } .student-app__home-header h1 { font-size: 16px; } .student-home__body { padding-inline: 20px; } .student-homework-row__action { min-width: 80px; padding-inline: 12px; } }
 @media (prefers-reduced-motion: no-preference) { .student-help-list__item, .student-app__icon-button { transition: opacity 150ms ease; } .student-help-list__item:active, .student-app__icon-button:active { opacity: .65; } }

@@ -9,6 +9,7 @@ import PageHeader from '../components/layout/PageHeader.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import ErrorMessage from '../components/ui/ErrorMessage.jsx';
 import Badge from '../components/ui/Badge.jsx';
+import ClassCancelledBadge from '../components/classes/ClassCancelledBadge.jsx';
 import { getPage, queryPage } from '../api/notionClient.js';
 import { parseLessonLog, isEmpty, fetchLogsByClassIds } from '../api/lessonLogs.js';
 import LessonLogBody from '../components/lessonLogs/LessonLogBody.jsx';
@@ -108,6 +109,7 @@ export default function ClassDetailPage() {
   const isSpecial = isSpecialClassType(ct);
   const dt = cls.datetime ? `${formatDateTime(cls.datetime)}${cls.endTime ? `–${formatTime(cls.endTime)}` : ''}` : '';
   const nc = notesColor(cls.notes);
+  const isCancelled = !!cls.notes?.includes('취소');
   const locationText = [cls.location, cls.locationMemo].filter(Boolean).join(' · ');
   const linkedParticipants = cls.studentIds.map(studentId => {
     const student = students.find(item => item.id === studentId);
@@ -129,18 +131,18 @@ export default function ClassDetailPage() {
             <h1 className="break-words text-xl font-semibold leading-8">{participant.name}</h1>
           </div>)}
         </div>}
-        <p className="text-sm leading-[22px] text-muted-foreground">{dt}</p>
-        <p className="mt-1 text-[13px] leading-5 text-muted-foreground">{stripEmoji(cls.status)}</p>
+        <p className={`text-sm leading-[22px] text-muted-foreground${isCancelled ? ' line-through decoration-1' : ''}`}>{dt}</p>
+        <div className={isCancelled ? 'mt-2' : 'mt-1'}>{isCancelled ? <ClassCancelledBadge /> : <p className="text-[13px] leading-5 text-muted-foreground">{stripEmoji(cls.status)}</p>}</div>
       </section>
       <section className="text-sm leading-[22px]">
         <Row label="수업 유형" value={ct?.title} />
         <Row label="수업 시간" value={cls.duration ? formatDuration(parseInt(cls.duration)) : null} />
         <Row label="장소" value={locationText} />
-        <Row label="특이사항" value={cls.notes ? <Badge label={stripEmoji(cls.notes)} bg={nc?.bg || 'bg-gray-100'} text={nc?.text || 'text-gray-500'} /> : null} />
+        <Row label="특이사항" value={cls.notes && !isCancelled ? <Badge label={stripEmoji(cls.notes)} bg={nc?.bg || 'bg-gray-100'} text={nc?.text || 'text-gray-500'} /> : null} />
         {cls.noteMemo && <div className="pt-3"><p className="text-muted-foreground">메모</p><p className="mt-1 whitespace-pre-wrap">{cls.noteMemo}</p></div>}
         <Row label="전화번호" value={cls.phone} />
       </section>
-      {(logInfo?.writtenLogId || logInfo?.anyLogId) && <section>
+      {(logInfo?.writtenLogId || (!isCancelled && logInfo?.anyLogId)) && <section>
         <h2 className="mb-3 text-lg font-semibold leading-7">수업 일지</h2>
         <Link to={logInfo.writtenLogId ? `/logs/${logInfo.writtenLogId}` : `/logs/${logInfo.anyLogId}/edit`} className="press flex min-h-[68px] items-start gap-3 rounded-xl bg-white p-4">
           <span className="min-w-0 flex-1"><span className="block text-base font-semibold leading-[26px]">{studentNames || '수업'} 일지</span><span className="mt-1 block text-sm leading-[22px] text-muted-foreground">{logInfo.writtenLogId ? '작성한 수업 내용을 확인해요.' : '수업 후 작성할 내용을 확인해요.'}</span></span>

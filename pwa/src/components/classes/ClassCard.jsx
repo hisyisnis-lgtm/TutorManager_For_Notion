@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 import { WarningCircleIcon } from '@phosphor-icons/react';
 import SelectCheck from '../ui/SelectCheck.jsx';
+import ClassCancelledBadge from './ClassCancelledBadge.jsx';
 import { createLessonLog, fetchLogsByClassIds } from '../../api/lessonLogs.js';
 import { invalidateCache } from '../../hooks/useCachedResource.js';
 import { formatDateNoYear, formatTime, formatDuration, toDatetimeLocal } from '../../utils/dateUtils.js';
@@ -67,10 +68,13 @@ export default function ClassCard({
       <button type="button" className="press flex min-h-[78px] w-full items-start gap-3 py-3 text-left" onClick={() => selectable ? onSelect?.(cls.id) : navigate(`/classes/${cls.id}`)} aria-pressed={selectable ? selected : undefined}>
         {selectable && <span className="mt-1 shrink-0"><SelectCheck selected={selected} /></span>}
         <span className="min-w-0 flex-1">
-          <span className="block text-base font-semibold leading-[26px] tabular-nums">{cls.datetime ? formatDateNoYear(cls.datetime) : '일시 미정'}{isSpecial ? ` · ${specialTitle}` : !hideStudentName && ` · ${studentNames || cls.title || '학생 미정'}`}</span>
+          <span className="flex items-start justify-between gap-3">
+            <span className={`min-w-0 text-base font-semibold leading-[26px] tabular-nums${isCancelled ? ' text-muted-foreground' : ''}`}><span className={isCancelled ? 'line-through decoration-1' : undefined}>{cls.datetime ? formatDateNoYear(cls.datetime) : '일시 미정'}</span>{isSpecial ? ` · ${specialTitle}` : !hideStudentName && ` · ${studentNames || cls.title || '학생 미정'}`}</span>
+            {isCancelled && <ClassCancelledBadge />}
+          </span>
           <span className="mt-1 flex items-center justify-between gap-3 text-sm leading-[22px] tabular-nums">
-            <span>{cls.datetime && formatTime(cls.datetime)}{cls.endTime && `–${formatTime(cls.endTime)}`}</span>
-            <span className="shrink-0 text-xs text-muted-foreground">{isCancelled ? '취소' : statusLabel}</span>
+            <span className={isCancelled ? 'text-muted-foreground line-through decoration-1' : undefined}>{cls.datetime && formatTime(cls.datetime)}{cls.endTime && `–${formatTime(cls.endTime)}`}</span>
+            {!isCancelled && <span className="shrink-0 text-xs text-muted-foreground">{statusLabel}</span>}
           </span>
           <span className="mt-1 block text-[13px] leading-5 text-muted-foreground">{[detailTitle, cls.duration && formatDuration(parseInt(cls.duration)), cls.location, cls.locationMemo].filter(Boolean).join(' · ')}</span>
           {searchMatch && <span className="mt-2 block text-sm leading-[22px] text-muted-foreground"><MatchText text={searchMatch} query={searchQuery} /></span>}
@@ -81,7 +85,7 @@ export default function ClassCard({
           </span>}
         </span>
       </button>
-      {isCompleted && !selectable && !hideStudentName && <div className="flex justify-end pb-2">
+      {isCompleted && !isCancelled && !selectable && !hideStudentName && <div className="flex justify-end pb-2">
         <button type="button" onClick={handleLogClick} disabled={creatingLog} className="min-h-11 rounded-lg px-3 text-sm font-semibold text-muted-foreground press">{creatingLog ? '여는 중…' : logWritten ? '일지 보기' : '일지 작성'}</button>
       </div>}
     </li>

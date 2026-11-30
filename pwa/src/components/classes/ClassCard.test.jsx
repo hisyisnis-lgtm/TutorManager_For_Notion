@@ -42,3 +42,11 @@ describe('날짜가 제목에 포함된 특강 수업 카드', () => {
     expect(card.textContent).toContain('01:00–02:00');
   });
 });
+
+it('취소 수업은 formula 완료 상태보다 취소를 우선 표시하고 일지 작성을 유도하지 않는다', () => {
+  show({ ...lesson, datetime: '2020-12-11T16:00:00Z', endTime: '2020-12-11T17:00:00Z', notes: '🚫 취소', status: '완료' });
+  expect(screen.getAllByText('취소')).toHaveLength(1);
+  expect(screen.queryByText('완료')).toBeNull();
+  expect(screen.queryByRole('button', { name: '일지 작성' })).toBeNull();
+  expect(screen.getByRole('button', { name: /수요 회화.*취소/ }).textContent).toContain('01:00–02:00');
+});
