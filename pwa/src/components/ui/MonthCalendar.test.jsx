@@ -16,6 +16,21 @@ const defaults = {
 };
 
 describe('공용 월 달력의 주말·공휴일 표시', () => {
+  it('오늘 표시와 선택 상태를 구분하고 다른 달에는 오늘 표시를 남기지 않는다', () => {
+    const onDayClick = vi.fn();
+    const view = render(<MonthCalendar {...defaults} selectedDay={2} classCountMap={{ 1: 1, 2: 2 }} onDayClick={onDayClick} />);
+    const today = screen.getByRole('button', { name: '12월 1일, 오늘, 수업 1개', exact: true });
+    const selected = screen.getByRole('button', { name: '12월 2일, 수업 2개', exact: true });
+    expect(today.getAttribute('aria-current')).toBe('date');
+    expect(today.getAttribute('aria-pressed')).toBe('false');
+    expect(selected.getAttribute('aria-current')).toBeNull();
+    expect(selected.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(today);
+    expect(onDayClick).toHaveBeenCalledWith(1);
+    view.rerender(<MonthCalendar {...defaults} month={11} />);
+    expect(document.querySelector('[aria-current="date"]')).toBeNull();
+  });
+
   it('동기화 자료의 확인 날짜를 달력 하단에 표시하지 않는다', () => {
     render(<MonthCalendar {...defaults} />);
     expect(screen.queryByText('공휴일은 2026.11.29 확인한 자료예요.')).toBeNull();

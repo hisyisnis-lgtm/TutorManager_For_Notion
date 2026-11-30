@@ -137,7 +137,8 @@ export default function MonthCalendar({
               key={day}
               role={hasClass ? 'button' : holidayName ? 'group' : undefined}
               tabIndex={hasClass ? 0 : undefined}
-              aria-label={hasClass || holidayName ? `${month}월 ${day}일${holidayName ? `, ${holidayName}` : ''}${hasClass ? `, 수업 ${count}개` : ''}` : undefined}
+              aria-label={hasClass || holidayName || isToday ? `${month}월 ${day}일${isToday ? ', 오늘' : ''}${holidayName ? `, ${holidayName}` : ''}${hasClass ? `, 수업 ${count}개` : ''}` : undefined}
+              aria-current={isToday ? 'date' : undefined}
               title={holidayName || undefined}
               aria-pressed={hasClass ? isSelected : undefined}
               onKeyDown={hasClass
@@ -148,7 +149,7 @@ export default function MonthCalendar({
               onClick={(e) => { if (hasClass) { e.stopPropagation(); onDayClick(day); } }}
             >
               <span
-                className={`flex h-7 shrink-0 items-center justify-center text-sm leading-5 tabular-nums ${isToday ? 'font-semibold' : ''}`}
+                className={`flex h-7 shrink-0 items-center justify-center text-sm leading-5 tabular-nums ${isToday ? 'w-7 rounded-full font-semibold ring-1 ring-inset ring-current' : ''}`}
               >
                 {day}
               </span>
