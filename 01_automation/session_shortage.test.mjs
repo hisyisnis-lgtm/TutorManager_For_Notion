@@ -16,7 +16,7 @@ const lesson = (id, hours, date = early, studentIds = ['student'], extra = {}) =
   ...extra,
 } });
 
-test('정규 수업은 완료분을 빼고 예정일 순으로 누적하며 정확히 남은 시간은 부족하지 않다', () => {
+test('정규 수업은 전체 날짜순으로 누적하며 정확히 남은 시간은 부족하지 않다', () => {
   const sessions = [lesson('late', 1.5, late), lesson('past', 1.5, past), lesson('early', 2)];
   assert.deepEqual(Object.fromEntries(calculateSessionWarnings(sessions, paid(3.5), now)), {
     late: true, past: false, early: false,
@@ -48,10 +48,42 @@ test('여러 참가자 중 한 명이라도 부족하면 공통 수업에 경고
   assert.equal(calculateSessionWarnings(sessions, students, now).get('shared'), false);
 });
 
-test('완료·날짜 없는 수업·미등록 참가자 일정은 경고하지 않는다', () => {
-  const sessions = [lesson('past', 1, past), lesson('now', 1, now.toISOString()),
-    lesson('undated', 2, null), lesson('guest', 2, early, []), lesson('unknown', 2, early, ['unknown'])];
-  assert.deepEqual([...calculateSessionWarnings(sessions, paid(0), now).values()], [false, false, false, false, false]);
+test('날짜 없는 수업·미등록 참가자 일정은 경고하지 않는다', () => {
+  const sessions = [lesson('undated', 2, null), lesson('guest', 2, early, []), lesson('unknown', 2, early, ['unknown'])];
+  assert.deepEqual([...calculateSessionWarnings(sessions, paid(0), now).values()], [false, false, false]);
+});
+
+test('11월 네 번으로 결제를 소진하면 오늘 수업 시작 전후와 다음 날에도 최초 초과일이 유지된다', () => {
+  const sessions = [lesson('next', 1.5, '2026-12-04T10:00:00+09:00'),
+    ...[13, 20, 25, 27].map(day => lesson('nov-' + day, 1.5, '2026-11-' + day + 'T10:00:00+09:00')),
+    lesson('today', 1.5, '2026-12-02T10:00:00+09:00')];
+  for (const asOf of ['2026-12-02T09:00:00+09:00', '2026-12-02T10:00:00+09:00',
+    '2026-12-02T17:50:00+09:00', '2026-12-03T12:00:00+09:00']) {
+    const warnings = calculateSessionWarnings(sessions, paid(6), asOf);
+    assert.equal(warnings.get('today'), true);
+    assert.equal(warnings.get('next'), true);
+    assert.ok([13, 20, 25, 27].every(day => warnings.get('nov-' + day) === false));
+  }
+});
+
+test('추가 결제는 이미 완료된 미충당 수업부터 충당하고 다음 초과 수업만 남긴다', () => {
+  const sessions = [lesson('next', 1.5, '2026-12-04T10:00:00+09:00'),
+    lesson('unpaid-past', 1.5, '2026-12-02T10:00:00+09:00'),
+    lesson('paid-past', 6, '2026-11-27T10:00:00+09:00')];
+  const asOf = '2026-12-03T12:00:00+09:00';
+  assert.deepEqual(Object.fromEntries(calculateSessionWarnings(sessions, paid(6), asOf)), {
+    next: true, 'unpaid-past': true, 'paid-past': false,
+  });
+  assert.deepEqual(Object.fromEntries(calculateSessionWarnings(sessions, paid(7.5), asOf)), {
+    next: true, 'unpaid-past': false, 'paid-past': false,
+  });
+  assert.deepEqual([...calculateSessionWarnings(sessions, paid(9), asOf).values()], [false, false, false]);
+});
+
+test('완료된 공통 수업도 참가자 한 명의 결제가 부족하면 경고한다', () => {
+  const sessions = [lesson('shared-past', 1.5, past, ['student', 'second'])];
+  assert.equal(calculateSessionWarnings(sessions, new Map([['student', 1.5], ['second', 0]]), now).get('shared-past'), true);
+  assert.equal(calculateSessionWarnings(sessions, new Map([['student', 1.5], ['second', 1.5]]), now).get('shared-past'), false);
 });
 
 test('기존 메타데이터가 없어도 유효한 차감 수식이 있으면 계산하며 입력은 변경하지 않는다', () => {

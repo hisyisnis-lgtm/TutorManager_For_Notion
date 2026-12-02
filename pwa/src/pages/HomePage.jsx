@@ -36,7 +36,7 @@ import AppIcon from '../components/ui/AppIcon.jsx';
 import { getInstructorName } from './SettingsPage.jsx';
 import './HomePage.css';
 
-// 잔여 시간 부족을 며칠 앞까지 살필지. 좁게 잡아 홈 로딩·Notion 쿼터 부담을 줄인다
+// 예정 수업을 며칠 앞까지 살필지. 과거 미결제 초과 수업은 날짜와 무관하게 포함한다
 // (주 25건쯤 되는 수업 밀도에서 30일이면 queryAll 2페이지 안쪽).
 const SHORTAGE_WINDOW_DAYS = 30;
 
@@ -141,17 +141,20 @@ export default function HomePage() {
     try {
       // ⚠️ '시간 회차 부족'은 서버 필터를 걸 수 없다 — Notion이
       //    "Unable to filter based on a formula of unknown type"으로 400을 준다(2026-08-25 확인).
-      //    그래서 앞으로 SHORTAGE_WINDOW_DAYS치를 받아 클라이언트에서 거른다. 범위를 좁게 잡는 이유는
-      //    전체 미래 수업(수백 건)을 매번 끌어오면 홈 로딩과 Notion 쿼터에 부담이 되기 때문.
+      //    예정 수업은 SHORTAGE_WINDOW_DAYS치만 받고, 과거 초과는 체크박스로 함께 조회한다.
+      //    수업이 시작된 뒤에도 결제 전까지 최초 초과일을 유지해야 한다.
       // 홈 로더 중 유일하게 queryAll(여러 페이지)이라 가장 무겁다 → 캐시 효과도 제일 크다.
-      await swrLoad(`home:shortage:${todayStr}`, async () => {
+      await swrLoad(`home:shortage:v2:${todayStr}`, async () => {
         const from = new Date();
         const to = new Date(from.getTime() + SHORTAGE_WINDOW_DAYS * 24 * 60 * 60 * 1000);
         const results = await queryAll(
           CLASSES_DB,
           {
             and: [
-              { property: '수업 일시', date: { on_or_after: from.toISOString() } },
+              { or: [
+                { property: '수업 일시', date: { on_or_after: from.toISOString() } },
+                { property: '회차부족_감지', checkbox: { equals: true } },
+              ] },
               { property: '수업 일시', date: { on_or_before: to.toISOString() } },
               { property: '특이사항', select: { does_not_equal: '🚫 취소' } },
             ] },
@@ -165,7 +168,7 @@ export default function HomePage() {
         for (const cls of results.map(parseClass)) {
           for (const id of cls.studentIds ?? []) {
             if (cls.sessionShortage && !firstShortage[id]) firstShortage[id] = cls.datetime;
-            lastClass[id] = cls.datetime;
+            if (new Date(cls.datetime).getTime() >= from.getTime()) lastClass[id] = cls.datetime;
           }
         }
         return { firstShortage, lastClass };

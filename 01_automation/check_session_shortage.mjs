@@ -1,11 +1,10 @@
 // check_session_shortage.mjs
-// 학생별 결제 잔여 시간을 계산하여, 날짜 순으로 정렬된 예정 수업 중
-// 잔여 시간을 초과하는 수업에만 '회차부족_감지' 체크박스를 설정합니다.
+// 학생별 누적 결제 시간을 오래된 수업부터 충당하여,
+// 결제 시간을 초과하는 수업에 '회차부족_감지' 체크박스를 설정합니다.
 //
 // 동작 규칙:
-// - 완료 수업: 항상 false (경고 표시 안 함)
+// - 완료·예정 수업: 날짜 순으로 누적하여 결제 초과 시 true, 추가 결제로 충당되면 false
 // - 시간 회차 수식이 0인 특강·무료·보강·취소 수업: 항상 false
-// - 예정 수업: 날짜 순으로 누적하여 잔여 초과 시 true
 
 import { createNotionClient, runWithAlert, sleep, loadPaidSessions } from './notion_utils.mjs';
 import { calculateSessionWarnings } from './session_shortage.mjs';

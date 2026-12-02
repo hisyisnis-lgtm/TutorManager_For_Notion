@@ -32,11 +32,37 @@ beforeEach(() => {
   }));
 });
 afterEach(() => {
-  cleanup(); localStorage.clear(); sessionStorage.clear(); notifyAuthChange();
+  cleanup(); localStorage.clear(); sessionStorage.clear(); notifyAuthChange(); vi.useRealTimers();
   window.history.replaceState(null, '', window.location.pathname);
 });
 
 describe('강사 홈 단계별 로딩', () => {
+
+  it.each(['2026-12-02T18:00:00+09:00', '2026-12-03T09:00:00+09:00'])(
+    '수업 시작 후와 다음 날에도 결제 전까지 최초 초과일을 유지한다 (%s)', async asOf => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(asOf));
+      setAuth(fixtureSession());
+      fixture.remaining = { student: -7.5 };
+      const classes = [
+        { id: 'first', studentIds: ['student'], datetime: '2026-12-02T10:00:00+09:00', sessionShortage: '⚠ 시간 회차 부족' },
+        { id: 'next', studentIds: ['student'], datetime: '2026-12-04T10:00:00+09:00', sessionShortage: '⚠ 시간 회차 부족' },
+      ];
+      const matches = (cls, filter) => {
+        if (filter.and) return filter.and.every(part => matches(cls, part));
+        if (filter.or) return filter.or.some(part => matches(cls, part));
+        if (filter.checkbox) return Boolean(cls.sessionShortage) === filter.checkbox.equals;
+        if (filter.date?.on_or_after) return Date.parse(cls.datetime) >= Date.parse(filter.date.on_or_after);
+        if (filter.date?.on_or_before) return Date.parse(cls.datetime) <= Date.parse(filter.date.on_or_before);
+        return true;
+      };
+      queryAll.mockImplementation(async (_database, filter) => classes.filter(cls => matches(cls, filter)));
+      attachLogInfo.mockImplementation(async values => values);
+      render(<MemoryRouter><HomePage /></MemoryRouter>);
+      expect(await screen.findByText('12/2 10:00 수업부터 초과')).toBeTruthy();
+      expect(screen.queryByText('12/4 10:00 수업부터 초과')).toBeNull();
+    }
+  );
   it('오늘 수업이 다섯 개여도 모든 수업 행에서 해당 수업 상세로 들어간다', async () => {
     queryPage.mockImplementation(async (database, _filter, _sorts, _cursor, pageSize) => ({
       results: database === 'classes' && pageSize === 20 ? Array.from({ length: 5 }, (_, index) => ({

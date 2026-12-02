@@ -120,12 +120,17 @@ async function main() {
   // 여기서 초과 판정을 다시 계산하면 같은 로직이 하나 더 늘어난다.
   const paidByStudent = await loadPaidSessions(queryAll, PAYMENTS_DB);
   const windowEnd = new Date(now.getTime() + SHORTAGE_WINDOW_DAYS * 86400000);
-  const upcoming = await queryAll(
+  // 미충당 완료 수업도 포함해 최초 초과일을 유지한다. 미래 조회 상한은 그대로 둔다.
+  const paymentClasses = await queryAll(
     CLASS_DB,
     {
       and: [
-        { property: '수업 일시', date: { on_or_after: now.toISOString() } },
+        { or: [
+          { property: '수업 일시', date: { on_or_after: now.toISOString() } },
+          { property: '회차부족_감지', checkbox: { equals: true } },
+        ] },
         { property: '수업 일시', date: { before: windowEnd.toISOString() } },
+        { property: '특이사항', select: { does_not_equal: '🚫 취소' } },
       ],
     },
     [{ property: '수업 일시', direction: 'ascending' }]
@@ -133,13 +138,13 @@ async function main() {
 
   const firstShortage = {}; // 학생별 가장 이른 '시간 부족' 수업
   const lastClass = {};     // 학생별 가장 늦은 예정 수업 (오름차순이라 마지막 값이 남는다)
-  for (const cls of upcoming) {
+  for (const cls of paymentClasses) {
     const dt = cls.properties['수업 일시']?.date?.start;
     if (!dt) continue;
     const short = cls.properties['회차부족_감지']?.checkbox ?? false;
     for (const { id } of cls.properties['학생']?.relation ?? []) {
       if (short && !firstShortage[id]) firstShortage[id] = dt;
-      lastClass[id] = dt;
+      if (Date.parse(dt) >= now.getTime()) lastClass[id] = dt;
     }
   }
 
