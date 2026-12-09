@@ -1,7 +1,7 @@
 {
   "name": "tutor-manager-pwa",
   "private": true,
-  "version": "2.49.21",
+  "version": "2.49.22",
   "type": "module",
   "scripts": {
     "predev": "node ../02_devtools/tone-words-build.mjs && node ../02_devtools/tone-tts-build.mjs",
@@ -77,7 +77,9 @@
     "xcode": {
       "uuid": "^11.1.1"
     },
-    "tar": "^7.5.16",
+    "@capacitor/cli": {
+      "tar": "^8.1.5"
+    },
     "@rollup/pluginutils": {
       "picomatch": "^4.0.4"
     },
