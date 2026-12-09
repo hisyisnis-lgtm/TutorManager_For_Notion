@@ -8,7 +8,7 @@ import { collectBusinessEvent, queryBusinessAnalytics } from '../lib/businessAna
 import { queryToneAnalytics } from '../lib/toneAnalytics.js';
 import { isToneEngagementOrigin, pruneToneEngagement, recordToneEngagement, ToneEngagementValidationError } from '../lib/toneEngagement.js';
 import { queryOperationalAnalytics } from '../lib/operationalAnalytics.js';
-import { isSafeExternalUrl, maskPhone, maskToken, sanitizePath } from '../lib/security.js';
+import { isSafeExternalUrl, maskToken, sanitizePath } from '../lib/security.js';
 import { validateFileUpload, validateFileContent, isNotionUploadUrl, resolveFileMime, dedupeFileNames, MAX_HOMEWORK_FILES, HomeworkFileLimitError, readHomeworkFileSizes, validateHomeworkFileTotals, validateHomeworkPropertyFiles } from '../lib/upload.js';
 import { boundedRequest, isReviewPhotoSubmission, RequestTooLarge, secureResponse } from '../lib/httpSecurity.js';
 import { authorizeNotionRequest, pageInDatabase } from '../lib/notionScope.js';
@@ -959,27 +959,7 @@ async function handleConsultRequest(request, env, corsHeaders, ctx) {
     });
   }
 
-  // 중복 신청 마킹 — 차단하지 않고, 같은 전화번호로 최근 7일 내 신청 건수를 세서 강사 ntfy 알림 상단에 표시.
-  // 학생은 항상 신청 성공하지만 강사는 푸시 보고 한눈에 중복 여부 판단 가능.
-  // Notion 조회 실패 시 0으로 fallback (신청 흐름은 그대로 진행).
-  const n = makeNotion(env.NOTION_TOKEN);
-  let recentDuplicateCount = 0;
-  try {
-    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-    const dup = await n('POST', `/databases/${dbId}/query`, {
-      filter: {
-        and: [
-          { property: '전화번호', rich_text: { equals: phoneDigits } },
-          { timestamp: 'created_time', created_time: { on_or_after: sevenDaysAgo } },
-        ],
-      },
-      page_size: 100,
-    });
-    if (Array.isArray(dup.results)) recentDuplicateCount = dup.results.length;
-  } catch (e) {
-    console.error('[consult] 중복 조회 실패 — 0으로 처리:', e);
-  }
-
+  const n = makeNotion(env.NOTION_TOKEN, { strict: true });
   const daysText = Array.isArray(preferredDays) && preferredDays.length > 0
     ? preferredDays.join(', ')
     : '미기재';
@@ -998,12 +978,7 @@ async function handleConsultRequest(request, env, corsHeaders, ctx) {
   if (message?.trim()) structuredParts.push(`[상담 내용] ${message.trim()}`);
   const fullContent = structuredParts.join('\n');
 
-  // Notion 페이지 생성
-  //
-  // 저장에 실패하면 신청자를 되찾을 방법이 없다(연락처가 이 페이지에만 남는다).
-  // 그래서 실패는 조용히 넘기지 않고 신청자 정보를 담아 critical로 알린다 —
-  // 최소한 강사가 직접 연락할 수 있게.
-  let notionRes;
+  let notionRes = null;
   try {
     notionRes = await n('POST', '/pages', {
       parent: { database_id: dbId },
@@ -1023,72 +998,41 @@ async function handleConsultRequest(request, env, corsHeaders, ctx) {
         '신청 일시': { date: { start: new Date().toISOString() } },
       },
     });
-  } catch (e) {
-    notionRes = { object: 'error', message: e.message };
+  } catch {
+    // 저장 결과는 아래에서 확인한다. Notion 오류에는 상담 입력이 포함될 수 있다.
   }
 
-  if (notionRes.object === 'error') {
-    console.error('[consult] Notion 오류:', JSON.stringify(notionRes));
-    await sendAlert(env, {
+  if (!NotionPageIdSchema.safeParse(notionRes?.id).success) {
+    console.error('[consult] Notion 저장 결과 미확인');
+    ctx.waitUntil(sendAlert(env, {
       level: 'critical',
-      title: '🚨 무료상담 신청 저장 실패',
-      message: [
-        `👤 ${name.trim()} / ${phoneDigits}`,
-        kakaoId?.trim() ? `💬 카톡 ${kakaoId.trim()}` : '',
-        '⛔ Notion 저장 실패 — 신청자에게 직접 연락 필요',
-        String(notionRes.message || '').slice(0, 200),
-      ].filter(Boolean).join('\n'),
+      title: '🚨 무료상담 신청 저장 확인 필요',
+      message: '무료상담 신청 저장을 확인하지 못했습니다. Notion 연결과 상담 목록을 확인해주세요.',
       tags: ['rotating_light', 'consult'],
-      dedupKey: `consultfail:${phoneDigits}`,
-    });
-    return new Response(JSON.stringify({ error: '신청 저장 중 오류가 발생했습니다.' }), {
+      dedupKey: 'consult-storage-unconfirmed',
+    }));
+    return new Response(JSON.stringify({ error: '상담 접수 결과를 확인하지 못했어요. 카카오 채널로 접수 여부를 확인해주세요.' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   }
 
-  // 강사에게 ntfy 알림 — PII는 마스킹 (전체 정보는 Notion CONSULT_DB에서 확인)
-  const concernsText = Array.isArray(concerns) && concerns.length > 0 ? concerns.join(', ') : '미기재';
-  const reasonsText = Array.isArray(reasons) && reasons.length > 0
-    ? reasons.map(r => r === '기타 (직접 입력)' && reasonOther?.trim() ? `기타: ${reasonOther.trim()}` : r).join(', ')
-    : '미기재';
-  // 이름은 성만, 카카오 ID는 첫 2자만 노출 (ntfy.sh 서버에 평문 PII 누적 방지)
-  const trimmedName = name.trim();
-  const maskedName = trimmedName.length > 1 ? `${trimmedName[0]}**` : trimmedName;
-  const maskedKakao = kakaoId?.trim() ? `${kakaoId.trim().slice(0, 2)}***` : null;
-  const ntfyMsg = [
-    recentDuplicateCount > 0
-      ? `⚠️ 최근 7일 내 동일 번호 ${recentDuplicateCount}건 신청 이력 있음`
-      : null,
-    `이름: ${maskedName}`,
-    `전화: ${maskPhone(phoneDigits)}`,
-    maskedKakao ? `카카오톡 ID: ${maskedKakao}` : null,
-    `수준: ${level || '미기재'}`,
-    `고민: ${concernsText}`,
-    `이유: ${reasonsText}`,
-    `희망 요일: ${daysText}`,
-    `희망 시간대: ${preferredTime || '미기재'}`,
-    `※ 자세한 내용은 Notion 무료상담 DB에서 확인하세요.`,
-  ].filter(Boolean).join('\n');
-
-  // ntfy 푸시 알림 (카카오 알림톡과 이중 발송). GitHub Actions 우회라 5~15초 지연 있지만,
-  // 카카오 알림톡 템플릿은 솔라피 검수가 필요해서 자유롭게 수정 어려운 점을 ntfy로 보완.
-  // 발송 실패는 저장 성공과 분리한다. 사용자 재신청으로 중복 생성하지 않는다.
-  const ntfyResult = await sendNtfy(env, ntfyMsg, '📩 무료상담 신청', ctx, { kind: 'consult-relay', referenceId: notionRes.id });
+  const detailsNotice = '강사앱 상담 목록에서 신청 내용을 확인해주세요.';
+  const ntfyResult = await sendNtfy(env, detailsNotice, '📩 무료상담 신청', ctx, { kind: 'consult-relay', referenceId: notionRes.id });
   let kakaoResult;
 
-  // 카카오 알림톡 발송 (강사에게)
+  // 기존 카카오 템플릿 변수에는 상담자 정보 대신 정해진 안내만 전달한다.
   if (env.KAKAO_TPL_CONSULT && env.MY_PHONE) {
     kakaoResult = await sendKakaoAlert(env, {
       to: env.MY_PHONE,
       templateId: env.KAKAO_TPL_CONSULT,
       variables: {
-        '#{name}': name.trim(),
-        '#{phone}': phoneDigits,
-        '#{level}': level || '미기재',
-        '#{days}': daysText,
-        '#{time}': preferredTime || '미기재',
-        '#{message}': message?.trim() || '없음',
+        '#{name}': '—',
+        '#{phone}': '—',
+        '#{level}': '—',
+        '#{days}': '—',
+        '#{time}': '—',
+        '#{message}': detailsNotice,
       },
     });
     void queueNotificationRecord(env, ctx, { kind: 'consult-kakao', referenceId: notionRes.id }, kakaoResult);

@@ -7,6 +7,7 @@ import { signTypedToken } from '../lib/auth.js';
 
 let local;
 const fakeKey = 'fake-notification-key';
+const consultationId = '35a28713-dffd-4b65-9234-07078da0868e';
 function guardWorkerFetch() {
   const implementation = fetch.getMockImplementation();
   fetch.mockImplementation((url, init = {}) => {
@@ -133,39 +134,79 @@ describe('all ntfy publishing requires credentials', () => {
     expect(await response.text()).not.toMatch(/public-fixture|private-client-diagnostic|fake-notification-key/);
     expect(JSON.stringify([...console.error.mock.calls, ...console.log.mock.calls])).not.toMatch(/public-fixture|private-client-diagnostic|김학생|01012345678|SECRETCODE|never-log-secret/);
   });
-  it('public-topic GitHub relays preserve the original detailed consultation message', async () => {
+  it('stores consultation details in Notion and sends only static notices through GitHub and Kakao', async () => {
     local = localD1();
-    const env = { GAME_DB: local.db, JWT_SECRET: 'test-store-key', NTFY_TOPIC: 'public-general', NTFY_TOKEN: fakeKey, NOTION_TOKEN: 'test-notion-key', GITHUB_PAT: 'fake-github-key' };
+    const env = { GAME_DB: local.db, JWT_SECRET: 'test-store-key', NTFY_TOPIC: 'public-general', NTFY_TOKEN: fakeKey, NOTION_TOKEN: 'test-notion-key', GITHUB_PAT: 'fake-github-key',
+      SOLAPI_API_KEY: 'isolated-solapi', SOLAPI_API_SECRET: 'isolated-secret', KAKAO_PFID: 'isolated-channel', KAKAO_TPL_CONSULT: 'isolated-template', MY_PHONE: '01000000000' };
+    const pending = [];
     fetch.mockImplementation(async url => {
-      if (url === 'https://ntfy.sh/v1/account') return Response.json({ username: 'test', role: 'user', reservations: [] });
-      if (url.endsWith('/query')) return Response.json({ results: [] });
-      if (url === 'https://api.notion.com/v1/pages') return Response.json({ id: 'fake-page' });
+      if (url === 'https://api.notion.com/v1/pages') return Response.json({ id: consultationId });
       if (url.endsWith('/dispatches')) return new Response(null, { status: 204 });
+      if (url === 'https://api.solapi.com/messages/v4/send') return Response.json({ statusCode: '2000', messageId: 'isolated-message' });
       throw new Error('Unexpected isolated endpoint');
     });
     const response = await worker.fetch(new Request('https://worker.test/consult', {
       method: 'POST', headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: '김개인정보', phone: '01012345678', kakaoId: 'private-contact', message: 'private-consult-content',
-        level: '완전 처음이에요', concerns: ['발음이 이상한 것 같아요'], reasons: ['기타 (직접 입력)'], reasonOther: '업무 회화', preferredDays: ['월', '수'], preferredTime: '오후 (12-18시)' }),
-    }), env, { waitUntil: promise => promise.catch(() => {}) });
+        level: '완전 처음이에요', concerns: ['발음이 이상한 것 같아요'], reasons: ['기타 (직접 입력)'], reasonOther: 'private-other-reason', preferredDays: ['월', '수'], preferredTime: '오후 (12-18시)' }),
+    }), env, { waitUntil: promise => pending.push(promise) });
     expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    await Promise.all(pending);
+    const notion = fetch.mock.calls.find(([url]) => url === 'https://api.notion.com/v1/pages');
+    expect(notion[1].body).toMatch(/김개인정보.*01012345678.*private-contact.*private-other-reason.*private-consult-content/);
     const relay = fetch.mock.calls.find(([url]) => url.endsWith('/dispatches'));
-    expect(relay).toBeTruthy();
     expect(JSON.parse(relay[1].body).client_payload).toEqual({
       title: '📩 무료상담 신청',
-      message: '이름: 김**\n전화: ***-****-5678\n카카오톡 ID: pr***\n수준: 완전 처음이에요\n고민: 발음이 이상한 것 같아요\n이유: 기타: 업무 회화\n희망 요일: 월, 수\n희망 시간대: 오후 (12-18시)\n※ 자세한 내용은 Notion 무료상담 DB에서 확인하세요.',
+      message: '강사앱 상담 목록에서 신청 내용을 확인해주세요.',
       level: 'info',
-      followup: { id: expect.any(String), kind: 'consult-relay', referenceId: null },
+      followup: { id: expect.any(String), kind: 'consult-relay', referenceId: consultationId },
     });
-    expect(relay[1].body).not.toMatch(/01012345678|private-contact|public-general|fake-notification-key|fake-github-key/);
-    expect(fetch.mock.calls.some(([url]) => url === 'https://ntfy.sh/v1/account')).toBe(false);
+    const kakao = fetch.mock.calls.find(([url]) => url === 'https://api.solapi.com/messages/v4/send');
+    expect(JSON.parse(kakao[1].body).message).toEqual({ to: env.MY_PHONE, kakaoOptions: { pfId: env.KAKAO_PFID, templateId: env.KAKAO_TPL_CONSULT,
+      variables: { '#{name}': '—', '#{phone}': '—', '#{level}': '—', '#{days}': '—', '#{time}': '—', '#{message}': '강사앱 상담 목록에서 신청 내용을 확인해주세요.' } } });
+    expect(fetch.mock.calls).toHaveLength(3);
+    expect(JSON.stringify([...console.log.mock.calls, ...console.error.mock.calls])).not.toMatch(/김개인정보|01012345678|private-/);
+    expect(local.sqlite.prepare('SELECT kind, reference_id FROM notification_followups ORDER BY kind').all()).toEqual([
+      { kind: 'consult-kakao', reference_id: consultationId }, { kind: 'consult-relay', reference_id: consultationId },
+    ]);
+  });
+  it.each([400, 200])('does not expose a Notion HTTP %s storage failure and allows a manual retry with the same phone', async status => {
+    local = localD1();
+    const env = { GAME_DB: local.db, JWT_SECRET: 'test-store-key', NTFY_TOPIC: 'public-general', NTFY_TOKEN: fakeKey, NOTION_TOKEN: 'test-notion-key', GITHUB_PAT: 'fake-github-key' };
+    const pending = [];
+    let writes = 0;
+    fetch.mockImplementation(async url => {
+      if (url === 'https://api.notion.com/v1/pages') return ++writes === 1
+        ? Response.json({ message: 'private-notion-failure' }, { status }) : Response.json({ id: consultationId });
+      if (url === 'https://ntfy.sh') return Response.json({ id: 'isolated-alert' });
+      if (url.endsWith('/dispatches')) return new Response(null, { status: 204 });
+      throw new Error('Non-mocked endpoint denied');
+    });
+    const submit = () => worker.fetch(new Request('https://worker.test/consult', {
+      method: 'POST', headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '김개인정보', phone: '01012345678', kakaoId: 'private-contact', message: 'private-consult-content' }),
+    }), env, { waitUntil: promise => pending.push(promise) });
+    const response = await submit();
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: expect.stringContaining('접수 결과를 확인하지 못했어요') });
+    await Promise.all(pending);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['https://api.notion.com/v1/pages', 'https://ntfy.sh']);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({ priority: 5,
+      title: '🚨 무료상담 신청 저장 확인 필요', message: '무료상담 신청 저장을 확인하지 못했습니다. Notion 연결과 상담 목록을 확인해주세요.' });
+    expect(JSON.stringify([...console.log.mock.calls, ...console.error.mock.calls])).not.toMatch(/김개인정보|01012345678|private-/);
+    const retry = await submit();
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({ ok: true });
+    await Promise.all(pending);
+    expect(writes).toBe(2);
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith('/dispatches'))).toHaveLength(1);
   });
   it.each(['http', 'network'])('consultation stays saved when its relay has a %s failure, with a separate safe warning', async kind => {
     local = localD1();
     const env = { GAME_DB: local.db, JWT_SECRET: 'test-store-key', NTFY_TOPIC: 'public-general', NTFY_TOKEN: fakeKey, NOTION_TOKEN: 'test-notion-key', GITHUB_PAT: 'fake-github-key' };
     fetch.mockImplementation(async (url, init) => {
-      if (url.endsWith('/query')) return Response.json({ results: [] });
-      if (url === 'https://api.notion.com/v1/pages') return Response.json({ id: 'fake-page' });
+      if (url === 'https://api.notion.com/v1/pages') return Response.json({ id: consultationId });
       if (url.endsWith('/dispatches')) {
         expect(init.redirect).toBe('manual');
         if (kind === 'network') throw new Error('private-github-network');

@@ -190,8 +190,7 @@ describe('Worker Solapi callers distinguish acceptance from failure', () => {
     fetch.mockImplementation(async (url, init) => {
       if (url === 'https://ntfy.sh') return upstreamWarning;
       if (url.endsWith('/dispatches')) return new Response(null, { status: kind === 'consult-relay' ? 403 : 204 });
-      if (isConsult && url.endsWith('/query')) return Response.json({ results: [] });
-      if (url === 'https://api.notion.com/v1/pages') return Response.json({ id: 'saved-consult' });
+      if (url === 'https://api.notion.com/v1/pages') return Response.json({ id: '35a28713-dffd-4b65-9234-07078da0868e' });
       return existingFetch(url, init);
     });
     let timeout;
