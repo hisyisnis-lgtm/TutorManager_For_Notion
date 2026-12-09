@@ -151,6 +151,7 @@ export function DataProvider({ children }) {
         loading,
         studentsReady: current && ready.students,
         classTypesReady: current && ready.classTypes,
+        paymentsReady: current && ready.payments,
         studentsLoading: loading && !ready.students,
         stale,
         error,
