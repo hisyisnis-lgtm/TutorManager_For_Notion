@@ -22,7 +22,11 @@ const page = (message) => `<!doctype html><html lang="ko"><head><meta charset="u
 export async function dashboardAccess(request, env, { compareSecret, limit, readText }) {
   const nonce = base64url(crypto.getRandomValues(new Uint8Array(18)));
   const headers = dashboardHeaders(nonce);
-  const response = (status, message) => ({ nonce, headers, response: new Response(page(message), { status, headers }) });
+  const response = (status, message) => {
+    // A native same-origin form POST needs a non-null Origin.
+    const loginHeaders = { ...headers, 'Referrer-Policy': 'same-origin' };
+    return { nonce, headers: loginHeaders, response: new Response(page(message), { status, headers: loginHeaders }) };
+  };
   const url = new URL(request.url);
   if (url.search) return { nonce, headers, response: new Response(null, { status: 303, headers: { ...headers, Location: PATH } }) };
   if (!env.GAME_DASH_KEY || !env.JWT_SECRET) return response(503, '대시보드 설정을 확인해주세요.');
