@@ -433,6 +433,24 @@ test('기존 설치 학생 프록시는 정본 entry·CSS·manifest·SW·precach
   assert.ok(fixture.called.includes('https://installed.example/personal/fonts/fixture.woff2'));
 });
 
+test('학생앱 아이콘의 일시적인 404는 다시 확인하고 지속되는 404는 실패 처리한다', async () => {
+  const { fetchImpl } = installedProxyFixture();
+  const base = 'https://installed.example';
+  const icon = base + '/personal/pwa-192x192.png';
+  for (const missing of [1, 2]) {
+    let iconRequests = 0;
+    const verify = smokeInstalledStudentProxy(base, {
+      retryDelays: [1],
+      fetchImpl: (value, options) => String(value) === icon && ++iconRequests <= missing
+        ? Promise.resolve(new Response('missing', { status: 404 }))
+        : fetchImpl(value, options),
+    });
+    if (missing === 1) assert.equal((await verify).status, 200);
+    else await assert.rejects(verify, /GET \/personal\/pwa-192x192.png: HTTP 404/);
+    assert.equal(iconRequests, 2);
+  }
+});
+
 test('정본과 다른 설치용 학생 자산·MIME·구 강사 진입은 배포 검증에 실패한다', async () => {
   for (const change of [
     (name, row) => name.endsWith('.css') ? [row[0], 'different-css'] : row,

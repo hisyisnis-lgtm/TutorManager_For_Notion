@@ -3,14 +3,22 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { ROOT, TARGETS, assertRelease, inventory, publicOrigin, recordPath, safeFile, sha256, smokeWorker, writeJson } from './release-guard.mjs';
 import { assertNoPublicPriceText, checkPublicPrice } from './public-price-check.mjs';
 
 const ASSET_INDEX = '/release-assets.json';
 const assetPath = name => /^\/(?:assets|_astro|game\/tone\/assets)\//.test(name);
-export async function getBytes(url, { fetchImpl = fetch, headers = {}, limit = 30 * 1024 * 1024 } = {}) {
-  const response = await fetchImpl(url, { method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(20000) });
+export async function getBytes(url, { fetchImpl = fetch, headers = {}, limit = 30 * 1024 * 1024, retryDelays = [] } = {}) {
+  const read = () => fetchImpl(url, { method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(20000) });
+  let response = await read();
+  for (const delay of retryDelays) {
+    if (response.status !== 404 && response.status < 500) break;
+    await response.body?.cancel();
+    await wait(delay);
+    response = await read();
+  }
   assert.equal(response.status, 200, `GET ${new URL(url).pathname}: HTTP ${response.status}`);
   const chunks = []; let size = 0;
   for await (const chunk of response.body) {
@@ -126,9 +134,10 @@ export async function assertPages(target, { root = ROOT, api = pagesApi() } = {}
   assert.equal(current.id, record.previous?.id, '검사 중 운영 배포가 바뀌었습니다. 새 운영 기준으로 다시 준비해 주세요.');
   return record;
 }
-export async function smokeInstalledStudentProxy(base, { fetchImpl = fetch } = {}) {
-  const reference = await getBytes(new URL('/personal/', TARGETS.site.url), { fetchImpl });
-  const installed = await getBytes(new URL('/personal/', base), { fetchImpl });
+export async function smokeInstalledStudentProxy(base, { fetchImpl = fetch, retryDelays = [1500, 4000, 9000] } = {}) {
+  const read = (resource, origin) => getBytes(new URL(resource, origin), { fetchImpl, retryDelays });
+  const reference = await read('/personal/', TARGETS.site.url);
+  const installed = await read('/personal/', base);
   checkContent('/personal/', reference.type, reference.bytes);
   checkContent('/personal/', installed.type, installed.bytes);
   const html = reference.bytes.toString('utf8');
@@ -143,16 +152,16 @@ export async function smokeInstalledStudentProxy(base, { fetchImpl = fetch } = {
     resourceSet.add(url.pathname);
   };
   for (const [, value] of html.matchAll(/<link\b[^>]*\bhref=["']([^"']+)["']/gi)) addResource(value);
-  const manifestReference = await getBytes(new URL('/personal/manifest.webmanifest', TARGETS.site.url), { fetchImpl });
+  const manifestReference = await read('/personal/manifest.webmanifest', TARGETS.site.url);
   for (const icon of JSON.parse(manifestReference.bytes).icons || []) addResource(icon.src);
-  const swReference = await getBytes(new URL('/personal/sw.js', TARGETS.site.url), { fetchImpl });
+  const swReference = await read('/personal/sw.js', TARGETS.site.url);
   const sw = swReference.bytes.toString('utf8');
   for (const [, value] of sw.matchAll(/\burl:["']([^"']+)["']/g)) addResource(value);
   for (const [, value] of sw.matchAll(/["']((?:\.\/)?workbox-[A-Za-z0-9_-]+\.js)["']/g)) addResource(value);
   const resources = [...resourceSet];
   const verifyResource = async resource => {
-    const expected = await getBytes(new URL(resource, TARGETS.site.url), { fetchImpl });
-    const actual = await getBytes(new URL(resource, base), { fetchImpl });
+    const expected = await read(resource, TARGETS.site.url);
+    const actual = await read(resource, base);
     if (resource.endsWith('.webmanifest')) {
       assert.match(actual.type, /(?:manifest\+json|application\/json)/i, '학생앱 manifest 응답 필요');
       const manifest = JSON.parse(actual.bytes);
