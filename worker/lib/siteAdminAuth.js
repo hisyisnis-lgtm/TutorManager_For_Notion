@@ -2,6 +2,7 @@ import { base64url } from './auth.js';
 import { siteJson, siteOrigin } from './siteAuth.js';
 import { rateLimitCheck } from './securityStore.js';
 import { handleSiteAdminPhoneAuth, siteAdminPhoneAllowlist, siteAdminPhoneReady } from './siteAdminPhoneAuth.js';
+import { parseStaffLogin, staffMfaReady, staffMfaRequired, staffMfaRequiredResponse, staffPasswordMatches, startStaffMfa, verifyStaffMfa } from './staffMfa.js';
 
 const encoder = new TextEncoder();
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
@@ -65,13 +66,6 @@ async function fingerprint(env) {
   return hash(env.SITE_SESSION_SECRET, 'credentials', JSON.stringify([env.AUTH_PASSWORD, env.JWT_SECRET,
     env.SITE_ADMIN_PHONE_ALLOWLIST === undefined ? null : siteAdminPhoneAllowlist(env) || env.SITE_ADMIN_PHONE_ALLOWLIST]));
 }
-async function passwordMatches(password, expected) {
-  const supplied = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(password)));
-  const configured = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(expected)));
-  if (typeof crypto.subtle.timingSafeEqual === 'function') return crypto.subtle.timingSafeEqual(supplied, configured);
-  const key = await crypto.subtle.importKey('raw', configured, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign','verify']);
-  return crypto.subtle.verify('HMAC', key, await crypto.subtle.sign('HMAC', key, configured), supplied);
-}
 async function session(request, env, requireCsrf = false) {
   const token = cookieToken(request, env);
   if (!token) return null;
@@ -114,12 +108,14 @@ async function rotate(env, previous, role) {
 }
 function dto(env, role, csrf, expires) {
   return { authenticated: role === 'teacher', admin: role === 'teacher' ? { role: 'teacher' } : null,
-    csrfToken: csrf, expiresAt: new Date(expires * 1000).toISOString(), phoneLoginAvailable: siteAdminPhoneReady(env) };
+    csrfToken: csrf, expiresAt: new Date(expires * 1000).toISOString(),
+    phoneLoginAvailable: !staffMfaRequired(env) && siteAdminPhoneReady(env),
+    staffMfaAvailable: staffMfaReady(env), staffMfaRequired: staffMfaRequired(env) };
 }
 function freshResponse(env, value) {
   return siteJson(dto(env, value.role, value.csrf, value.expires), { headers: { 'Set-Cookie': cookie(env, value.token, value.ttl) } });
 }
-async function body(request, login) {
+async function body(request) {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') || '')) return null;
   if (Number(request.headers.get('Content-Length') || 0) > MAX_BODY) return null;
   const reader = request.body?.getReader(); if (!reader) return null;
@@ -131,11 +127,7 @@ async function body(request, login) {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
   try {
     const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    if (login === null) return value;
-    const keys = Object.keys(value);
-    return login ? keys.length === 1 && keys[0] === 'password' && typeof value.password === 'string'
-      && value.password.length > 0 && value.password.length <= 1024 ? value : null : keys.length === 0 ? value : null;
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   } catch { return null; }
 }
 async function limited(env, label, limit, ttl) {
@@ -171,20 +163,38 @@ export async function handleSiteAdminAuthRoutes(request, env, { sendPhoneSms } =
       return freshResponse(env, fresh);
     }
     if (!access) return expired();
-    if (phoneAction) return await handleSiteAdminPhoneAuth(request, env, access, phoneAction, {
-      sendPhoneSms, readBody: value => body(value, null), fingerprint: () => fingerprint(env),
-      hash: (domain, value) => hash(env.SITE_SESSION_SECRET, domain, value),
-      matchesHash: (domain, value, expected) => matchesHash(env.SITE_SESSION_SECRET, domain, value, expected),
-      newSession: role => newSession(env, role), freshResponse: value => freshResponse(env, value),
-    });
-    if (isLogin) {
-      const throttle = await limited(env, `login:${request.headers.get('CF-Connecting-IP') || '0.0.0.0'}`, 10, 300)
-        || await limited(env, 'login:teacher', 30, 300);
-      if (throttle) return throttle;
+    if (phoneAction) {
+      if (staffMfaRequired(env)) return staffMfaRequiredResponse();
+      return await handleSiteAdminPhoneAuth(request, env, access, phoneAction, {
+        sendPhoneSms, readBody: body, fingerprint: () => fingerprint(env),
+        hash: (domain, value) => hash(env.SITE_SESSION_SECRET, domain, value),
+        matchesHash: (domain, value, expected) => matchesHash(env.SITE_SESSION_SECRET, domain, value, expected),
+        newSession: role => newSession(env, role), freshResponse: value => freshResponse(env, value),
+      });
     }
-    const input = await body(request, isLogin);
-    if (!input) return fail(400, '입력값을 확인해주세요.', 'admin_invalid_input');
-    if (isLogin && !await passwordMatches(input.password, env.AUTH_PASSWORD)) return fail(401, '관리자 비밀번호를 확인해주세요.', 'admin_password_invalid');
+    const raw = await body(request);
+    if (isLogin) {
+      const input = parseStaffLogin(raw);
+      if (!input) return fail(400, '입력값을 확인해주세요.', 'admin_invalid_input');
+      if (input.step === 'legacy' && staffMfaRequired(env)) return staffMfaRequiredResponse();
+      const ip = request.headers.get('CF-Connecting-IP') || '0.0.0.0';
+      const scope = { scope: 'site-admin', binding: access.row.id, ip };
+      if (input.step === 'code') {
+        if (access.row.role !== null) return expired();
+        const denial = await verifyStaffMfa(env, input, scope);
+        if (denial) return denial;
+      } else {
+        const throttle = await limited(env, `login:${ip}`, 10, 300) || await limited(env, 'login:teacher', 30, 300);
+        if (throttle) return throttle;
+        if (!await staffPasswordMatches(input.password, env.AUTH_PASSWORD)) return fail(401, '관리자 비밀번호를 확인해주세요.', 'admin_password_invalid');
+        if (input.step === 'password') {
+          if (access.row.role !== null) return fail(409, '이미 관리자 로그인이 되어 있습니다.', 'admin_already_authenticated');
+          return await startStaffMfa(env, input, { ...scope, sendPhoneSms });
+        }
+      }
+    } else if (!raw || Object.keys(raw).length) {
+      return fail(400, '입력값을 확인해주세요.', 'admin_invalid_input');
+    }
     const next = await rotate(env, access, isLogin ? 'teacher' : null);
     return next ? freshResponse(env, next) : expired();
   } catch { return unavailable(); }

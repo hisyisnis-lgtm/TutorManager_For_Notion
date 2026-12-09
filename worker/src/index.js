@@ -68,6 +68,7 @@ import {
 } from '../lib/oauth.js';
 import { signTypedToken, verifyTypedToken } from '../lib/auth.js';
 import { createTeacherSession, verifyTeacherSession, revokeTeacherSession, cleanupTeacherSessions } from '../lib/teacherSessions.js';
+import { parseStaffLogin, staffMfaRequired, staffMfaRequiredResponse, staffMfaResponse, staffPasswordMatches, startStaffMfa, verifyStaffMfa } from '../lib/staffMfa.js';
 import { redactClientError } from '../lib/clientErrorRedaction.js';
 import { rateLimitCheck, putChallenge, consumeChallenge, cleanupSecurityState, SecurityStoreUnavailable } from '../lib/securityStore.js';
 import { findOrCreateGameUser, getGameUserById, updateGameData, deleteGameUser } from '../lib/gameDb.js';
@@ -3034,33 +3035,41 @@ async function handleFetch(request, env, ctx) {
     // 로그인 엔드포인트: POST /auth/login
     if (url.pathname === '/auth/login' && request.method === 'POST') {
       if (!env.GAME_DB || !env.JWT_SECRET || !env.AUTH_PASSWORD) {
-        return errRes(corsHeaders, 503, '로그인 서버를 사용할 수 없어요. 잠시 후 다시 시도해주세요.');
+        return staffMfaResponse({ error: '로그인 서버를 사용할 수 없어요. 잠시 후 다시 시도해주세요.' }, 503, corsHeaders);
       }
-      // Brute-force 방어: IP당 5분 윈도우에 최대 10회 시도
-      if (!(await rateLimitCheck(env, `login:${clientIp(request)}`, 10, 300)) || !(await rateLimitCheck(env, 'login:teacher', 30, 300))) {
-        return new Response(JSON.stringify({ error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.' }), {
-          status: 429,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
+      const input = parseStaffLogin(await request.json().catch(() => null));
+      if (!input) return staffMfaResponse({ error: '입력값을 확인해주세요.' }, 400, corsHeaders);
+      const ip = clientIp(request);
+      const scope = { scope: 'teacher', binding: origin, ip };
+      let response;
+      if (input.step === 'code') {
+        response = await verifyStaffMfa(env, input, scope);
+      } else if (input.step === 'legacy' && staffMfaRequired(env)) {
+        response = staffMfaRequiredResponse();
+      } else {
+        // Both staff login surfaces share the existing brute-force limits.
+        if (!await rateLimitCheck(env, `login:${ip}`, 10, 300) || !await rateLimitCheck(env, 'login:teacher', 30, 300)) {
+          return staffMfaResponse({ error: '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요.' }, 429, corsHeaders);
+        }
+        if (!await staffPasswordMatches(input.password, env.AUTH_PASSWORD)) {
+          return staffMfaResponse({ error: '비밀번호가 틀렸습니다.' }, 401, corsHeaders);
+        }
+        if (input.step === 'password') response = await startStaffMfa(env, input, { ...scope, sendPhoneSms: (to, text) => sendSms(env, to, text) });
       }
-      const { password } = await request.json().catch(() => ({}));
-      if (!env.AUTH_PASSWORD || !timingSafeEqual(password, env.AUTH_PASSWORD)) {
-        return new Response(JSON.stringify({ error: '비밀번호가 틀렸습니다.' }), {
-          status: 401,
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
+      if (response) {
+        for (const [name, value] of Object.entries(corsHeaders)) response.headers.set(name, value);
+        return response;
       }
       // 토큰 유효기간 30일 — localStorage 저장으로 강사 로그인 유지
       let token;
       try { token = await createTeacherSession(env); }
       catch (error) {
-        if (error instanceof SecurityStoreUnavailable) return errRes(corsHeaders, 503, '로그인 상태를 저장하지 못했어요. 잠시 후 다시 시도해주세요.');
+        if (error instanceof SecurityStoreUnavailable) {
+          return staffMfaResponse({ error: '로그인 상태를 저장하지 못했어요. 잠시 후 다시 시도해주세요.' }, 503, corsHeaders);
+        }
         throw error;
       }
-      return new Response(JSON.stringify({ token }), {
-        status: 200,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+      return staffMfaResponse({ token }, 200, corsHeaders);
     }
 
     // 나머지 모든 요청: Bearer 토큰 검증
