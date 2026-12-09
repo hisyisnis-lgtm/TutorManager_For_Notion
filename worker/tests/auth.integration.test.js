@@ -159,8 +159,9 @@ describe('production auth handlers with isolated data', () => {
     expect(authorize.searchParams.get('nonce')).toBe(transaction);
     const claims = { sub: 'google-account', name: '가상 계정', iss: 'https://accounts.google.com', aud: env.GAME_GOOGLE_CLIENT_ID, nonce: transaction, exp: Math.floor(Date.now() / 1000) + 600 };
     const encoded = Buffer.from(JSON.stringify(claims)).toString('base64url');
-    fetch.mockImplementation(async (url) => {
+    fetch.mockImplementation(async (url, options) => {
       expect(url).toBe('https://oauth2.googleapis.com/token');
+      expect(options.redirect).toBe('manual');
       return Response.json({ id_token: `header.${encoded}.signature` });
     });
     const callbackPath = '/game/auth/google/callback?' + new URLSearchParams({ code: 'fake-provider-code', state: authorize.searchParams.get('state') });

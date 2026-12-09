@@ -6,6 +6,7 @@ import { makeNotion, NotionResponseError, NotionRateLimitError, notionRetryAfter
 import { runLessonLogAutomation, handleLessonLogRequest } from '../lib/lessonLogs.js';
 import { collectBusinessEvent, queryBusinessAnalytics } from '../lib/businessAnalytics.js';
 import { queryToneAnalytics } from '../lib/toneAnalytics.js';
+import { queryToneAnalyticsDetails } from '../lib/toneAnalyticsDetails.js';
 import { isToneEngagementOrigin, pruneToneEngagement, recordToneEngagement, ToneEngagementValidationError } from '../lib/toneEngagement.js';
 import { queryOperationalAnalytics } from '../lib/operationalAnalytics.js';
 import { isSafeExternalUrl, maskToken, reviewPreviewUrl, sanitizePath } from '../lib/security.js';
@@ -609,6 +610,7 @@ async function exchangeCode(provider, code, redirectUri, env) {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params.toString(),
+    redirect: 'manual',
   });
   if (!res.ok) throw new Error(`token exchange ${provider} ${res.status}`);
   return res.json();
@@ -618,6 +620,7 @@ async function exchangeCode(provider, code, redirectUri, env) {
 async function fetchKakaoUser(accessToken) {
   const res = await fetch(SOCIAL_PROVIDERS.kakao.userInfoUrl, {
     headers: { Authorization: `Bearer ${accessToken}` },
+    redirect: 'manual',
   });
   if (!res.ok) throw new Error(`kakao user ${res.status}`);
   return res.json();
@@ -2734,8 +2737,9 @@ async function handleFetch(request, env, ctx) {
     const gameSite = officialSite && (url.pathname.startsWith('/game/') || url.pathname.startsWith('/finder/') || url.pathname === '/error-log');
     const reviewsSite = officialSite && isGuestReviewPath(url.pathname);
     const formSite = officialSite && ['/consult', '/contact'].includes(url.pathname) && (request.method === 'POST' || (request.method === 'OPTIONS' && request.headers.get('Access-Control-Request-Method') === 'POST'));
-    const insightsSite = origin === 'https://hanul-insights.pages.dev' && ['/auth/login', '/auth/logout', '/analytics/report', '/analytics/operations'].includes(url.pathname);
-    const allowed = engagementSite || insightsSite || analyticsSite || gameSite || reviewsSite || formSite || ALLOWED_ORIGINS.has(origin) || (env.ALLOWED_ORIGIN && origin === env.ALLOWED_ORIGIN) || /^https:\/\/[a-z0-9-]+\.tiantian-chinese\.pages\.dev$/.test(origin) || /^https?:\/\/localhost(:\d+)?$/.test(origin) || origin === 'capacitor://localhost';
+    const inlineGameDetails = url.pathname === '/analytics/game-details';
+    const insightsSite = origin === 'https://hanul-insights.pages.dev' && (inlineGameDetails || ['/auth/login', '/auth/logout', '/analytics/report', '/analytics/operations'].includes(url.pathname));
+    const allowed = inlineGameDetails ? insightsSite : engagementSite || insightsSite || analyticsSite || gameSite || reviewsSite || formSite || ALLOWED_ORIGINS.has(origin) || (env.ALLOWED_ORIGIN && origin === env.ALLOWED_ORIGIN) || /^https:\/\/[a-z0-9-]+\.tiantian-chinese\.pages\.dev$/.test(origin) || /^https?:\/\/localhost(:\d+)?$/.test(origin) || origin === 'capacitor://localhost';
 
     const corsHeaders = {
       'Access-Control-Allow-Origin': allowed ? origin : '',
@@ -2813,6 +2817,18 @@ async function handleFetch(request, env, ctx) {
         const report = game === 'tone' ? await queryToneAnalytics(env, { days, source }) : await queryBusinessAnalytics(env, { days, source, scope });
         return new Response(JSON.stringify(report), { headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } });
       } catch (error) { return errRes(corsHeaders, 503, error.message); }
+    }
+    if (inlineGameDetails && request.method === 'GET') {
+      const headers = { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' };
+      const authError = await requireJwt(request, env, headers);
+      if (authError) return authError;
+      const days = Number(url.searchParams.get('days') || 7);
+      const page = Number(url.searchParams.get('page') || 1);
+      if (![7, 14, 30].includes(days) || !Number.isSafeInteger(page) || page < 1 || page > 10000 || [...url.searchParams.keys()].some(key => !['days', 'page'].includes(key))) {
+        return errRes(headers, 400, '잘못된 조회 조건입니다.');
+      }
+      if (!(await rateLimitCheck(env, `analytics-game-details:${clientIp(request)}`, 18, 60))) return errRes(headers, 429, '잠시 후 다시 조회해주세요.');
+      return new Response(JSON.stringify(await queryToneAnalyticsDetails(env, { days, page })), { headers });
     }
     if (url.pathname === '/analytics/operations' && request.method === 'GET') {
       const authError = await requireJwt(request, env, corsHeaders);

@@ -446,14 +446,18 @@ async function googleToken(nonce, overrides = {}) {
     .setIssuedAt().setExpirationTime(overrides.exp || '5m').sign(googlePrivate);
 }
 function mockGoogle(token) {
-  vi.stubGlobal('fetch', vi.fn(async url => {
-    if (String(url) === 'https://oauth2.googleapis.com/token') return Response.json({ id_token: token });
+  vi.stubGlobal('fetch', vi.fn(async (url, options) => {
+    if (String(url) === 'https://oauth2.googleapis.com/token') {
+      expect(options.redirect).toBe('manual');
+      return Response.json({ id_token: token });
+    }
     if (String(url) === 'https://www.googleapis.com/oauth2/v3/certs') return Response.json({ keys: [googlePublic] });
     throw new Error('Unexpected network access');
   }));
 }
 function mockKakao(email = 'kakao@example.invalid', { verified = true, valid = true } = {}) {
-  vi.stubGlobal('fetch', vi.fn(async url => {
+  vi.stubGlobal('fetch', vi.fn(async (url, options) => {
+    expect(options.redirect).toBe('manual');
     if (String(url) === 'https://kauth.kakao.com/oauth/token') return Response.json({ access_token: 'fixture-only-token' });
     if (String(url) === 'https://kapi.kakao.com/v2/user/me') return Response.json({ id: 123456789, kakao_account:
       { email, is_email_verified: verified, is_email_valid: valid, profile: { nickname: '카카오 닉네임' } } });

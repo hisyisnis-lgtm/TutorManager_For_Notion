@@ -690,12 +690,12 @@ async function socialIdentity(env, provider, code, state) {
   const body = new URLSearchParams({ grant_type: 'authorization_code', code, client_id: config.clientId, redirect_uri: state.callback_uri });
   if (config.clientSecret) body.set('client_secret', config.clientSecret);
   const response = await fetch(provider === 'google' ? 'https://oauth2.googleapis.com/token' : 'https://kauth.kakao.com/oauth/token',
-    { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body, signal: AbortSignal.timeout(10_000) });
+    { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
   if (!response.ok) return null;
   const token = await response.json();
   if (provider === 'google') return verifySiteGoogleIdentity(token.id_token, config.clientId, state.nonce_hash, env.SITE_SESSION_SECRET);
   if (typeof token.access_token !== 'string') return null;
-  const profile = await fetch('https://kapi.kakao.com/v2/user/me', { headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(10_000) });
+  const profile = await fetch('https://kapi.kakao.com/v2/user/me', { headers: { Authorization: `Bearer ${token.access_token}` }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
   if (!profile.ok) return null;
   const data = await profile.json();
   if (!(Number.isSafeInteger(data.id) && data.id > 0)) return null;
