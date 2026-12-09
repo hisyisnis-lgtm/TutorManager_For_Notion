@@ -1,9 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
 import { buildSpecialClassSchemaPlan, buildSpecialPaymentSchemaPlan, checkSpecialClassSchema, checkSpecialPaymentSchema } from './specialPaymentSchema.js';
 
-const snapshot = () => JSON.parse(readFileSync(new URL('../../03_data/notion_schema/수강료_결제_내역.json', import.meta.url), 'utf8'));
-function prepared(schema = snapshot()) {
+// Synthetic snapshots model the schema before the special-payment fields were added.
+const formula = expression => ({ type: 'formula', expression });
+const paymentSnapshot = () => ({ properties: {
+  타이틀: { type: 'title' },
+  학생: { type: 'dual_property' },
+  '수업 종류': { type: 'dual_property' },
+  전화번호: { type: 'phone_number' },
+  메모: { type: 'rich_text' },
+  '시간 회차': { type: 'number' },
+  '실제 결제 금액': { type: 'number', id: 'A%5C~%5D' },
+  '환불 금액': { type: 'number' },
+  결제일: { type: 'date' },
+  '결제 금액': formula('prop("시간당 단가") * prop("시간 회차")'),
+  미수금: formula('prop("결제 금액") - prop("실제 결제 금액")'),
+  '유효 시간 회차': formula('if(prop("환불 금액") > 0,\n  0, prop("시간 회차"))'),
+  '결제 상태': formula('if(prop("미수금") == 0, "완료", "미완료 (잔액 확인)")'),
+  '미입력 항목': formula('if(empty(prop("학생")), "학생, ", "") + if(empty(prop("결제일")), "결제일", "")'),
+  '1인 결제 금액': formula('prop("결제 금액")'),
+  '시간 회차 금액': formula('prop("시간당 단가")'),
+  '1인 미수금': formula('prop("1인 결제 금액") - prop("실제 결제 금액")'),
+} });
+
+function prepared(schema = paymentSnapshot()) {
   const plan = buildSpecialPaymentSchemaPlan(schema);
   for (const [name, value] of Object.entries(plan.patch.properties)) {
     const type = Object.keys(value)[0];
@@ -14,7 +34,7 @@ function prepared(schema = snapshot()) {
 
 describe('special payment schema contract', () => {
   it('plans four additive fields and preserves every legacy formula byte-for-byte in ELSE', () => {
-    const schema = snapshot(), original = structuredClone(schema), plan = buildSpecialPaymentSchemaPlan(schema);
+    const schema = paymentSnapshot(), original = structuredClone(schema), plan = buildSpecialPaymentSchemaPlan(schema);
     expect(plan.ready).toBe(false); expect(plan.readyAfterApply).toBe(true); expect(plan.blockers).toEqual([]);
     expect(plan.propertyChanges).toHaveLength(4); expect(plan.formulaChanges).toHaveLength(8);
     for (const change of plan.formulaChanges) expect(change.after.endsWith(`, ${change.before})`)).toBe(true);
@@ -33,7 +53,7 @@ describe('special payment schema contract', () => {
     expect(buildSpecialPaymentSchemaPlan(schema).patch.properties).toEqual({});
   });
   it('preserves website snapshot references and existing select choices', () => {
-    const schema = snapshot();
+    const schema = paymentSnapshot();
     schema.properties['결제 금액'].expression = 'if(empty(prop("결제 당시 단가")), prop("시간당 단가"), prop("결제 당시 단가")) * prop("시간 회차")';
     schema.properties['결제 구분'] = { type: 'select', select: { options: [{ id: 'old', name: '다른 기존 구분', color: 'blue' }] } };
     const plan = buildSpecialPaymentSchemaPlan(schema);
@@ -53,7 +73,7 @@ describe('special payment schema contract', () => {
   it('accepts the actual Notion canonical grouping of the special overpayment status', () => {
     const schema = prepared();
     schema.properties['결제 구분'].id = 'L%3E%5Ce'; schema.properties['특강 금액'].id = 'kXQ%40';
-    const reference = id => `{{notion:block_property:${id}:00000000-0000-0000-0000-000000000000:14eff8a8-21f5-4252-9b05-cf83dd5e2581}}`;
+    const reference = id => `{{notion:block_property:${id}:00000000-0000-0000-0000-000000000000:00000000-0000-4000-8000-000000000001}}`;
     const kind = reference('L%3E%5Ce'), actual = reference('A%5C~%5D'), flat = reference('kXQ%40');
     schema.properties['결제 상태'].formula.expression = `if(${kind} == "특강", if(${actual} > ${flat}, ("⚠️초과금 → " + format(${actual} - ${flat})) + "원", if(${actual} == ${flat}, "🟢완료", if(${actual} == 0, "🔴미결제", "🔴미완료"))), "기존 상태 수식 보존")`;
     expect(checkSpecialPaymentSchema(schema)).toEqual({ ok: true, errors: [] });
@@ -81,7 +101,16 @@ describe('special payment schema contract', () => {
 });
 
 describe('special class catalog schema contract', () => {
-  const catalog = () => JSON.parse(readFileSync(new URL('../../03_data/notion_schema/수업_유형_설정.json', import.meta.url), 'utf8'));
+  const catalog = () => ({ properties: {
+    타이틀: { type: 'title' },
+    '1인 단가': { type: 'number' },
+    '시간(분)': { type: 'number' },
+    '수업 유형': { type: 'select', options: [
+      { id: 'one-on-one', name: '1:1', color: 'blue' },
+      { id: 'two-on-one', name: '2:1', color: 'green' },
+      { id: 'group', name: '그룹', color: 'purple' },
+    ] },
+  } });
   it('adds a special option and date while preserving every existing option', () => {
     const schema = catalog(), original = structuredClone(schema), plan = buildSpecialClassSchemaPlan(schema);
     expect(plan.ready).toBe(false); expect(plan.readyAfterApply).toBe(true); expect(plan.blockers).toEqual([]);

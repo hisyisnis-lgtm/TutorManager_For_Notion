@@ -1,6 +1,6 @@
 import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
 import worker from '../src/index.js';
 import { signTypedToken } from '../lib/auth.js';
 import { localD1 } from './helpers/localD1.js';
@@ -71,10 +71,7 @@ async function expectRejected(response) {
 
 beforeEach(async () => {
   database = localD1(); calls = []; background = [];
-  database.sqlite.exec(readFileSync(new URL('../migrations/0011_student_app_access.sql', import.meta.url), 'utf8'));
-  // The signed student fixture is explicitly allowed; production still defaults to denial.
-  database.sqlite.prepare('INSERT INTO student_app_access(student_id,allowed,revision,granted_at,granted_by,last_operation_id) VALUES(?,1,1,?,?,?)')
-    .run(STUDENT.replaceAll('-', ''), new Date().toISOString(), 'fixture-teacher', 'fixture-notice-grant');
+  allowSyntheticStudentApps(database, [STUDENT]);
   env = { GAME_DB: database.db, JWT_SECRET: SECRET, NOTION_TOKEN: 'synthetic-notion-token' };
   teacherToken = await teacherSession(env, 600);
   studentToken = await signTypedToken(SECRET, 'student', `personal:${CODE}`, 600);
