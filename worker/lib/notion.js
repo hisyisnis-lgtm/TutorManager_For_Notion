@@ -78,6 +78,7 @@ export function makeNotion(notionToken, { backoffMs = NOTION_BACKOFF_MS, strict 
       try {
         res = await fetch(`https://api.notion.com/v1${path}`, {
           method,
+          redirect: 'manual',
           headers: {
             Authorization: `Bearer ${notionToken}`,
             'Notion-Version': '2022-06-28',
@@ -96,6 +97,11 @@ export function makeNotion(notionToken, { backoffMs = NOTION_BACKOFF_MS, strict 
         }
         await new Promise(r => setTimeout(r, backoffMs[attempt]));
         continue;
+      }
+
+      if (res.status >= 300 && res.status < 400) {
+        await res.body?.cancel().catch(() => {});
+        throw new NotionResponseError(502);
       }
 
       if (res.status === 429) {

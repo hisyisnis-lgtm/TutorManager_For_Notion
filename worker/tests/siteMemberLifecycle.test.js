@@ -59,7 +59,7 @@ function shop(status = 'paid', shipping = 'delivered') {
 beforeEach(async () => {
   sqlite = new DatabaseSync(':memory:'); sqlite.exec('PRAGMA foreign_keys=ON');
   for (const file of readdirSync(new URL('../migrations/', import.meta.url)).filter(f => /^\d{4}.*\.sql$/.test(f)).sort()) sqlite.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
-  db = adapter(sqlite); env = { GAME_DB: db, SITE_ORIGIN: ORIGIN, SITE_ENVIRONMENT: 'development', SITE_ADMIN_ENABLED: 'true',
+  db = adapter(sqlite); env = { GAME_DB: db, SITE_ORIGIN: ORIGIN, SITE_ENVIRONMENT: 'development', SITE_ADMIN_ENABLED: 'true', STAFF_MFA_REQUIRED: 'false',
     AUTH_PASSWORD: 'fixture-password', JWT_SECRET: 'fixture-jwt', SITE_SESSION_SECRET: 'fixture-lifecycle-secret-32-characters', NOTION_TOKEN: 'fixture' };
   beforeBatch = null; session = null; notionFail = false; vip = true; queryCount = 0;
   objects = new Map(); objectWrites = 0; storageFail = false;

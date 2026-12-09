@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNtfyClient, sendAlert } from '../../01_automation/notion_utils.mjs';
@@ -31,22 +32,74 @@ beforeEach(() => {
 afterEach(() => { local?.close(); local = null; vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe('all ntfy publishing requires credentials', () => {
-  it('redacts all diagnostic text fields before first-party student errors reach alert delivery', async () => {
+  it('keeps a critical alert for an unexpected Worker failure without exposing its error text or stack', async () => {
+    const env = { NTFY_TOPIC_CRITICAL: 'private-fixture', NTFY_TOKEN: fakeKey };
+    // Simulate a server configuration failure during an ordinary student request.
+    Object.defineProperty(env, 'SITE_ORIGIN', { get() { throw new Error('합성 수업생 파일 조회 오류'); } });
+    guardWorkerFetch();
+    const work = [];
+    const response = await worker.fetch(new Request('https://worker.test/api/site/student-app/classes', {
+      headers: { Origin: 'http://localhost:5173' },
+    }), env, { waitUntil: promise => work.push(promise) });
+    expect(response.status).toBe(500);
+    await Promise.all(work);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toMatchObject({
+      title: '🚨 Worker 에러 (GET 학생앱)', message: '서버 처리 오류', priority: 5,
+    });
+    expect(console.error).toHaveBeenCalledWith('[unhandled]', 'GET', '학생앱', '서버 처리 오류');
+    expect(JSON.stringify([...console.error.mock.calls, ...console.log.mock.calls])).not.toContain('합성 수업생');
+  });
+
+  it.each(['class', 'student'])('keeps the signed Notion %s title update without logging student data', async kind => {
+    const classDB = '314838fa-f2a6-81bc-8b67-d9e1c8fb7ecb';
+    const studentDB = '314838fa-f2a6-8143-a6c7-e59c50f3bbdb';
+    const classPage = '88888888-8888-4888-8888-888888888888';
+    const studentPage = '22222222-2222-4222-8222-222222222222';
+    const studentName = '합성 수업생';
+    const classResult = { id: classPage, properties: { 학생: { relation: [{ id: studentPage }] } } };
+    const env = { NOTION_WEBHOOK_SECRET: 'isolated-notion-webhook-key', NOTION_TOKEN: 'isolated-notion-key' };
+    const updates = [];
+    fetch.mockImplementation(async (value, options) => {
+      expect(new URL(value).origin).toBe('https://api.notion.com');
+      const path = new URL(value).pathname;
+      if (options.method === 'PATCH' && path === `/v1/pages/${classPage}`) {
+        updates.push(JSON.parse(options.body).properties.제목.title[0].text.content);
+        return Response.json(classResult);
+      }
+      if (path === `/v1/pages/${classPage}`) return Response.json(classResult);
+      if (path === `/v1/pages/${studentPage}`) return Response.json({ properties: { 이름: { title: [{ plain_text: studentName }] } } });
+      if (path === `/v1/databases/${classDB}/query`) return Response.json({ results: [classResult] });
+      throw new Error('Unexpected isolated endpoint');
+    });
+    const body = JSON.stringify({ type: kind === 'class' ? 'page.created' : 'page.properties_updated',
+      data: { parent: { id: kind === 'class' ? classDB : studentDB } }, entity: { id: kind === 'class' ? classPage : studentPage } });
+    const signature = createHmac('sha256', env.NOTION_WEBHOOK_SECRET).update(body).digest('hex');
+    const work = [];
+    const response = await worker.fetch(new Request('https://worker.test/notion-webhook', {
+      method: 'POST', body, headers: { 'Content-Type': 'application/json', 'X-Notion-Signature': `v0=${signature}` },
+    }), env, { waitUntil: promise => work.push(promise) });
+    expect(response.status).toBe(200);
+    await Promise.all(work);
+    expect(updates).toEqual([studentName]);
+    expect(JSON.stringify([...console.error.mock.calls, ...console.log.mock.calls])).not.toContain(studentName);
+  });
+
+  it('summarizes first-party student diagnostics without forwarding free-form fields', async () => {
     local = localD1();
     const env = { GAME_DB: local.db, JWT_SECRET: 'test-store-key', SITE_ORIGIN: 'https://site.fixture.invalid',
       NTFY_TOPIC_WARN: 'private-fixture', NTFY_TOKEN: fakeKey };
     guardWorkerFetch();
     const response = await worker.fetch(new Request('https://worker.test/api/site/error-log', {
       method: 'POST', headers: { Origin: env.SITE_ORIGIN, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: 'password="synthetic multi word"', source: '/script.js?token=source-secret',
-        stack: 'Bearer stack-secret', url: 'https://site.fixture.invalid/personal/ABCDEFGH12345678?code=url-secret',
-        studentToken: 'NEVERSENDSTUDENT', userAgent: 'email@fixture.invalid' }),
+      body: JSON.stringify({ message: '숙제 제출 실패: 합성 과제 파일', source: '/script.js?tab=student',
+        stack: 'isolated stack', url: 'https://site.fixture.invalid/personal/example?tab=homework',
+        studentName: '합성 학생', userAgent: 'isolated agent' }),
     }), env, { waitUntil: promise => promise.catch(() => {}) });
     expect(response.status).toBe(200);
     expect(fetch).toHaveBeenCalledOnce();
     const payload = JSON.parse(fetch.mock.calls[0][1].body);
-    expect(payload.message).not.toMatch(/synthetic multi word|source-secret|stack-secret|url-secret|NEVERSENDSTUDENT|ABCDEFGH12345678|email@fixture/);
-    expect(payload.message).toContain('[redacted]');
+    expect(payload.message).toBe('📍 학생앱\n💬 숙제 제출 오류');
     expect(fetch.mock.calls[0][0]).toBe('https://ntfy.sh');
   });
   it('legacy automation client and every alert level attach authentication', async () => {
@@ -80,7 +133,7 @@ describe('all ntfy publishing requires credentials', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0][0]).toBe('https://ntfy.sh');
     expect(JSON.parse(fetch.mock.calls[0][1].body).topic).toBe('private-warn');
-    expect(JSON.parse(fetch.mock.calls[0][1].body).message).toContain('isolated error');
+    expect(JSON.parse(fetch.mock.calls[0][1].body).message).toBe('📍 앱 화면\n💬 앱 오류');
     expect(fetch.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${fakeKey}`);
     expect(fetch.mock.calls[0][1].redirect).toBe('manual');
     fetch.mockClear();
@@ -109,7 +162,7 @@ describe('all ntfy publishing requires credentials', () => {
     expect(console.log).not.toHaveBeenCalledWith('[ntfy] 발송 성공');
     expect(JSON.stringify([...console.error.mock.calls, ...console.log.mock.calls])).not.toMatch(/private-redirect-body|redirect.fixture|fake-notification-key/);
   });
-  it('Worker restores detailed alerts to public topics while retaining student token masking and log privacy', async () => {
+  it('publishes a fixed diagnostic summary even when a topic is public', async () => {
     local = localD1();
     const env = { GAME_DB: local.db, JWT_SECRET: 'test-store-key', NTFY_TOPIC_WARN: 'public-fixture', NTFY_TOKEN: fakeKey };
     fetch.mockImplementation(async url => url === 'https://ntfy.sh/v1/account'
@@ -117,7 +170,7 @@ describe('all ntfy publishing requires credentials', () => {
       : Response.json({ id: 'notification-id' }));
     guardWorkerFetch();
     const response = await worker.fetch(new Request('https://worker.test/error-log', {
-      method: 'POST', headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' }, body: JSON.stringify({ message: 'private-client-diagnostic 김학생 01012345678 50000원 /personal/SECRETCODE', source: 'https://attacker.invalid/leak', url: 'https://app.test/personal/SECRETCODE' }),
+      method: 'POST', headers: { Origin: 'http://localhost:5173', 'Content-Type': 'application/json' }, body: JSON.stringify({ message: 'private-client-diagnostic 김학생 01012345678 50000원', source: 'https://external.fixture.invalid/script.js', url: 'http://localhost:5173/#/payments/fixture' }),
     }), env, { waitUntil: promise => promise.catch(() => {}) });
     expect(response.status).toBe(200);
     expect(fetch).toHaveBeenCalledTimes(1);
@@ -125,14 +178,14 @@ describe('all ntfy publishing requires credentials', () => {
     const payload = JSON.parse(fetch.mock.calls[0][1].body);
     expect(payload).toEqual({
       topic: 'public-fixture', title: '⚠️ PWA 클라이언트 에러',
-      message: '📍 https://app.test/personal/SECR...CODE\n💬 private-client-diagnostic 김학생 [phone] 50000원 /personal/SECR...CODE\n📄 https://attacker.invalid/leak\n🌐 ',
+      message: '📍 결제 관리\n💬 앱 오류',
       priority: 3, tags: ['warning', 'client'],
     });
     expect(fetch.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${fakeKey}`);
     expect(fetch.mock.calls[0][1].redirect).toBe('manual');
-    expect(payload.message).not.toMatch(/SECRETCODE|never-log-secret|01012345678/);
+    expect(payload.message).not.toMatch(/김학생|50000원|never-log-secret|01012345678/);
     expect(await response.text()).not.toMatch(/public-fixture|private-client-diagnostic|fake-notification-key/);
-    expect(JSON.stringify([...console.error.mock.calls, ...console.log.mock.calls])).not.toMatch(/public-fixture|private-client-diagnostic|김학생|01012345678|SECRETCODE|never-log-secret/);
+    expect(JSON.stringify([...console.error.mock.calls, ...console.log.mock.calls])).not.toMatch(/public-fixture|private-client-diagnostic|김학생|01012345678|never-log-secret/);
   });
   it('stores consultation details in Notion and sends only static notices through GitHub and Kakao', async () => {
     local = localD1();

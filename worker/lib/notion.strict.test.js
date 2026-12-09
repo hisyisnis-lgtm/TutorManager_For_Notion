@@ -32,6 +32,16 @@ describe('strict Notion responses for notice and booking', () => {
     await expect(strict()('POST', '/databases/fixture/query', {})).resolves.toEqual(empty);
   });
 
+  it('rejects an upstream redirect on both Notion helper modes', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 307, headers: { Location: '/v1/pages' } }));
+    vi.stubGlobal('fetch', fetch);
+    for (const notion of [strict(), makeNotion('synthetic-only')]) {
+      await expect(notion('POST', '/pages', {})).rejects.toMatchObject({ status: 502 });
+    }
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledWith('https://api.notion.com/v1/pages', expect.objectContaining({ redirect: 'manual' }));
+  });
+
   it('keeps the existing transient retry schedule and accepts recovery', async () => {
     const fetch = vi.fn().mockResolvedValueOnce(new Response('temporary', { status: 503 }))
       .mockResolvedValueOnce(Response.json({ object: 'error' }, { status: 429 }))

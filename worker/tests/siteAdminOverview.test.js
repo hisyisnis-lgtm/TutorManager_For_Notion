@@ -33,6 +33,7 @@ beforeEach(() => {
   local.sqlite.prepare("INSERT INTO site_members(id,member_code,customer_key,provider,created_at,updated_at) VALUES('member','MEMBER','CUSTOMER','google',?,?)").run(OLD, AT);
   local.sqlite.prepare("INSERT INTO site_shop_products(slug,name,product_type,price,created_at,updated_at) VALUES('physical','private product name','physical',10000,?,?)").run(OLD, AT);
   env = { GAME_DB: local.db, SITE_ORIGIN: ORIGIN, SITE_ADMIN_ENABLED: 'true', AUTH_PASSWORD: 'fixture-admin-password',
+    SITE_ENVIRONMENT: 'development', STAFF_MFA_REQUIRED: 'false',
     JWT_SECRET: 'fixture-overview-security-secret', SITE_SESSION_SECRET: 'fixture-overview-session-secret-32-characters' };
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('External network denied'); }));
   vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -73,7 +73,7 @@ beforeEach(async () => {
   for (const migration of ['0011_student_app_access.sql', '0014_site_admin_sessions.sql']) {
     local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   }
-  env = fixturePhoneEnvironment({ GAME_DB: local.db, SITE_ENVIRONMENT: 'development', SITE_ORIGIN: ORIGIN,
+  env = fixturePhoneEnvironment({ GAME_DB: local.db, SITE_ENVIRONMENT: 'development', SITE_ORIGIN: ORIGIN, STAFF_MFA_REQUIRED: 'false',
     SITE_SESSION_SECRET: 'synthetic-student-site-session-secret32', SITE_PASSWORD_SECRET: 'synthetic-student-password-pepper-32',
     JWT_SECRET: 'synthetic-student-teacher-secret', SITE_ADMIN_ENABLED: 'true', AUTH_PASSWORD: PASSWORD,
     SITE_EMAIL_FROM: 'sender@fixture.invalid', SITE_EMAIL: { send: async message => { mail.push(message); return { messageId: 'fixture' }; } },

@@ -170,7 +170,8 @@ describe('staff login with production routes and isolated fixtures', () => {
   });
 
   it('closes legacy teacher password and administrator password and phone paths when enforcement starts', async () => {
-    delete env.STAFF_MFA_REQUIRED;
+    env.SITE_ENVIRONMENT = 'development';
+    env.STAFF_MFA_REQUIRED = 'false';
     const passwordOnly = await teacherLogin({ password: PASSWORD });
     const { token } = await passwordOnly.json();
     expect(passwordOnly.status).toBe(200);
@@ -190,6 +191,21 @@ describe('staff login with production routes and isolated fixtures', () => {
     expect(await (await admin('/session', { session: oldAdmin })).json()).toMatchObject({ authenticated: true, expiresAt: oldAdmin.expiresAt });
     expect(teacherCount()).toBe(1);
     expect(adminCount()).toBe(1);
+  });
+
+  it.each([undefined, 'false'])('keeps both factors required in production with MFA override %s', async override => {
+    env.SITE_ENVIRONMENT = 'production';
+    if (override === undefined) delete env.STAFF_MFA_REQUIRED;
+    else env.STAFF_MFA_REQUIRED = override;
+    const anonymous = await sessionFrom(await admin('/session'));
+    expect(anonymous.staffMfaRequired).toBe(true);
+    expect(anonymous.phoneLoginAvailable).toBe(false);
+    expect((await teacherLogin({ password: PASSWORD })).status).toBe(403);
+    expect((await adminLogin(anonymous, { password: PASSWORD })).status).toBe(403);
+    expect((await admin('/auth/phone/request', { session: anonymous, body: { phone: PHONE } })).status).toBe(403);
+    expect(fetch).not.toHaveBeenCalled();
+    const challenge = await challengeFrom(await teacherLogin(startBody));
+    expect((await teacherLogin(challenge)).status).toBe(200);
   });
 
   it('fails closed without staff configuration or OTP persistence and after uncertain delivery', async () => {

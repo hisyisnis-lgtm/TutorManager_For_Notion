@@ -72,6 +72,7 @@ beforeEach(async () => {
     VALUES('${SLUG}','합성 예문노트','격리된 검수 전용 상품','physical',7000,3000,0,0,
       'synthetic-v1','합성 반품 안내','합성 배송 안내',1,50000,'2026-12-08','2026-12-08')`);
   env = { GAME_DB: local.db, SITE_ORIGIN: ORIGIN, SITE_SESSION_SECRET: SESSION_SECRET,
+    SITE_ENVIRONMENT: 'development', STAFF_MFA_REQUIRED: 'false',
     JWT_SECRET: 'synthetic-review-security-secret', SITE_ADMIN_ENABLED: 'true', AUTH_PASSWORD: 'Synthetic-admin-password42',
     SITE_PASSWORD_SECRET: PASSWORD_SECRET, SITE_NICEPAY_REVIEW_ENABLED: 'true',
     SITE_NICEPAY_REVIEW_PRODUCT_SLUG: SLUG, SITE_NICEPAY_MODE: 'live',

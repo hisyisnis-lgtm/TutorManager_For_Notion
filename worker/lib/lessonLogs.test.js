@@ -456,6 +456,17 @@ describe('manual lesson log interception and shared safeguards', () => {
     expect(result.body).toEqual(api.created[0]);
   });
 
+  it('일지 생성 전에 인증이 만료되어도 정상 재로그인 후 생성을 계속할 수 있다', async () => {
+    const api = mockNotion();
+    const authorizeWrite = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(401);
+    const input = { method: 'POST', body: createBody() };
+    expect((await manual({ ...input, authorizeWrite })).status).toBe(401);
+    expect(authorizeWrite).toHaveBeenCalledTimes(2);
+    expect(api.created).toHaveLength(0);
+    expect((await manual(input)).status).toBe(200);
+    expect(api.created).toHaveLength(1);
+  });
+
   it('자동 생성과 수동 생성이 동시에 요청되어도 한 번만 생성한다', async () => {
     const api = mockNotion();
     const promise = Promise.all([runLessonLogAutomation(env()), handleLessonLogRequest(env(), { method: 'POST', body: createBody() })]);

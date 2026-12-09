@@ -2,6 +2,7 @@ import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
 import { signTypedToken } from '../lib/auth.js';
+import { revokeTeacherSession } from '../lib/teacherSessions.js';
 
 const DB = '314838fa-f2a6-8154-935b-edd3d2fbea83';
 const SECRET = 'isolated-proxy-stream-jwt-secret';
@@ -66,6 +67,26 @@ describe('authenticated Notion proxy streaming', () => {
     expect(response.headers.has('Set-Cookie')).toBe(false);
     expect(response.headers.has('X-Upstream-Debug')).toBe(false);
     expect(await response.json()).toEqual({ results: [] });
+  });
+
+  it('reports an upstream redirect as a gateway error without forwarding it', async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 307, headers: { Location: '/v1/pages' } }));
+    vi.stubGlobal('fetch', fetch);
+    const response = await send();
+    expect(response.status).toBe(502);
+    expect(response.headers.has('Location')).toBe(false);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][1].redirect).toBe('manual');
+  });
+
+  it('stops the pending Notion retry when the teacher ends their session', async () => {
+    const fetch = vi.fn(async () => {
+      await revokeTeacherSession(env, token);
+      return new Response(null, { status: 429, headers: { 'Retry-After': '0' } });
+    });
+    vi.stubGlobal('fetch', fetch);
+    expect((await send()).status).toBe(401);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it('cancels each discarded 429 body and keeps final retry metadata', async () => {

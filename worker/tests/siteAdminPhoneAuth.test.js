@@ -35,6 +35,7 @@ beforeEach(() => {
   local.sqlite.exec(readFileSync(new URL('../migrations/0028_site_phone_auth.sql', import.meta.url), 'utf8')); local.sqlite.exec('COMMIT'); local.sqlite.exec(readFileSync(new URL('../migrations/0038_site_member_gender.sql', import.meta.url), 'utf8'));
   local.sqlite.exec(readFileSync(new URL('../migrations/0031_site_admin_phone_auth.sql', import.meta.url), 'utf8'));
   env = { GAME_DB: local.db, SITE_ORIGIN: ORIGIN, SITE_ADMIN_ENABLED: 'true', SITE_SESSION_SECRET: 'synthetic-admin-phone-secret-longer-than-32',
+    SITE_ENVIRONMENT: 'development', STAFF_MFA_REQUIRED: 'false',
     JWT_SECRET: 'synthetic-teacher-signing-key', AUTH_PASSWORD: 'synthetic-staff-password', SITE_PHONE_ENABLED: 'true',
     SOLAPI_API_KEY: 'synthetic-key', SOLAPI_API_SECRET: 'synthetic-secret', SOLAPI_SENDER: '01000000000',
     SITE_ADMIN_PHONE_ALLOWLIST: JSON.stringify([{ name: '합성 운영자 가', phone: PHONE }, { name: '합성 운영자 나', phone: OTHER }]) };

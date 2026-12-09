@@ -34,6 +34,26 @@ const VALID_TIMES = ['오전 (9-12시)', '오후 (12-18시)', '저녁 (18-21시)
 const VALID_CONCERNS = ['발음이 이상한 것 같아요', '배웠는데 막상 말이 안 나와요', '방향을 못 잡겠어요'];
 const VALID_REASONS = ['여행', '드라마&콘텐츠', '업무&비즈니스', '중국인 지인&가족', '그냥 관심이 생겨서', '기타 (직접 입력)'];
 
+const BookingDaySchema = z.string().refine(isCalendarDay, '실제 날짜를 선택해주세요.');
+export const BlockedDateSchema = z.object({
+  type: z.enum(['일회성', '반복']).nullish(),
+  days: z.array(z.enum(VALID_DAYS)).max(VALID_DAYS.length).nullish(),
+  start: BookingDaySchema.nullish(),
+  end: BookingDaySchema.nullish(),
+  memo: z.string().max(2000).nullish(),
+  blockedTimes: z.array(z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)).max(48).nullish(),
+}).superRefine(({ type, days, start, end }, ctx) => {
+  if (type === '반복' && !days?.length) {
+    ctx.addIssue({ code: 'custom', path: ['days'], message: '반복 요일을 선택해주세요.' });
+  }
+  if (type !== '반복' && !start) {
+    ctx.addIssue({ code: 'custom', path: ['start'], message: '날짜를 선택해주세요.' });
+  }
+  if (end && (!start || end < start)) {
+    ctx.addIssue({ code: 'custom', path: ['end'], message: '종료일은 시작일 이후여야 합니다.' });
+  }
+});
+
 export const ConsultSchema = z.object({
   name: z.string().trim().min(1, '이름은 필수입니다').max(50, '이름은 50자 이내로 입력해주세요'),
   phone: z.string().trim().refine(

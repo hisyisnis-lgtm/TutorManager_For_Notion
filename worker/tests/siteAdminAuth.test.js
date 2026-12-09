@@ -32,7 +32,7 @@ async function login(current) {
 }
 beforeEach(() => {
   local = siteD1(); local.sqlite.exec(readFileSync(new URL('../migrations/0014_site_admin_sessions.sql', import.meta.url), 'utf8'));
-  env = { GAME_DB: local.db, SITE_ORIGIN: ORIGIN, SITE_ADMIN_ENABLED: 'true',
+  env = { GAME_DB: local.db, SITE_ORIGIN: ORIGIN, SITE_ADMIN_ENABLED: 'true', SITE_ENVIRONMENT: 'development', STAFF_MFA_REQUIRED: 'false',
     SITE_SESSION_SECRET: 'synthetic-site-session-secret-32-characters', JWT_SECRET: 'synthetic-teacher-secret', AUTH_PASSWORD: PASSWORD };
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('External network denied'); }));
   vi.spyOn(console, 'error').mockImplementation(() => {});

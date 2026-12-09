@@ -1,20 +1,35 @@
 import { describe, expect, it } from 'vitest';
-import { redactClientError } from './clientErrorRedaction.js';
+import { ClientErrorSchema, summarizeClientError, summarizeWorkerError } from './clientErrorRedaction.js';
 
-describe('client diagnostic redaction', () => {
-  it('redacts credentials and personal identifiers in every diagnostic field', () => {
-    const message = 'Bearer synthetic-secret password="synthetic-password" auth_token=synthetic-auth ' +
-      'https://fixture.invalid/personal/ABCDEFGH12345678?code=synthetic-code user@fixture.invalid 010-1234-5678';
-    const redacted = redactClientError(message);
-    expect(redacted).not.toMatch(/synthetic-secret|synthetic-password|synthetic-auth|synthetic-code|ABCDEFGH12345678|user@fixture|010-1234/);
-    expect(redacted).toContain('[redacted]');
+describe('client diagnostic summary', () => {
+  it('accepts the legacy message-only body and the current scalar fields', () => {
+    expect(ClientErrorSchema.parse({ message: 'isolated fixture' })).toEqual({ message: 'isolated fixture' });
+    const body = { message: '숙제 제출 실패', source: '/app.js', lineno: 23, colno: null,
+      stack: 'isolated fixture', url: 'https://fixture.invalid/personal/', userAgent: 'fixture' };
+    expect(ClientErrorSchema.parse({ ...body, ignoredField: 'fixture' })).toEqual(body);
+    expect(ClientErrorSchema.safeParse({ ...body, message: ['unexpected array'] }).success).toBe(false);
+    expect(ClientErrorSchema.safeParse({ ...body, stack: 'a'.repeat(4097) }).success).toBe(false);
   });
-  it('preserves a useful route and error summary', () => {
-    expect(redactClientError('upload failed /personal/homework/fixture:23')).toContain('upload failed');
+  it('returns fixed labels for useful student diagnostics without retaining any field values', () => {
+    expect(summarizeClientError({ message: '숙제 제출 실패: 합성 과제 파일',
+      url: 'https://fixture.invalid/personal/homework/fixture?tab=details',
+      source: '/fixture.js', stack: 'fixture-stack', userAgent: 'fixture-agent' }, 'https://fixture.invalid'))
+      .toEqual({ area: '학생앱', category: '숙제 제출 오류' });
   });
-  it('does not leave the remainder of a quoted password or authentication header', () => {
-    expect(redactClientError('password="synthetic long password"')).not.toContain('long password');
-    expect(redactClientError('Authorization: Basic c3ludGhldGljOnBhc3M=')).not.toContain('c3ludGhldGlj');
-    expect(redactClientError('Cookie: first=one; second=two')).not.toMatch(/one|two/);
+  it('uses the requesting origin and recognizes both PWA hash routes and native game routes', () => {
+    expect(summarizeClientError({ url: 'https://fixture.invalid/#/payments/example' }, 'https://fixture.invalid'))
+      .toEqual({ area: '결제 관리', category: '앱 오류' });
+    expect(summarizeClientError({ url: 'https://other.invalid/payments' }, 'https://fixture.invalid'))
+      .toEqual({ area: '앱 화면', category: '앱 오류' });
+    expect(summarizeClientError({ message: 'Failed to fetch', url: 'capacitor://localhost/game/tone' }, 'capacitor://localhost'))
+      .toEqual({ area: '게임', category: '네트워크 오류' });
+  });
+  it('limits Worker and scheduled errors to known labels', () => {
+    const error = new DOMException('합성 모바일 로딩 오류', 'TimeoutError');
+    expect(summarizeWorkerError(error, new Request('https://fixture.invalid/api/site/student-app/classes?term=fixture')))
+      .toEqual({ area: '학생앱', category: '연결 시간 초과', method: 'GET' });
+    expect(summarizeWorkerError(error)).toEqual({ category: '연결 시간 초과' });
+    expect(summarizeWorkerError(new Error('합성 오류'), new Request('https://fixture.invalid/unclassified/fixture')))
+      .toEqual({ area: 'Worker 요청', category: '서버 처리 오류', method: 'GET' });
   });
 });

@@ -69,6 +69,7 @@ beforeEach(async () => {
   local = siteD1();
   local.sqlite.exec(readFileSync(new URL('../migrations/0014_site_admin_sessions.sql', import.meta.url), 'utf8'));
   env = { GAME_DB: local.db, SITE_ORIGIN: ORIGIN, SITE_ADMIN_ENABLED: 'true', AUTH_PASSWORD: PASSWORD,
+    SITE_ENVIRONMENT: 'development', STAFF_MFA_REQUIRED: 'false',
     SITE_SESSION_SECRET: 'synthetic-review-site-session-secret-32', SITE_PASSWORD_SECRET: 'synthetic-review-member-pepper-32-characters',
     JWT_SECRET: 'synthetic-review-teacher-secret', REVIEW_PASSWORD_SECRET: 'synthetic-guest-review-pepper' };
   teacher = await teacherSession(env, 600);

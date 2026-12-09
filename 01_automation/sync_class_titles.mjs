@@ -67,7 +67,6 @@ async function main() {
       },
     });
 
-    console.log(`  제목 설정: "${title}"`);
     updated++;
   }
 

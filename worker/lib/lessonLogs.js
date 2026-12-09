@@ -115,12 +115,19 @@ async function readJson(response) {
   try { return JSON.parse(text + decoder.decode()); } catch { fail('invalid-json'); }
 }
 
-function notionClient(env, { automation = false } = {}) {
+function notionClient(env, { automation = false, authorizeWrite } = {}) {
   let requests = 0;
+  const assertWriteAccess = async () => {
+    const status = await authorizeWrite?.();
+    if (status) fail('teacher-write-denied', { status });
+  };
   const request = async (method, path, body) => {
     if (requests >= MAX_REQUESTS) fail('request-budget');
     // 자동화는 PWA 요청과 예산을 공유하므로 초당 약 1.5회로 여유를 남긴다.
     if (requests) await new Promise(resolve => setTimeout(resolve, automation ? 650 : 350));
+    if (authorizeWrite && (method === 'PATCH' || (method === 'POST' && path === '/pages'))) {
+      await assertWriteAccess();
+    }
     requests++;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
@@ -152,7 +159,7 @@ function notionClient(env, { automation = false } = {}) {
     } finally { clearTimeout(timeout); }
   };
   // POST /pages는 응답을 잃어도 재전송하지 않는다. 다음 cron에서 relation 쿼리로 확인한다.
-  return { request, remaining: () => MAX_REQUESTS - requests };
+  return { request, assertWriteAccess, remaining: () => MAX_REQUESTS - requests };
 }
 
 async function acquireLease(db, owner, now, key = LEASE_KEY, ttl = LEASE_SECONDS) {
@@ -394,7 +401,7 @@ async function createForClass(env, notion, classId, { manualBody, now = Date.now
     catch (error) {
       if (error.committedId) {
         await saveClassState(env.GAME_DB, classId, owner, { ...pending, logId: error.committedId });
-      } else if ((error.status >= 400 && error.status < 500) || error.status === 529) {
+      } else if (error.code === 'teacher-write-denied' || (error.status >= 400 && error.status < 500) || error.status === 529) {
         // 명시적으로 거부된 요청은 저장되지 않았다. 5xx·네트워크·timeout은 모호하다.
         await saveClassState(env.GAME_DB, classId, owner, state);
       }
@@ -549,6 +556,8 @@ function responseError(status, message, retryAfter) {
 
 function requestError(error) {
   let status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 503;
+  if (error.code === 'teacher-write-denied') return responseError(status, status === 401
+    ? '로그인 상태가 만료되었습니다. 다시 로그인해주세요.' : '로그인 상태를 확인하지 못했습니다. 잠시 후 다시 시도해주세요.');
   // Notion 통합 토큰 장애를 PWA 로그인 만료로 처리하지 않는다.
   if (status === 401) status = 502;
   if (error.code === 'student-relation-mismatch') return responseError(400, '수업의 학생 정보와 일지의 학생 정보가 일치하지 않습니다.');
@@ -595,6 +604,7 @@ async function deleteLessonLog(env, notion, source, body) {
     }
     // 삭제가 실패하거나 응답을 잃어도 억제를 유지한다. 명시적 수동 생성만 해제한다.
     await renew(true);
+    await notion.assertWriteAccess();
     await suppressClasses(env.GAME_DB, ids, owner, current.id);
     await renew(true);
     const removed = page(await notion.request('PATCH', `/pages/${current.id}`, body));
@@ -607,15 +617,16 @@ async function deleteLessonLog(env, notion, source, body) {
 }
 
 /** 인증과 페이지/DB 권한 검사를 통과한 프록시 요청에만 호출한다. */
-export async function handleLessonLogRequest(env, { method, body, page: currentPage } = {}) {
+export async function handleLessonLogRequest(env, { method, body, page: currentPage, authorizeWrite } = {}) {
   const create = method === 'POST' && inDatabase({ parent: body?.parent }, LOG_DB_ID) && body?.properties?.['수업'] !== undefined;
   const remove = method === 'PATCH' && (body?.archived === true || body?.in_trash === true) && inDatabase(currentPage, LOG_DB_ID);
   if (!create && !remove) return null;
   try {
     if (!env.NOTION_TOKEN || !env.GAME_DB) fail('missing-binding');
+    const notion = notionClient(env, { authorizeWrite });
+    await notion.assertWriteAccess();
     const wait = await cooldown(env.GAME_DB);
     if (wait) return responseError(429, 'Notion 요청이 많아 잠시 대기하고 있습니다. 잠시 후 다시 시도해주세요.', wait);
-    const notion = notionClient(env);
     if (remove) return await deleteLessonLog(env, notion, currentPage, body);
     if (body.archived || body.in_trash || body.properties['수업']?.has_more) fail('invalid-create-body', { status: 400 });
     const classes = relation(body.properties['수업']);

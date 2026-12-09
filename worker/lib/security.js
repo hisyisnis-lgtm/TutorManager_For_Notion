@@ -1,5 +1,18 @@
 // 보안 유틸 — 순수 함수 (외부 의존성 없음, 테스트 가능)
 
+const REVIEW_PAGE_ORIGINS = new Set(['https://blog.naver.com', 'https://m.blog.naver.com']);
+const REVIEW_IMAGE_ORIGIN = 'https://blogthumb.pstatic.net';
+
+// The public preview service only fetches the first-party website's Naver review sources.
+export function reviewPreviewUrl(raw, kind, base) {
+  if (typeof raw !== 'string' || !raw || raw.length > 2048) return null;
+  let url;
+  try { url = new URL(raw, base); } catch { return null; }
+  if (url.username || url.password) return null;
+  if (kind === 'image' ? url.origin !== REVIEW_IMAGE_ORIGIN : !REVIEW_PAGE_ORIGINS.has(url.origin)) return null;
+  return url;
+}
+
 /**
  * SSRF 방어. og-proxy류에서 사용자가 보낸 URL을 fetch하기 전에 호출.
  * 내부망/메타데이터/loopback으로의 우회 호출을 차단한다.

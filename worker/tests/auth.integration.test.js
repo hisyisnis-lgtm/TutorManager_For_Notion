@@ -26,7 +26,8 @@ const request = (path, { token, body, origin = ORIGIN, method = body ? 'POST' : 
 
 beforeEach(() => {
   local = localD1(); allowSyntheticStudentApps(local, [STUDENT]);
-  env = { GAME_DB: local.db, JWT_SECRET: SECRET, AUTH_PASSWORD: 'test-teacher-password', GAME_GOOGLE_CLIENT_ID: 'test-google-client', NOTION_TOKEN: 'test-notion-token' };
+  env = { GAME_DB: local.db, JWT_SECRET: SECRET, AUTH_PASSWORD: 'test-teacher-password', GAME_GOOGLE_CLIENT_ID: 'test-google-client',
+    NOTION_TOKEN: 'test-notion-token', SITE_ENVIRONMENT: 'development', STAFF_MFA_REQUIRED: 'false' };
   studentPhone = ORIGINAL_PHONE;
   vi.stubGlobal('fetch', vi.fn(async (raw, init = {}) => {
     const url = new URL(raw);

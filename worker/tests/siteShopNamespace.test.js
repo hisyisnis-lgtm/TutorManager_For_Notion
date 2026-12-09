@@ -74,6 +74,7 @@ describe('administrator namespace through the actual Worker entry point', () => 
     }
     mail = []; r2 = { put: vi.fn(), get: vi.fn(), head: vi.fn(), delete: vi.fn() };
     adminEnv = fixturePhoneEnvironment({ ...env, GAME_DB: local.db, SITE_ADMIN_ENABLED: 'true', AUTH_PASSWORD: password,
+      SITE_ENVIRONMENT: 'development', STAFF_MFA_REQUIRED: 'false',
       JWT_SECRET: 'synthetic-namespace-teacher-secret', SITE_PASSWORD_SECRET: 'synthetic-member-password-pepper-32-characters',
       SITE_EMAIL_FROM: 'sender@fixture.invalid', SITE_EMAIL: { send: async message => { mail.push(message); return { messageId: 'synthetic' }; } }, SITE_SHOP_FILES: r2 });
     vi.spyOn(console, 'error').mockImplementation(() => {});

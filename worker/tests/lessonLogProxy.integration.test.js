@@ -2,6 +2,7 @@ import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { signTypedToken } from '../lib/auth.js';
 import { localD1 } from './helpers/localD1.js';
+import { revokeTeacherSession } from '../lib/teacherSessions.js';
 
 // Only the coordinator is intercepted: JWT, CORS, body validation and Notion
 // ownership checks run through the production Worker without any live network.
@@ -100,7 +101,7 @@ describe('인증된 Notion 프록시는 수업 일지 쓰기를 공유 조정자
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(archivedPage);
     expectProtected(response);
-    expect(handleLessonLogRequest).toHaveBeenCalledExactlyOnceWith(env, { method: 'PATCH', body, page: currentPage });
+    expect(handleLessonLogRequest).toHaveBeenCalledExactlyOnceWith(env, { method: 'PATCH', body, page: currentPage, authorizeWrite: expect.any(Function) });
     expect(calls).toEqual([{ host: 'api.notion.com', path: `/v1/pages/${LOG}`, method: 'GET' }]);
   });
 
@@ -110,7 +111,7 @@ describe('인증된 Notion 프록시는 수업 일지 쓰기를 공유 조정자
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject(body);
     expectProtected(response);
-    expect(handleLessonLogRequest).toHaveBeenCalledExactlyOnceWith(env, { method: 'PATCH', body, page: currentPage });
+    expect(handleLessonLogRequest).toHaveBeenCalledExactlyOnceWith(env, { method: 'PATCH', body, page: currentPage, authorizeWrite: expect.any(Function) });
     expect(calls.map(call => call.method)).toEqual(['GET', 'PATCH']);
     expect(calls[1].body).toEqual(body);
   });
@@ -134,6 +135,18 @@ describe('인증된 Notion 프록시는 수업 일지 쓰기를 공유 조정자
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(currentPage);
     expect(handleLessonLogRequest).not.toHaveBeenCalled();
+    expect(calls.map(call => call.method)).toEqual(['GET']);
+  });
+
+  it('일지 속성을 읽는 중 강사 세션이 종료되면 수정 요청을 보내지 않는다', async () => {
+    const notionFetch = fetch.getMockImplementation();
+    fetch.mockImplementationOnce(async (...args) => {
+      const response = await notionFetch(...args);
+      await revokeTeacherSession(env, teacher);
+      return response;
+    });
+    const response = await send(`/v1/pages/${LOG}`, { method: 'PATCH', body: { properties: {} } });
+    expect(response.status).toBe(401);
     expect(calls.map(call => call.method)).toEqual(['GET']);
   });
 

@@ -239,11 +239,13 @@ export async function expireReadySiteAttempts(env,orderId=null){
 }
 async function recordClosedAttempt(env,data,attempt,order){
   if(data?.approvedAt||!['ABORTED','EXPIRED','CANCELED'].includes(data?.status))return false;
-  if(data.orderId!==attempt.pg_order_id||data.mId!==env.SITE_TOSS_MERCHANT_ID||data.totalAmount!==order.amount||data.currency!=='KRW')throw new PgError('pg_closed_evidence_mismatch');
+  if(data.orderId!==attempt.pg_order_id||data.mId!==env.SITE_TOSS_MERCHANT_ID||data.totalAmount!==order.amount||data.currency!=='KRW'
+    ||attempt.pg_environment!==env.SITE_TOSS_MODE||(attempt.payment_key&&data.paymentKey!==attempt.payment_key))throw new PgError('pg_closed_evidence_mismatch');
   const state=data.status==='EXPIRED'?'expired':'failed';
   await env.GAME_DB.batch([env.GAME_DB.prepare(`UPDATE site_payment_attempts SET state=?2,lease_token=NULL,lease_until=NULL,updated_at=?3
     WHERE id=?1 AND state IN ('ready','confirming') AND NOT EXISTS(SELECT 1 FROM site_payments WHERE order_id=?4)`).bind(attempt.id,state,now(),order.id),
-    env.GAME_DB.prepare("UPDATE site_orders SET status=?2,updated_at=?3 WHERE id=?1 AND approved_at IS NULL AND EXISTS(SELECT 1 FROM site_payment_attempts WHERE id=?4 AND state=?2)").bind(order.id,state,now(),attempt.id)]);
+    env.GAME_DB.prepare(`UPDATE site_orders SET status=?2,updated_at=?3 WHERE id=?1 AND active_attempt_id=?4 AND approved_at IS NULL
+      AND status IN ('pending','confirming') AND EXISTS(SELECT 1 FROM site_payment_attempts WHERE id=?4 AND state=?2)`).bind(order.id,state,now(),attempt.id)]);
   return true;
 }
 async function attemptByPgId(db, id) {
@@ -271,36 +273,46 @@ async function confirmPayment(request, env, member, ctx) {
   if (!order) return error(404, '본인의 주문을 찾을 수 없습니다.');
   if (input.amount !== order.amount || (attempt.payment_key && attempt.payment_key !== input.paymentKey)) return error(409, '주문 결제 정보를 확인해주세요.');
   if (order.approved_at) return siteJson({ order: await orderDto(db, order), state: order.status });
-  if (['failed','expired'].includes(attempt.state)) return error(409, '종료된 결제 시도입니다. 주문에서 다시 시작해주세요.');
-  if(attempt.state==='ready'){
+  if (order.active_attempt_id !== attempt.id || ['failed','expired'].includes(attempt.state)) return error(409, '종료된 결제 시도입니다. 주문에서 다시 시작해주세요.');
+  let pending;
+  if(attempt.state==='ready' && !attempt.payment_key){
     const invoice=await db.prepare('SELECT expires_at FROM site_payment_requests WHERE id=?1').bind(order.request_id).first();
     if(!invoice||invoice.expires_at<=now()||Date.parse(attempt.created_at)+30*60*1000<=Date.now()){
-      await db.batch([db.prepare("UPDATE site_payment_attempts SET state='expired',updated_at=?2 WHERE id=?1 AND state='ready'").bind(attempt.id,now()),
-        db.prepare("UPDATE site_orders SET status='expired',updated_at=?2 WHERE id=?1 AND approved_at IS NULL AND EXISTS(SELECT 1 FROM site_payment_attempts WHERE id=?3 AND state='expired')").bind(order.id,now(),attempt.id)]);
+      await expireReadySiteAttempts(env,order.id);
       return error(410,'결제 시도 유효 기간이 지났습니다. 내 주문에서 다시 확인해주세요.');
+    }
+    // Persist a provider identifier only after a read-only lookup binds it to this attempt.
+    try { pending=await toss(env,'GET',`/v1/payments/${encodeURIComponent(input.paymentKey)}`); }
+    catch(failure){
+      return failure.definitive ? error(402,'결제 정보를 확인하지 못했습니다. 같은 주문에서 결제 상태를 확인해주세요.')
+        : error(503,'결제수단 확인을 잠시 완료하지 못했습니다. 같은 주문에서 다시 확인해주세요.');
+    }
+    if(!pending||pending.orderId!==attempt.pg_order_id||pending.paymentKey!==input.paymentKey||pending.mId!==env.SITE_TOSS_MERCHANT_ID
+      ||pending.totalAmount!==order.amount||pending.currency!=='KRW'||attempt.pg_environment!==env.SITE_TOSS_MODE){
+      return error(402,'결제 정보를 확인하지 못했습니다. 같은 주문에서 결제 상태를 확인해주세요.');
     }
   }
   const lease = crypto.randomUUID();
-  const claimed = await db.prepare(`UPDATE site_payment_attempts SET state='confirming',payment_key=?2,lease_token=?3,lease_until=?4,updated_at=?5
-    WHERE id=?1 AND state='ready' AND payment_key IS NULL RETURNING *`).bind(attempt.id,input.paymentKey,lease,unix()+30,now()).first();
+  const at=now(), cutoff=new Date(Date.parse(at)-30*60*1000).toISOString();
+  const claimed = pending && await db.prepare(`UPDATE site_payment_attempts SET state='confirming',payment_key=?2,lease_token=?3,lease_until=?4,updated_at=?5
+    WHERE id=?1 AND state='ready' AND payment_key IS NULL AND created_at>?6
+      AND EXISTS(SELECT 1 FROM site_orders o JOIN site_payment_requests r ON r.id=o.request_id
+        WHERE o.id=site_payment_attempts.order_id AND o.active_attempt_id=?1 AND o.approved_at IS NULL AND r.expires_at>?5)
+    RETURNING *`).bind(attempt.id,input.paymentKey,lease,unix()+30,at,cutoff).first();
   if (!claimed) {
+    if (pending) await expireReadySiteAttempts(env,order.id);
     if (attempt.payment_key) {
       try { const data=await toss(env,'GET',`/v1/payments/${encodeURIComponent(attempt.payment_key)}`);
         if(!await recordClosedAttempt(env,data,attempt,order))await recordSitePayment(env,data,attempt,order); }
       catch { /* Still unresolved: never ask the customer to charge again. */ }
     }
     const current = await orderById(db, order.id, member.id);
+    if (current.status==='expired') return error(410,'결제 시도 유효 기간이 지났습니다. 내 주문에서 다시 확인해주세요.');
+    if (!current.approved_at && (current.active_attempt_id !== attempt.id || current.status === 'failed')) return error(409, '종료된 결제 시도입니다. 주문에서 다시 시작해주세요.');
     return siteJson({ order: await orderDto(db,current), state: current.approved_at ? current.status : 'confirming' }, { status: current.approved_at ? 200 : 202 });
   }
   let approvalStarted=false,approvedObserved=false;
   try {
-    // Authentication in the PG UI has not charged the customer yet. Read the
-    // selected method before confirming so excluded methods cannot be captured.
-    const pending=await toss(env,'GET',`/v1/payments/${encodeURIComponent(input.paymentKey)}`);
-    if(pending.orderId!==claimed.pg_order_id||pending.paymentKey!==input.paymentKey||pending.mId!==env.SITE_TOSS_MERCHANT_ID
-      ||pending.totalAmount!==order.amount||pending.currency!=='KRW'||claimed.pg_environment!==env.SITE_TOSS_MODE){
-      throw new PgError('pg_preflight_mismatch',{definitive:true,status:400});
-    }
     if(['DONE','PARTIAL_CANCELED','CANCELED'].includes(pending.status)&&pending.approvedAt){
       approvedObserved=true;await recordSitePayment(env,pending,claimed,order);scheduleSync(ctx,env);
       const current=await orderById(db,order.id,member.id);return siteJson({order:await orderDto(db,current),state:current.status});
@@ -325,8 +337,9 @@ async function confirmPayment(request, env, member, ctx) {
     if (failure.definitive) {
       const recovered=await orderById(db,order.id,member.id);
       if(recovered.approved_at)return siteJson({order:await orderDto(db,recovered),state:recovered.status});
-      await db.batch([db.prepare("UPDATE site_payment_attempts SET state='failed',error_code='pg_declined',lease_token=NULL,lease_until=NULL,updated_at=?2 WHERE id=?1 AND state='confirming' AND NOT EXISTS(SELECT 1 FROM site_payments WHERE attempt_id=?1)").bind(attempt.id,now()),
-        db.prepare("UPDATE site_orders SET status='failed',updated_at=?2 WHERE id=?1 AND approved_at IS NULL").bind(order.id,now())]);
+      await db.batch([db.prepare("UPDATE site_payment_attempts SET state='failed',error_code='pg_declined',lease_token=NULL,lease_until=NULL,updated_at=?2 WHERE id=?1 AND state='confirming' AND lease_token=?3 AND NOT EXISTS(SELECT 1 FROM site_payments WHERE attempt_id=?1)").bind(attempt.id,now(),lease),
+        db.prepare(`UPDATE site_orders SET status='failed',updated_at=?2 WHERE id=?1 AND active_attempt_id=?3 AND approved_at IS NULL
+          AND EXISTS(SELECT 1 FROM site_payment_attempts WHERE id=?3 AND state='failed')`).bind(order.id,now(),attempt.id)]);
       return error(402, '결제가 승인되지 않았습니다. 주문에서 결제 상태를 확인해주세요.');
     }
     return siteJson({ order: await orderDto(db,await orderById(db,order.id,member.id)),state:'confirming',message:'결제 결과를 확인 중입니다. 다시 결제하지 말고 주문 상태를 확인해주세요.' },{status:202});

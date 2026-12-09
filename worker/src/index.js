@@ -8,7 +8,7 @@ import { collectBusinessEvent, queryBusinessAnalytics } from '../lib/businessAna
 import { queryToneAnalytics } from '../lib/toneAnalytics.js';
 import { isToneEngagementOrigin, pruneToneEngagement, recordToneEngagement, ToneEngagementValidationError } from '../lib/toneEngagement.js';
 import { queryOperationalAnalytics } from '../lib/operationalAnalytics.js';
-import { isSafeExternalUrl, maskToken, sanitizePath } from '../lib/security.js';
+import { isSafeExternalUrl, maskToken, reviewPreviewUrl, sanitizePath } from '../lib/security.js';
 import { validateFileUpload, validateFileContent, isNotionUploadUrl, resolveFileMime, dedupeFileNames, MAX_HOMEWORK_FILES, HomeworkFileLimitError, readHomeworkFileSizes, validateHomeworkFileTotals, validateHomeworkPropertyFiles } from '../lib/upload.js';
 import { boundedRequest, isReviewPhotoSubmission, RequestTooLarge, secureResponse } from '../lib/httpSecurity.js';
 import { authorizeNotionRequest, pageInDatabase } from '../lib/notionScope.js';
@@ -47,6 +47,7 @@ import { handleCalendarHolidays, HOLIDAY_DAILY_CRON, syncDailyCalendarHolidays }
 import { parseSolapiResult, readDeliveryJson } from '../lib/notificationDelivery.js';
 import { queueNotificationRecord, ingestNotificationFollowup, handleNotificationFollowups } from '../lib/notificationFollowups.js';
 import {
+  BlockedDateSchema,
   ConsultSchema,
   HomeworkSubmitSchema,
   StudentTokenSchema,
@@ -69,7 +70,7 @@ import {
 import { signTypedToken, verifyTypedToken } from '../lib/auth.js';
 import { createTeacherSession, verifyTeacherSession, revokeTeacherSession, cleanupTeacherSessions } from '../lib/teacherSessions.js';
 import { parseStaffLogin, staffMfaRequired, staffMfaRequiredResponse, staffMfaResponse, staffPasswordMatches, startStaffMfa, verifyStaffMfa } from '../lib/staffMfa.js';
-import { redactClientError } from '../lib/clientErrorRedaction.js';
+import { ClientErrorSchema, summarizeClientError, summarizeWorkerError } from '../lib/clientErrorRedaction.js';
 import { rateLimitCheck, putChallenge, consumeChallenge, cleanupSecurityState, SecurityStoreUnavailable } from '../lib/securityStore.js';
 import { findOrCreateGameUser, getGameUserById, updateGameData, deleteGameUser } from '../lib/gameDb.js';
 import { findOrCreateFinderUser, getFinderUserById, handleFinderMe } from '../lib/finderDb.js';
@@ -153,7 +154,7 @@ async function requireJwt(request, env, corsHeaders) {
 
 // 수업 페이지 제목이 비어있고 학생이 연결돼 있으면 제목 자동 설정
 async function syncClassTitle(pageId, notionToken) {
-  const notionFetch = makeNotion(notionToken);
+  const notionFetch = makeNotion(notionToken, { strict: true });
 
   const page = await notionFetch('GET', `/pages/${pageId}`);
   const studentRelation = page.properties?.['학생']?.relation ?? [];
@@ -170,18 +171,19 @@ async function syncClassTitle(pageId, notionToken) {
   await notionFetch('PATCH', `/pages/${pageId}`, {
     properties: { 제목: { title: [{ text: { content: newTitle } }] } },
   });
-  console.log(`제목 설정: ${pageId} → "${newTitle}"`);
+  console.log('[webhook] 수업 제목 동기화 완료');
 }
 
 // 학생 이름 변경 시 → 해당 학생이 포함된 모든 수업 제목 강제 갱신
 async function updateClassesByStudent(studentPageId, notionToken) {
-  const notionFetch = makeNotion(notionToken);
+  const notionFetch = makeNotion(notionToken, { strict: true });
 
   const res = await notionFetch('POST', `/databases/${CLASS_DB_ID}/query`, {
     filter: { property: '학생', relation: { contains: studentPageId } },
     page_size: 100,
   });
 
+  let updated = 0;
   for (const classPage of (res.results || [])) {
     const studentRelation = classPage.properties?.['학생']?.relation ?? [];
     if (studentRelation.length === 0) continue;
@@ -197,8 +199,9 @@ async function updateClassesByStudent(studentPageId, notionToken) {
     await notionFetch('PATCH', `/pages/${classPage.id}`, {
       properties: { 제목: { title: [{ text: { content: newTitle } }] } },
     });
-    console.log(`제목 갱신 (학생명 변경): ${classPage.id} → "${newTitle}"`);
+    updated++;
   }
+  console.log('[webhook] 학생 관련 수업 제목 갱신 완료', updated);
 }
 
 const ALLOWED_ORIGINS = new Set([
@@ -897,21 +900,14 @@ async function runScheduledJobs(env) {
 // ===== 워커 런타임 에러 캡처 =====
 //
 // fetch 핸들러가 던진 unhandled exception을 critical 토픽으로 즉시 알림.
-// 동일 에러(message + path)가 짧은 시간 내 폭주하면 dedup으로 1건만 발송.
-async function captureWorkerError(err, env, request) {
-  const url = new URL(request.url);
-  // 경로에 학생 토큰이 박힌 라우트(/booking/student/{token} 등)의 에러가
-  // critical 토픽으로 갈 때 토큰 원본이 새지 않도록 마스킹.
-  const path = sanitizePath(url.pathname);
-  const errMsg = sanitizePath((err?.message || String(err)).slice(0, 300));
-  const stack = sanitizePath((err?.stack || '').split('\n').slice(0, 4).join('\n').slice(0, 800));
-  const dedupKey = `worker:${request.method}:${path}:${errMsg}`;
+// 같은 요청 그룹과 오류 유형은 짧은 시간 동안 한 번만 알린다.
+async function captureWorkerError({ method, area, category }, env) {
   await sendAlert(env, {
     level: 'critical',
-    title: `🚨 Worker 에러 (${request.method} ${path})`,
-    message: `${errMsg}\n\n${stack}`,
+    title: `🚨 Worker 에러 (${method} ${area})`,
+    message: category,
     tags: ['rotating_light', 'worker'],
-    dedupKey,
+    dedupKey: `worker:${method}:${area}:${category}`,
     ttlSeconds: 600, // 10분 dedup
   });
 }
@@ -1670,21 +1666,9 @@ async function handleBookingRoutes(request, env, corsHeaders, url) {
     const authErr = await requireJwt(request, env, corsHeaders);
     if (authErr) return authErr;
 
-    const body = await request.json().catch(() => ({}));
-    const { type, days, start, end, memo, blockedTimes } = body;
-
-    if (type === '반복' && (!days || days.length === 0)) {
-      return new Response(JSON.stringify({ error: '반복 요일을 선택해주세요.' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-    if (type !== '반복' && !start) {
-      return new Response(JSON.stringify({ error: '날짜를 선택해주세요.' }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    const input = validateBody(BlockedDateSchema, await request.json().catch(() => null), corsHeaders);
+    if (!input.ok) return input.response;
+    const { type, days, start, end, memo, blockedTimes } = input.data;
 
     const timeLabel = blockedTimes?.length > 0 ? ` (${blockedTimes.join(', ')})` : '';
     const autoMemo = type === '반복'
@@ -2576,10 +2560,9 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
 async function handleErrorLog(request, env, corsHeaders) {
   // Abuse 방지: IP당 분당 10건만 ntfy로 전달 (초과분은 조용히 200으로 무시)
   const allowed = await rateLimitCheck(env, `errlog:${clientIp(request)}`, 10, 60);
-  let body;
-  try { body = await request.json(); }
-  catch { return errRes(corsHeaders, 400, '오류 정보 형식을 확인해주세요.'); }
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return errRes(corsHeaders, 400, '오류 정보 형식을 확인해주세요.');
+  const body = await request.json().catch(() => null);
+  const result = ClientErrorSchema.safeParse(body);
+  if (!result.success) return errRes(corsHeaders, 400, '오류 정보 형식을 확인해주세요.');
   if (!allowed) {
     return new Response(JSON.stringify({ ok: true, throttled: true }), {
       status: 200,
@@ -2587,32 +2570,14 @@ async function handleErrorLog(request, env, corsHeaders) {
     });
   }
 
-  const message = redactClientError(body.message || 'unknown error').slice(0, 400);
-  const source = redactClientError(body.source || '').slice(0, 200);
-  const lineno = body.lineno != null ? String(body.lineno).slice(0, 10) : '';
-  const colno = body.colno != null ? String(body.colno).slice(0, 10) : '';
-  const stack = redactClientError(String(body.stack || '').split('\n').slice(0, 6).join('\n')).slice(0, 1000);
-  // 학생앱 URL(`/personal/{token}`)이 그대로 ntfy로 가지 않도록 토큰 마스킹.
-  const pageUrl = redactClientError(body.url || '').slice(0, 300);
-  const userAgent = redactClientError(body.userAgent || request.headers.get('User-Agent') || '').slice(0, 200);
-
-  // dedup key: 같은 메시지+경로 조합은 5분에 한 번만 알림 (폭주 방지)
-  const dedupKey = `client:${message}:${pageUrl}`;
-
-  const lines = [
-    `📍 ${pageUrl || '(URL 없음)'}`,
-    `💬 ${message}`,
-    source ? `📄 ${source}${lineno ? `:${lineno}` : ''}${colno ? `:${colno}` : ''}` : '',
-    `🌐 ${userAgent.slice(0, 100)}`,
-    stack ? `\n${stack}` : '',
-  ].filter(Boolean);
+  const { area, category } = summarizeClientError(result.data, request.headers.get('Origin'));
 
   await sendAlert(env, {
     level: 'warn',
     title: `⚠️ PWA 클라이언트 에러`,
-    message: lines.join('\n'),
+    message: `📍 ${area}\n💬 ${category}`,
     tags: ['warning', 'client'],
-    dedupKey,
+    dedupKey: `client:${area}:${category}`,
     ttlSeconds: 300,
   });
 
@@ -2719,21 +2684,24 @@ async function handleFetch(request, env, ctx) {
       const imageUrl = url.searchParams.get('url');
       const referer = url.searchParams.get('referer') || '';
       if (!imageUrl) return new Response('url 파라미터 필요', { status: 400 });
-      // SSRF 방어: 사설망/메타데이터/IP 직접 표기 차단
-      if (!isSafeExternalUrl(imageUrl)) return new Response('forbidden url', { status: 403 });
-      if (referer && !isSafeExternalUrl(referer)) return new Response('forbidden referer', { status: 403 });
+      const imageSource = reviewPreviewUrl(imageUrl, 'image');
+      if (!imageSource) return new Response('forbidden url', { status: 403 });
+      const pageSource = referer ? reviewPreviewUrl(referer, 'page') : null;
+      if (referer && !pageSource) return new Response('forbidden referer', { status: 403 });
       // 간단한 IP 기반 rate limit (분당 60건)
       if (!(await rateLimitCheck(env, `og-img:${clientIp(request)}`, 60, 60))) {
         return new Response('too many requests', { status: 429 });
       }
       try {
-        const { res, buffer } = await fetchWithLimit(imageUrl, {
+        const { res, buffer } = await fetchWithLimit(imageSource, {
           headers: {
-            'Referer': referer,
+            ...(pageSource ? { 'Referer': pageSource.href } : {}),
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
           },
+          signal: AbortSignal.timeout(8000),
         }, 5 * 1024 * 1024);
-        const contentType = res.headers.get('Content-Type') || 'image/jpeg';
+        if (!res.ok) return new Response('이미지 로드 실패', { status: 502 });
+        const contentType = res.headers.get('Content-Type') || '';
         // 이미지 외 콘텐츠 타입 거부 (HTML/JS 등 다른 데이터 누설 차단)
         if (!/^image\/(?:jpeg|png|gif|webp|avif|heic|heif)(?:;|$)/i.test(contentType)) {
           return new Response('not an image', { status: 415 });
@@ -2933,8 +2901,8 @@ async function handleFetch(request, env, ctx) {
           status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
-      // SSRF 방어 + rate limit (분당 30건)
-      if (!isSafeExternalUrl(targetUrl)) {
+      const pageSource = reviewPreviewUrl(targetUrl, 'page');
+      if (!pageSource) {
         return new Response(JSON.stringify({ error: 'forbidden url' }), {
           status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
@@ -2945,8 +2913,8 @@ async function handleFetch(request, env, ctx) {
         });
       }
       try {
-        // redirect 직접 처리: 따라가되 매 단계마다 SSRF 재검증
-        let currentUrl = targetUrl;
+        let currentUrl = pageSource;
+        const signal = AbortSignal.timeout(8000);
         let res;
         for (let hop = 0; hop < 3; hop++) {
           res = await fetch(currentUrl, {
@@ -2956,12 +2924,14 @@ async function handleFetch(request, env, ctx) {
               'Accept-Language': 'ko-KR,ko;q=0.9',
             },
             redirect: 'manual',
+            signal,
           });
           if (res.status >= 300 && res.status < 400) {
             const loc = res.headers.get('Location');
+            await res.body?.cancel();
             if (!loc) break;
-            const next = new URL(loc, currentUrl).toString();
-            if (!isSafeExternalUrl(next)) {
+            const next = reviewPreviewUrl(loc, 'page', currentUrl);
+            if (!next) {
               return new Response(JSON.stringify({ error: 'redirect to forbidden host' }), {
                 status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
               });
@@ -2970,6 +2940,10 @@ async function handleFetch(request, env, ctx) {
             continue;
           }
           break;
+        }
+        if (!res.ok) {
+          await res.body?.cancel();
+          return errRes(corsHeaders, 502, '후기 미리보기를 불러오지 못했습니다.');
         }
         // HTML만 처리 (다른 콘텐츠 타입 누설 방지)
         const ct = res.headers.get('Content-Type') || '';
@@ -2988,7 +2962,10 @@ async function handleFetch(request, env, ctx) {
             const { value, done } = await reader.read();
             if (done) break;
             total += value.byteLength;
-            if (total > 1024 * 1024) { try { reader.cancel(); } catch {} break; }
+            if (total > 1024 * 1024) {
+              await reader.cancel().catch(() => {});
+              return errRes(corsHeaders, 502, '후기 미리보기 크기 제한을 초과했습니다.');
+            }
             html += dec.decode(value, { stream: true });
           }
         }
@@ -3011,12 +2988,13 @@ async function handleFetch(request, env, ctx) {
 
         const title = getOg('title') || getMeta('title') || pageTitle;
         const description = getOg('description') || getMeta('description');
-        let image = getOg('image');
+        const previewImage = reviewPreviewUrl(getOg('image'), 'image', currentUrl);
+        let image = null;
 
         // 이미지가 있으면 Worker 이미지 프록시로 래핑 (hotlink 차단 우회)
-        if (image) {
+        if (previewImage) {
           const origin = new URL(request.url).origin;
-          image = `${origin}/og-proxy/image?url=${encodeURIComponent(image)}&referer=${encodeURIComponent(targetUrl)}`;
+          image = `${origin}/og-proxy/image?url=${encodeURIComponent(previewImage.href)}&referer=${encodeURIComponent(pageSource.href)}`;
         }
 
         return new Response(JSON.stringify({ title, description, image, url: targetUrl }), {
@@ -3026,10 +3004,8 @@ async function handleFetch(request, env, ctx) {
             'Cache-Control': 'public, max-age=3600',
           },
         });
-      } catch (e) {
-        return new Response(JSON.stringify({ error: e.message }), {
-          status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
+      } catch {
+        return errRes(corsHeaders, 502, '후기 미리보기를 불러오지 못했습니다.');
       }
     }
 
@@ -3098,19 +3074,21 @@ async function handleFetch(request, env, ctx) {
     const scope = await authorizeNotionRequest(request, url, makeNotion(env.NOTION_TOKEN), ALLOWED_NOTION_DB_IDS);
     if (!scope.ok) return errRes(corsHeaders, scope.status, scope.error);
     if (scope.page) return new Response(JSON.stringify(scope.page), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    const writesPage = request.method === 'PATCH' || (request.method === 'POST' && url.pathname === '/v1/pages');
     const fileDb = scope.currentPage?.parent?.database_id || scope.body?.parent?.database_id;
-    if (['POST', 'PATCH'].includes(request.method) && normalizeId(fileDb || '') === normalizeId(HOMEWORK_DB_ID)) {
+    if (writesPage && normalizeId(fileDb || '') === normalizeId(HOMEWORK_DB_ID)) {
       try { await validateHomeworkPropertyFiles(scope.body?.properties, scope.currentPage?.properties, { notion: makeNotion(env.NOTION_TOKEN, { strict: true }) }); }
       catch (error) {
         if (error instanceof HomeworkFileLimitError) return errRes(corsHeaders, error.status, error.message);
         throw error;
       }
     }
-    if (env.LESSON_LOG_AUTOMATION_ENABLED === 'true' && ['POST', 'PATCH'].includes(request.method)) {
+    if (env.LESSON_LOG_AUTOMATION_ENABLED === 'true' && writesPage) {
       const lessonLogResult = await handleLessonLogRequest(env, {
         method: request.method,
         body: scope.body,
         page: scope.currentPage,
+        authorizeWrite: async () => (await requireJwt(request, env, corsHeaders))?.status,
       });
       if (lessonLogResult) {
         const responseHeaders = {
@@ -3137,6 +3115,7 @@ async function handleFetch(request, env, ctx) {
     // 처리되기 전 거부되므로 POST/PATCH 재시도도 중복 쓰기 위험 없음.)
     const notionInit = {
       method: request.method,
+      redirect: 'manual',
       headers: {
         Authorization: `Bearer ${env.NOTION_TOKEN}`,
         'Notion-Version': '2022-06-28',
@@ -3147,7 +3126,16 @@ async function handleFetch(request, env, ctx) {
 
     let notionResponse, finalRetryAfter;
     for (let attempt = 0; ; attempt++) {
+      // The earlier authorization can precede remote validation and retry waits.
+      if (writesPage || attempt > 0) {
+        const currentDenial = await requireJwt(request, env, corsHeaders);
+        if (currentDenial) return currentDenial;
+      }
       notionResponse = await fetch(notionUrl, notionInit);
+      if (notionResponse.status >= 300 && notionResponse.status < 400) {
+        await notionResponse.body?.cancel().catch(() => {});
+        return errRes(corsHeaders, 502, 'Notion 응답을 확인하지 못했습니다. 잠시 후 다시 시도해주세요.');
+      }
       if (notionResponse.status !== 429) break;
       const info = /application\/json/i.test(notionResponse.headers.get('Content-Type') || '')
         ? await readNotionRateLimitInfo(notionResponse.clone())
@@ -3233,11 +3221,12 @@ export default {
     }
     ctx.waitUntil(
       runScheduledJobs(env).catch((err) => {
-        console.error('[cron] 실패', err?.stack || err);
+        const { category } = summarizeWorkerError(err);
+        console.error('[cron] 실패', category);
         return sendAlert(env, {
           level: 'critical',
           title: '🚨 Worker cron 실패',
-          message: (err?.stack || String(err)).slice(0, 800),
+          message: category,
           tags: ['rotating_light', 'cron'],
           dedupKey: 'cron-handler',
           ttlSeconds: 3600,
@@ -3265,8 +3254,9 @@ export default {
         }).catch(() => {}));
       }
       if (!notionFailure && !accessFailure) {
-        ctx.waitUntil(captureWorkerError(err, env, request).catch(() => {}));
-        console.error('[unhandled]', err?.stack || err);
+        const summary = summarizeWorkerError(err, request);
+        ctx.waitUntil(captureWorkerError(summary, env).catch(() => {}));
+        console.error('[unhandled]', summary.method, summary.area, summary.category);
       }
       const origin = request.headers.get('Origin') || '';
       const reviewsSite = ['https://tiantianchinese.com', 'https://www.tiantianchinese.com', 'https://tiantianchinese.pages.dev'].includes(origin)

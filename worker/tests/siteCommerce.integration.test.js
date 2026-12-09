@@ -11,7 +11,7 @@ import { fixturePhoneEnvironment, verifiedSignupPhone } from './helpers/siteSign
 const CLASS='11111111-1111-4111-8111-111111111111',STUDENT='22222222-2222-4222-8222-222222222222';
 const ORIGIN='http://localhost:4323',TEACHER_ORIGIN='http://localhost:5173';
 const PASSWORD='Synthetic-password-42';
-let local,env,teacher,mail,pg,pgCalls,background,loseConfirm,loseCancel,overrideProof,catalogKind;
+let local,env,teacher,mail,pg,pendingPayments,pgCalls,background,loseConfirm,loseCancel,overrideProof,catalogKind;
 const ctx={waitUntil:promise=>background.push(promise)};
 const cookie=response=>response.headers.get('Set-Cookie')?.split(';')[0];
 const send=(path,{method='GET',body,session,admin=false,origin,headers={}}={})=>worker.fetch(new Request(`${ORIGIN}/api/site${path}`,{
@@ -47,12 +47,17 @@ function proof(orderId,amount,paymentKey='fixture-payment-key'){
   return {orderId,paymentKey,mId:'fixture-merchant',currency:'KRW',totalAmount:amount,balanceAmount:amount,status:'DONE',method:'카드',
     approvedAt:'2026-10-07T00:00:00.000Z',cancels:[]};
 }
+function authorizedPayment(order,paymentKey){
+  const input={orderId:order.checkout.orderId,paymentKey,amount:order.order.amount};
+  pendingPayments.set(paymentKey,{...proof(input.orderId,input.amount,paymentKey),status:'IN_PROGRESS',approvedAt:null});
+  return input;
+}
 async function confirmed(session,order){
-  const input={orderId:order.checkout.orderId,paymentKey:`fixture_${order.order.id}`,amount:order.order.amount};
+  const input=authorizedPayment(order,`fixture_${order.order.id}`);
   const response=await send('/payments/confirm',{method:'POST',session,body:input});expect(response.status).toBe(200);return {input,...(await response.json())};
 }
 beforeEach(async()=>{
-  local=siteD1({signupPhoneAuth:true});mail=[];pg=new Map();pgCalls=[];background=[];loseConfirm=false;loseCancel=false;overrideProof=null;catalogKind='';
+  local=siteD1({signupPhoneAuth:true});mail=[];pg=new Map();pendingPayments=new Map();pgCalls=[];background=[];loseConfirm=false;loseCancel=false;overrideProof=null;catalogKind='';
   for (const file of ['0012_site_shop.sql','0013_site_shop_payssam.sql','0015_site_content.sql','0029_site_shop_recovery.sql',
     '0046_payment_webhook_retry.sql']) local.sqlite.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   env=fixturePhoneEnvironment({GAME_DB:local.db,JWT_SECRET:'fixture-teacher-jwt-secret',SITE_SESSION_SECRET:'fixture-site-session-secret-32-characters',
@@ -88,8 +93,7 @@ beforeEach(async()=>{
     const get=url.pathname.match(/^\/v1\/payments\/([^/]+)$/);
     if(get&&method==='GET'){
       const key=decodeURIComponent(get[1]);if(pg.has(key))return Response.json(pg.get(key));
-      const attempt=local.sqlite.prepare('SELECT * FROM site_payment_attempts WHERE payment_key=?').get(key),order=attempt&&local.sqlite.prepare('SELECT * FROM site_orders WHERE id=?').get(attempt.order_id);
-      if(attempt&&order)return Response.json(overrideProof||{...proof(attempt.pg_order_id,order.amount,key),status:'IN_PROGRESS',approvedAt:null});
+      if(pendingPayments.has(key))return Response.json(overrideProof||pendingPayments.get(key));
       return Response.json({code:'NOT_FOUND_PAYMENT'},{status:404});
     }
     throw new Error('Unexpected isolated PG path');
@@ -187,9 +191,28 @@ describe('website payment ownership and immutable quotes',()=>{
     expect((await send(`/orders/${order.order.id}/retry`,{method:'POST',session,body:input})).status).toBe(200);
     expect(local.sqlite.prepare('SELECT COUNT(*) AS total FROM site_payment_attempts').get().total).toBe(2);
   });
+  it('keeps the current checkout ready when the provider finishes reporting an expired prior attempt',async()=>{
+    const session=await member(),order=await started(session,await issued(session,await target()));
+    const prior=authorizedPayment(order,'fixture-expired-card');
+    local.sqlite.prepare('UPDATE site_payment_attempts SET created_at=?').run('2020-01-01T00:00:00.000Z');
+    expect((await (await send(`/orders/${order.order.id}`,{session})).json()).order.status).toBe('expired');
+    const retried=await send(`/orders/${order.order.id}/retry`,{method:'POST',session,body:{idempotencyKey:crypto.randomUUID()}});
+    expect(retried.status).toBe(200);
+    const next=await retried.json();
+    pg.set(prior.paymentKey,{...pendingPayments.get(prior.paymentKey),status:'EXPIRED'});
+    const deliveryId=crypto.randomUUID();
+    local.sqlite.prepare(`INSERT INTO site_pg_webhook_inbox(id,event_type,pg_order_id,payment_key,payload_hash,created_at,updated_at)
+      VALUES (?1,'PAYMENT_STATUS_CHANGED',?2,?3,?1,?4,?4)`).run(deliveryId,prior.orderId,prior.paymentKey,new Date().toISOString());
+    await reconcileSitePayments(env);
+    expect(local.sqlite.prepare('SELECT state FROM site_pg_webhook_inbox WHERE id=?').get(deliveryId).state).toBe('processed');
+    const current=await (await send(`/orders/${order.order.id}`,{session})).json();
+    expect(current.order.status).toBe('pending');
+    expect(current.checkout.orderId).toBe(next.checkout.orderId);
+    expect((await confirmed(session,next)).order.status).toBe('paid');
+  });
   it('never creates a fresh attempt for an unresolved approval',async()=>{
     const session=await member(),order=await started(session,await issued(session,await target()));loseConfirm=true;
-    await send('/payments/confirm',{method:'POST',session,body:{orderId:order.checkout.orderId,paymentKey:'fixture-uncertain-retry',amount:100000}});
+    await send('/payments/confirm',{method:'POST',session,body:authorizedPayment(order,'fixture-uncertain-retry')});
     expect((await send(`/orders/${order.order.id}/retry`,{method:'POST',session,body:{idempotencyKey:crypto.randomUUID()}})).status).toBe(409);
     expect(local.sqlite.prepare('SELECT COUNT(*) AS total FROM site_payment_attempts').get().total).toBe(1);
   });
@@ -199,7 +222,7 @@ describe('website payment ownership and immutable quotes',()=>{
     const expired=await (await send(`/orders/${order.order.id}`,{session})).json();expect(expired.order.status).toBe('expired');expect(expired.checkout).toBeNull();
     expect((await send(`/orders/${order.order.id}/retry`,{method:'POST',session,body:{idempotencyKey:crypto.randomUUID()}})).status).toBe(200);
     const retry=await (await send(`/orders/${order.order.id}`,{session})).json();loseConfirm=true;
-    await send('/payments/confirm',{method:'POST',session,body:{orderId:retry.checkout.orderId,paymentKey:'fixture-unknown-expiry',amount:100000}});
+    await send('/payments/confirm',{method:'POST',session,body:authorizedPayment(retry,'fixture-unknown-expiry')});
     local.sqlite.prepare('UPDATE site_payment_attempts SET created_at=? WHERE state=?').run('2020-01-01T00:00:00.000Z','confirming');
     await reconcileSitePayments(env);
     expect(local.sqlite.prepare('SELECT status FROM site_orders').get().status).toBe('paid');expect(pgCalls.filter(call=>call.method==='POST')).toHaveLength(1);
@@ -208,7 +231,7 @@ describe('website payment ownership and immutable quotes',()=>{
 describe('PG approval uncertainty and refund reconciliation',()=>{
   it('recovers callback refresh with a PG alias after a lost approval response using no extra PG approval or Notion write',async()=>{
     const owner=await member(),other=await member('confirm-other@fixture.invalid'),order=await started(owner,await issued(owner,await target()));loseConfirm=true;
-    const response=await send('/payments/confirm',{method:'POST',session:owner,body:{orderId:order.checkout.orderId,paymentKey:'fixture-alias-lost',amount:100000}});
+    const response=await send('/payments/confirm',{method:'POST',session:owner,body:authorizedPayment(order,'fixture-alias-lost')});
     expect(response.status).toBe(202);
     expect((await send(`/orders/${order.checkout.orderId}`,{session:other})).status).toBe(404);
     for(const reference of [order.checkout.orderId,order.order.id,order.checkout.orderId]){
@@ -221,23 +244,23 @@ describe('PG approval uncertainty and refund reconciliation',()=>{
   });
   it('sends only one approval for simultaneous confirmations',async()=>{
     const session=await member(),order=await started(session,await issued(session,await target()));
-    const body={orderId:order.checkout.orderId,paymentKey:'fixture-parallel',amount:100000};
+    const body=authorizedPayment(order,'fixture-parallel');
     const responses=await Promise.all([send('/payments/confirm',{method:'POST',session,body}),send('/payments/confirm',{method:'POST',session,body})]);
     expect(responses.every(response=>[200,202].includes(response.status))).toBe(true);
     expect(pgCalls.filter(call=>call.method==='POST'&&call.path.endsWith('/confirm'))).toHaveLength(1);
     expect(local.sqlite.prepare('SELECT COUNT(*) AS total FROM site_payments').get().total).toBe(1);
   });
-  it('does not call the PG if atomic preapproval persistence fails and safely permits retry',async()=>{
+  it('does not request an approval if atomic preapproval persistence fails and safely permits retry',async()=>{
     const session=await member(),order=await started(session,await issued(session,await target()));
     local.sqlite.exec("CREATE TRIGGER fixture_preapproval_failure BEFORE UPDATE ON site_orders WHEN NEW.status='confirming' BEGIN SELECT RAISE(ABORT,'fixture_preapproval_failure'); END");
-    const response=await send('/payments/confirm',{method:'POST',session,body:{orderId:order.checkout.orderId,paymentKey:'fixture-before',amount:100000}});
-    expect(response.status).toBe(503);expect(pgCalls).toHaveLength(0);
+    const response=await send('/payments/confirm',{method:'POST',session,body:authorizedPayment(order,'fixture-before')});
+    expect(response.status).toBe(503);expect(pgCalls.every(call=>call.method==='GET')).toBe(true);
     expect(local.sqlite.prepare('SELECT state FROM site_payment_attempts').get().state).toBe('ready');
     local.sqlite.exec('DROP TRIGGER fixture_preapproval_failure');expect((await confirmed(session,order)).order.status).toBe('paid');
   });
   it('recovers an approval response loss from the persisted attempt without charging again',async()=>{
     const session=await member(),order=await started(session,await issued(session,await target()));loseConfirm=true;
-    const response=await send('/payments/confirm',{method:'POST',session,body:{orderId:order.checkout.orderId,paymentKey:'fixture-lost',amount:100000}});
+    const response=await send('/payments/confirm',{method:'POST',session,body:authorizedPayment(order,'fixture-lost')});
     expect(response.status).toBe(202);expect((await response.json()).state).toBe('confirming');
     const recovered=await send(`/orders/${order.order.id}`,{session});expect((await recovered.json()).order.status).toBe('paid');
     expect(pgCalls.filter(call=>call.method==='POST')).toHaveLength(1);
@@ -245,16 +268,19 @@ describe('PG approval uncertainty and refund reconciliation',()=>{
   it('recovers a DB failure after PG approval and creates the durable outbox only with the recovered ledger',async()=>{
     const session=await member(),order=await started(session,await issued(session,await target()));
     local.sqlite.exec("CREATE TRIGGER fixture_after_pg BEFORE INSERT ON site_payments BEGIN SELECT RAISE(ABORT,'fixture_after_pg'); END");
-    const response=await send('/payments/confirm',{method:'POST',session,body:{orderId:order.checkout.orderId,paymentKey:'fixture-db-fail',amount:100000}});expect(response.status).toBe(202);
+    const response=await send('/payments/confirm',{method:'POST',session,body:authorizedPayment(order,'fixture-db-fail')});expect(response.status).toBe(202);
     expect(local.sqlite.prepare('SELECT COUNT(*) AS total FROM site_payments').get().total).toBe(0);expect(local.sqlite.prepare('SELECT COUNT(*) AS total FROM site_notion_outbox').get().total).toBe(0);
     local.sqlite.exec('DROP TRIGGER fixture_after_pg');expect((await (await send(`/orders/${order.order.id}`,{session})).json()).order.status).toBe('paid');
     expect(local.sqlite.prepare('SELECT COUNT(*) AS total FROM site_notion_outbox').get().total).toBe(1);expect(pgCalls.filter(call=>call.method==='POST')).toHaveLength(1);
   });
   it('rejects the wrong merchant evidence and never treats an untrusted success URL as payment',async()=>{
     const session=await member(),order=await started(session,await issued(session,await target()));overrideProof={...proof(order.checkout.orderId,100000),mId:'wrong-merchant'};
-    const response=await send('/payments/confirm',{method:'POST',session,body:{orderId:order.checkout.orderId,paymentKey:'fixture-payment-key',amount:100000}});expect(response.status).toBe(402);
+    const response=await send('/payments/confirm',{method:'POST',session,body:authorizedPayment(order,'fixture-payment-key')});expect(response.status).toBe(402);
     expect(local.sqlite.prepare('SELECT COUNT(*) AS total FROM site_payments').get().total).toBe(0);
-    expect((await (await send(`/orders/${order.order.id}`,{session})).json()).order.status).toBe('failed');
+    expect(local.sqlite.prepare('SELECT state,payment_key FROM site_payment_attempts').get()).toEqual({state:'ready',payment_key:null});
+    expect(pgCalls.every(call=>call.method==='GET')).toBe(true);
+    overrideProof=null;
+    expect((await confirmed(session,order)).order.status).toBe('paid');
   });
   it('cancels a partial refund once, retains purchase history, and rejects stale PG totals',async()=>{
     const session=await member(),order=await started(session,await issued(session,await target())),approved=await confirmed(session,order);
@@ -344,7 +370,7 @@ describe('PG approval uncertainty and refund reconciliation',()=>{
   it('rejects an excluded payment method before the approval API can capture it',async()=>{
     const session=await member(),order=await started(session,await issued(session,await target()));
     overrideProof={...proof(order.checkout.orderId,100000,'fixture-bank'),method:'계좌이체',status:'IN_PROGRESS',approvedAt:null};
-    const response=await send('/payments/confirm',{method:'POST',session,body:{orderId:order.checkout.orderId,paymentKey:'fixture-bank',amount:100000}});
+    const response=await send('/payments/confirm',{method:'POST',session,body:authorizedPayment(order,'fixture-bank')});
     expect(response.status).toBe(402);expect(pgCalls.filter(call=>call.method==='POST')).toHaveLength(0);expect(local.sqlite.prepare('SELECT COUNT(*) AS total FROM site_payments').get().total).toBe(0);
   });
 });

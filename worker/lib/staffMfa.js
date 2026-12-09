@@ -21,8 +21,8 @@ const unavailable = () => failure(503, 'staff_mfa_unavailable', '직원 이중 �
 const invalidCode = () => failure(400, 'staff_mfa_verification_failed', '인증번호가 틀렸거나 만료되었습니다. 다시 확인해주세요.');
 const limited = seconds => failure(429, 'staff_mfa_rate_limited', '잠시 후 다시 인증번호를 요청하거나 확인해주세요.', seconds);
 
-// The unset value supports the client rollout. Unexpected configured values fail closed.
-export const staffMfaRequired = env => env.STAFF_MFA_REQUIRED !== undefined && env.STAFF_MFA_REQUIRED !== 'false';
+// Only explicit development fixtures may use legacy staff login.
+export const staffMfaRequired = env => env.SITE_ENVIRONMENT !== 'development' || env.STAFF_MFA_REQUIRED !== 'false';
 export const staffMfaRequiredResponse = () => failure(403, 'staff_mfa_required', '이중 인증이 필요합니다. 화면을 새로고침하고 다시 로그인해주세요.');
 
 export function parseStaffLogin(value) {
