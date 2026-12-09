@@ -19,14 +19,16 @@ async function overdueCounts(env) {
       AND (status='confirming' OR (status='pending' AND payssam_bill_state IN ('creating','unknown','destroying')))
       AND (payssam_create_started_at IS NOT NULL OR tid IS NOT NULL OR auth_tid IS NOT NULL)`,
     shopRefunds: `SELECT COUNT(*) AS count FROM site_shop_refunds WHERE created_at<?1 AND state IN ('approving','unknown')`,
-    shopWebhooks: `SELECT COUNT(*) AS count FROM site_shop_webhook_inbox WHERE created_at<?1 AND state='pending'`,
+    shopWebhooks: `SELECT COUNT(*) AS count FROM site_shop_webhook_inbox WHERE created_at<?1 AND state='pending' AND dead_lettered_at IS NULL`,
     legacyPayments: `SELECT COUNT(*) AS count FROM site_orders WHERE created_at<?1 AND status='confirming'`,
     legacyRefunds: `SELECT COUNT(*) AS count FROM site_refund_requests WHERE created_at<?1 AND state IN ('approving','unknown')`,
-    legacyWebhooks: `SELECT COUNT(*) AS count FROM site_pg_webhook_inbox WHERE created_at<?1 AND state='pending'`,
+    legacyWebhooks: `SELECT COUNT(*) AS count FROM site_pg_webhook_inbox WHERE created_at<?1 AND state='pending' AND dead_lettered_at IS NULL`,
     notionDelayed: `SELECT COUNT(*) AS count FROM site_notion_outbox WHERE created_at<?1 AND state IN ('pending','processing')`,
   };
   const backlog = {};
   for (const [key, sql] of Object.entries(queries)) backlog[key] = count((await db.prepare(sql).bind(cutoff).first())?.count);
+  backlog.shopWebhooksHeld = count((await db.prepare("SELECT COUNT(*) AS count FROM site_shop_webhook_inbox WHERE state='pending' AND dead_lettered_at IS NOT NULL").first())?.count);
+  backlog.legacyWebhooksHeld = count((await db.prepare("SELECT COUNT(*) AS count FROM site_pg_webhook_inbox WHERE state='pending' AND dead_lettered_at IS NOT NULL").first())?.count);
   for (const state of ['unknown', 'failed', 'needs_setup']) {
     backlog[{ unknown: 'notionUnknown', failed: 'notionFailed', needs_setup: 'notionNeedsSetup' }[state]] =
       count((await db.prepare('SELECT COUNT(*) AS count FROM site_notion_outbox WHERE state=?1').bind(state).first())?.count);
@@ -62,10 +64,11 @@ export async function runSiteRecoveryJobs(env, { includeRecentPaid = false, noti
   if (backlog && Object.values(backlog).some(value => value > 0)) {
     const labels = { shopPayments: '상품 결제', shopRefunds: '상품 환불', shopWebhooks: '상품 결제 알림',
       legacyPayments: '기존 결제', legacyRefunds: '기존 환불', legacyWebhooks: '기존 결제 알림',
+      shopWebhooksHeld: '상품 결제 알림 보류', legacyWebhooksHeld: '기존 결제 알림 보류',
       notionDelayed: '장부 반영 지연', notionUnknown: '장부 결과 확인', notionFailed: '장부 오류', notionNeedsSetup: '장부 설정' };
     alerts.push({ level: 'warn', title: '통합웹 처리 대기 확인 필요',
       message: Object.entries(backlog).filter(([, value]) => value > 0).map(([key, value]) => `${labels[key]} ${value}건`).join(' · ')
-        + '\n결제·환불·알림은 15분 이상 미확정인 건입니다. 관리자 처리 업무와 장부 설정을 확인해주세요. 중복 결제나 환불을 실행하지 마세요.',
+        + '\n15분 이상 미확정인 결제·환불·알림과 자동 재시도 한도에 도달한 알림입니다. 관리자 결제 및 장부 상태를 확인해주세요.',
       dedupKey: 'site-recovery:backlog', ttlSeconds: 3600, tags: ['warning'] });
   }
   let notified = 0;

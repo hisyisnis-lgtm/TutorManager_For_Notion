@@ -1,5 +1,6 @@
 import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import worker from '../src/index.js';
 import { signTypedToken } from '../lib/auth.js';
 import { recordSitePayment, reconcileSitePayments } from '../lib/siteCommerce.js';
@@ -52,6 +53,8 @@ async function confirmed(session,order){
 }
 beforeEach(async()=>{
   local=siteD1({signupPhoneAuth:true});mail=[];pg=new Map();pgCalls=[];background=[];loseConfirm=false;loseCancel=false;overrideProof=null;catalogKind='';
+  for (const file of ['0012_site_shop.sql','0013_site_shop_payssam.sql','0015_site_content.sql','0029_site_shop_recovery.sql',
+    '0046_payment_webhook_retry.sql']) local.sqlite.exec(readFileSync(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
   env=fixturePhoneEnvironment({GAME_DB:local.db,JWT_SECRET:'fixture-teacher-jwt-secret',SITE_SESSION_SECRET:'fixture-site-session-secret-32-characters',
     SITE_PASSWORD_SECRET:'fixture-site-password-secret-32-characters',SITE_ENVIRONMENT:'development',SITE_ORIGIN:ORIGIN,
     SITE_ADMIN_ENABLED:'true',AUTH_PASSWORD:'Synthetic-admin-fixture-42',
@@ -283,6 +286,36 @@ describe('PG approval uncertainty and refund reconciliation',()=>{
     const response=await send('/webhooks/toss',{method:'POST',body:{eventType:'PAYMENT_STATUS_CHANGED',createdAt:'2026-10-07T00:00:00',data:{orderId:order.checkout.orderId,paymentKey:approved.input.paymentKey,status:'CANCELED',totalAmount:1}}});
     expect(response.status).toBe(200);expect(local.sqlite.prepare('SELECT status,amount FROM site_orders').get()).toEqual({status:'paid',amount:100000});
     expect(local.sqlite.prepare('SELECT state FROM site_pg_webhook_inbox').get().state).toBe('processed');
+  });
+  it('rotates old notifications, holds persistent failures, and allows an audited admin-only requeue', async () => {
+    const session=await member(),order=await started(session,await issued(session,await target())),approved=await confirmed(session,order);
+    const db = local.sqlite, old = '2000-01-01T00:00:00.000Z';
+    const event = db.prepare(`INSERT INTO site_pg_webhook_inbox(id,event_type,pg_order_id,payment_key,payload_hash,created_at,updated_at,retry_attempts)
+      VALUES(?,'PAYMENT_STATUS_CHANGED',?,?,?, ?,?,?)`);
+    const stuck = Array.from({ length: 10 }, () => crypto.randomUUID()).sort();
+    for (const id of stuck) event.run(id, 'old-unmatched-order', 'synthetic-key', id, old, old, 7);
+    const valid = crypto.randomUUID();
+    const due = '2000-01-02T00:00:00.000Z';
+    event.run(valid,order.checkout.orderId,approved.input.paymentKey,valid,due,due,0);
+    await reconcileSitePayments(env);
+    expect(db.prepare('SELECT count(*) AS count FROM site_pg_webhook_inbox WHERE retry_attempts=8 AND dead_lettered_at IS NOT NULL').get().count).toBe(10);
+    expect(db.prepare('SELECT state FROM site_pg_webhook_inbox WHERE id=?').get(valid).state).toBe('pending');
+    await reconcileSitePayments(env);
+    expect(db.prepare('SELECT state FROM site_pg_webhook_inbox WHERE id=?').get(valid).state).toBe('processed');
+    const path = '/admin/payment-webhook-retries', body = { provider: 'toss', id: stuck[0] };
+    expect((await send(path, { session })).status).toBe(401);
+    expect((await send(path, { method: 'POST', session, body })).status).toBe(401);
+    const held = await (await send(path, { admin: true })).json();
+    expect(held.held).toHaveLength(10);
+    expect(held.held[0]).toMatchObject({ id: stuck[0], provider: 'toss', orderId: null, reasonCode: 'payment_evidence_review_required' });
+    expect(JSON.stringify(held)).not.toContain('synthetic-key');
+    expect((await send(path, { admin: true, method: 'POST', body: { ...body, provider: 'nicepay' } })).status).toBe(409);
+    expect((await send(path, { admin: true, method: 'POST', body })).status).toBe(202);
+    expect((await send(path, { admin: true, method: 'POST', body })).status).toBe(409);
+    expect(db.prepare('SELECT state,retry_attempts,retry_after,dead_lettered_at FROM site_pg_webhook_inbox WHERE id=?').get(stuck[0]))
+      .toEqual({ state: 'pending', retry_attempts: 0, retry_after: 0, dead_lettered_at: null });
+    expect(db.prepare("SELECT count(*) AS count FROM site_admin_audit WHERE action='payment.webhook.requeue'").get().count).toBe(1);
+    expect(pgCalls.filter(call=>call.method==='POST')).toHaveLength(1);
   });
   it('uses the instructor partial refund snapshot instead of a member full-balance request and freezes retries',async()=>{
     const session=await member(),order=await started(session,await issued(session,await target()));await confirmed(session,order);

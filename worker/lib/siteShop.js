@@ -12,6 +12,7 @@ import { regionalShippingSchema, productRegionalShipping, productFreeShippingThr
 import { bundleOrderSchema, cartQuoteSchema, priceBundle, bundleQuoteDto, createBundleOrder } from './siteShopBundle.js';
 import { authorizeShopMember, scopedShopEnvironment, shopLaunchRestricted,
   shopLaunchProductsAllowed, shopLaunchOrderAllowed, shopLaunchDenied } from './siteShopAccess.js';
+import { SHOP_INBOX, runnablePaymentWebhooks, processPaymentWebhook } from './sitePaymentWebhookQueue.js';
 
 const UUID = z.string().uuid();
 const slug = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).min(1).max(80);
@@ -876,6 +877,10 @@ async function verifiedEvidence(env, row, data) {
 // Only authoritative server-to-server evidence reaches this function.
 async function recordEvidence(env, row, data) {
   const proof = await verifiedEvidence(env, row, data);
+  return applyNicepayProof(env, row, proof);
+}
+
+async function applyNicepayProof(env, row, proof) {
   const db = env.GAME_DB, at = now();
   if (!['paid', 'partially_refunded', 'refunded'].includes(proof.status)) {
     if (proof.status !== 'failed' || row.approved_at || proof.refundedAmount !== 0) return row;
@@ -1050,15 +1055,12 @@ async function payssamWebhook(request, env) {
   let signal;
   try { signal = await payssam.verifyPayssamCallback(env, fields); } catch { return fail(403, '결제 알림을 확인할 수 없습니다.'); }
   if (signal.billId !== row.payssam_bill_id) return fail(403, '결제 알림 연결을 확인해주세요.');
-  const id = await hash(env, 'payssam-webhook', JSON.stringify([row.id, row.payssam_bill_id])), at = now();
-  await env.GAME_DB.prepare(`INSERT INTO site_shop_webhook_inbox(id,order_id,tid,payment_provider,created_at,updated_at)
-    VALUES(?1,?2,?3,'payssam',?4,?4) ON CONFLICT(id) DO UPDATE SET state='pending',updated_at=excluded.updated_at`)
-    .bind(id, row.id, row.payssam_bill_id, at).run();
-  try {
-    await reconcilePayssamOrder(env, row);
-    await env.GAME_DB.prepare("UPDATE site_shop_webhook_inbox SET state='processed',updated_at=?2 WHERE id=?1").bind(id, now()).run();
-    return siteJson({ code: '0000' });
-  } catch { return fail(503, '결제 결과를 다시 확인해야 합니다.'); }
+  const id = await hash(env, 'payssam-webhook', JSON.stringify([row.id, row.payssam_bill_id, signal.state])), at = now();
+  await env.GAME_DB.prepare(`INSERT INTO site_shop_webhook_inbox(id,order_id,tid,payment_provider,created_at,updated_at,signal_status)
+    VALUES(?1,?2,?3,'payssam',?4,?4,?5) ON CONFLICT(id) DO NOTHING`)
+    .bind(id, row.id, row.payssam_bill_id, at, signal.state).run();
+  const result = await processShopWebhook(env, id);
+  return acknowledgedShopWebhook(result) ? siteJson({ code: '0000' }) : fail(503, '결제 결과를 다시 확인해야 합니다.');
 }
 
 async function boundedBytes(request, maximum = 16_384) {
@@ -1146,15 +1148,15 @@ async function webhook(request, env) {
   const row = await env.GAME_DB.prepare('SELECT * FROM site_shop_orders WHERE pg_order_id=?1').bind(fields.orderId).first();
   if (!row) return webhookAck();
   if (!matchesEnvironment(env, row) || (row.tid && row.tid !== fields.tid)) return fail(400, '결제 알림 연결을 확인해주세요.');
-  const id = await hash(env, 'webhook', JSON.stringify({ orderId: row.pg_order_id, tid: fields.tid })), at = now();
-  await env.GAME_DB.prepare(`INSERT INTO site_shop_webhook_inbox(id,order_id,tid,created_at,updated_at) VALUES(?1,?2,?3,?4,?4)
-    ON CONFLICT(id) DO UPDATE SET state='pending',updated_at=excluded.updated_at`).bind(id, row.id, fields.tid, at).run();
-  try {
-    const evidence = await nicepay.getNicepayPayment(env, fields.tid);
-    await recordEvidence(env, { ...row, auth_tid: fields.tid }, evidence);
-    await env.GAME_DB.prepare("UPDATE site_shop_webhook_inbox SET state='processed',updated_at=?2 WHERE id=?1").bind(id, now()).run();
-    return webhookAck();
-  } catch { return fail(503, '결제 결과를 다시 확인해야 합니다.'); }
+  const status = ['paid', 'partialCancelled', 'cancelled'].includes(fields.status) ? fields.status : undefined;
+  const cancelId = ['partialCancelled', 'cancelled'].includes(status)
+    && typeof fields.cancelledTid === 'string' && /^[A-Za-z0-9]{1,30}$/.test(fields.cancelledTid) ? fields.cancelledTid : undefined;
+  const id = await hash(env, 'webhook', JSON.stringify({ orderId: row.pg_order_id, tid: fields.tid, status, cancelId })), at = now();
+  await env.GAME_DB.prepare(`INSERT INTO site_shop_webhook_inbox(id,order_id,tid,created_at,updated_at,signal_status,signal_cancel_id)
+    VALUES(?1,?2,?3,?4,?4,?5,?6) ON CONFLICT(id) DO NOTHING`).bind(id, row.id, fields.tid, at, status ?? null, cancelId ?? null).run();
+  // Older payloads may only identify the purchase, including successive partial cancellations.
+  const result = await processShopWebhook(env, id, { recheckProcessed: !status || (status === 'partialCancelled' && !cancelId) });
+  return acknowledgedShopWebhook(result) ? webhookAck() : fail(503, '결제 결과를 다시 확인해야 합니다.');
 }
 function webhookAck() {
   return new Response('OK', { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store' } });
@@ -1235,6 +1237,43 @@ function reconciliationProblem(error) {
   return { status: 'temporarily_unavailable', code: 'payment_lookup_temporarily_unavailable', nextAction: 'retry',
     message: '결제 서비스에서 결과를 가져오지 못했습니다. 잠시 후 다시 확인해주세요. 확인 전에는 결제·환불을 반복 실행하지 마세요.' };
 }
+async function reconcileShopWebhook(env, event) {
+  const row = await orderById(env.GAME_DB, event.order_id);
+  if (!row || event.payment_provider !== row.payment_provider || !await matchingPaymentEnvironment(env, row)) {
+    throw new Error('shop_payment_environment_mismatch');
+  }
+  if (event.payment_provider === 'payssam') {
+    if (!row.payssam_create_started_at || row.payssam_bill_id !== event.tid) throw new Error('shop_evidence_mismatch');
+    const data = await payssam.getPayssamBill(env, event.tid);
+    const saved = await recordPayssamEvidence(env, row, data);
+    if ((event.signal_status === 'F' && !saved.approved_at) || (event.signal_status === 'C' && saved.status !== 'refunded')) {
+      throw new Error('shop_hook_state_pending');
+    }
+    return;
+  }
+  if (row.tid && row.tid !== event.tid) throw new Error('shop_evidence_mismatch');
+  const evidence = await nicepay.getNicepayPayment(env, event.tid);
+  const order = { ...row, auth_tid: event.tid }, proof = await verifiedEvidence(env, order, evidence);
+  await applyNicepayProof(env, order, proof);
+  if ((event.signal_status === 'paid' && !proof.approvedAt)
+    || (event.signal_status === 'partialCancelled' && proof.refundedAmount === 0)
+    || (event.signal_status === 'cancelled' && proof.refundedAmount !== row.amount)
+    || (event.signal_cancel_id && !proof.cancellations?.some(cancel => cancel.tid === event.signal_cancel_id))) {
+    throw new Error('shop_hook_state_pending');
+  }
+}
+
+function processShopWebhook(env, id, options) {
+  return processPaymentWebhook(env.GAME_DB, SHOP_INBOX, id, event => reconcileShopWebhook(env, event),
+    error => error?.message === 'shop_hook_state_pending'
+      ? { status: 'provider_pending', code: 'payment_lookup_temporarily_unavailable' }
+      : reconciliationProblem(error), options);
+}
+
+function acknowledgedShopWebhook(result) {
+  return ['processed', 'skipped', 'provider_pending'].includes(result.status);
+}
+
 async function matchingPaymentEnvironment(env, row) {
   return row.payment_provider === 'payssam' ? matchesPayssamEnvironment(env, row) : matchesEnvironment(env, row);
 }
@@ -1272,30 +1311,11 @@ export async function reconcileSiteShopPayments(env, { includeRecentPaid = false
       await db.prepare('UPDATE site_shop_orders SET updated_at=?2 WHERE id=?1').bind(row.id, now()).run();
     }
   }
-  const events = (await db.prepare("SELECT * FROM site_shop_webhook_inbox WHERE state='pending' AND retry_after<=?1 ORDER BY updated_at,id LIMIT 10").bind(unix()).all()).results;
-  for (const event of events) {
-    try {
-      const row = await orderById(db, event.order_id);
-      if (event.payment_provider === 'payssam') {
-        if (!row || !await matchesPayssamEnvironment(env, row)) throw new Error('shop_payment_environment_mismatch');
-        await reconcilePayssamOrder(env, row);
-        await db.prepare("UPDATE site_shop_webhook_inbox SET state='processed',last_error_code=NULL,retry_after=0,updated_at=?2 WHERE id=?1").bind(event.id, now()).run(); processed++;
-        continue;
-      }
-      if (!row || !matchesEnvironment(env, row)) throw new Error('shop_payment_environment_mismatch');
-      if (row.tid && row.tid !== event.tid) throw new Error('shop_evidence_mismatch');
-      const evidence = await nicepay.getNicepayPayment(env, event.tid);
-      await recordEvidence(env, { ...row, auth_tid: event.tid }, evidence);
-      await db.prepare("UPDATE site_shop_webhook_inbox SET state='processed',last_error_code=NULL,retry_after=0,updated_at=?2 WHERE id=?1").bind(event.id, now()).run(); processed++;
-    } catch (error) {
-      const problem = reconciliationProblem(error);
-      const delay = problem.status === 'configuration_required' || problem.status === 'review_required' ? 3600
-        : Math.min(3600, 60 * 2 ** Math.min(event.retry_attempts, 6));
-      await db.prepare(`UPDATE site_shop_webhook_inbox SET retry_attempts=retry_attempts+1,retry_after=?2,last_error_code=?3,updated_at=?4
-        WHERE id=?1 AND state='pending'`).bind(event.id, unix() + delay, problem.code, now()).run();
-      if (problem.status === 'configuration_required') configurationRequired++; else failed++;
-      console.error('[site-shop] webhook reconciliation pending');
-    }
+  for (const { id } of await runnablePaymentWebhooks(db, SHOP_INBOX)) {
+    const result = await processShopWebhook(env, id);
+    if (result.status === 'processed') processed++;
+    else if (result.status === 'configuration_required') configurationRequired++;
+    else if (result.status !== 'skipped') failed++;
   }
   return { processed, failed, configurationRequired };
 }

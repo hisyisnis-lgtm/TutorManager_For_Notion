@@ -74,7 +74,7 @@ async function callback(order, overrides = {}, tokenOverride) {
 }
 beforeEach(() => {
   local = siteD1({ signupPhoneAuth: true });
-  for (const migration of ['0012_site_shop.sql', '0013_site_shop_payssam.sql', '0015_site_content.sql', '0016_site_shop_smartstore.sql', '0017_site_shop_thumbnails.sql', '0020_site_shop_coupons.sql','0021_site_shop_shipping_note.sql','0022_site_shop_regional_shipping.sql','0023_site_shop_free_shipping.sql','0024_site_shop_bundle_orders.sql','0029_site_shop_recovery.sql']) local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
+  for (const migration of ['0012_site_shop.sql', '0013_site_shop_payssam.sql', '0015_site_content.sql', '0016_site_shop_smartstore.sql', '0017_site_shop_thumbnails.sql', '0020_site_shop_coupons.sql','0021_site_shop_shipping_note.sql','0022_site_shop_regional_shipping.sql','0023_site_shop_free_shipping.sql','0024_site_shop_bundle_orders.sql','0029_site_shop_recovery.sql','0046_payment_webhook_retry.sql']) local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   mail = []; bills = new Map(); calls = []; loseCreate = false; loseCancel = false; failDestroy = false; destroyAckOnly = false;
   createUrl = null; readOverride = null; cancelGate = null; cancelStarted = null;
   readFailures = new Set();
@@ -1122,8 +1122,31 @@ describe('Payssam product purchase lifecycle', () => {
     const response = await callback(order, { apprPrice: '1', apprNum: 'forged' }); expect(response.status).toBe(200); expect(await response.json()).toEqual({ code: '0000' });
     expect(dbOrder(order).approved_at).toBeNull(); expect((await send(`/shop-orders/${order.order.id}/download`, { session })).status).toBe(403);
     bills.get(dbOrder(order).payssam_bill_id).state = 'F'; expect((await callback(order)).status).toBe(200);
+    expect(dbOrder(order).status).toBe('pending');
+    local.sqlite.prepare('UPDATE site_shop_webhook_inbox SET retry_after=0').run();
+    await reconcileSiteShopPayments(env);
     expect(dbOrder(order).status).toBe('paid'); expect((await send(`/shop-orders/${order.order.id}/download`, { session })).status).toBe(200);
     for (const table of ['site_payment_requests', 'site_orders', 'site_order_items', 'site_notion_outbox']) expect(local.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n).toBe(0);
+  });
+  it('deduplicates approvals while keeping a late cancellation signal pending until the provider confirms it', async () => {
+    const session = await member(), order = await started(session, await product());
+    await payment(session, order); const row = dbOrder(order);
+    bills.get(row.payssam_bill_id).state = 'F';
+    expect((await callback(order)).status).toBe(200);
+    const reads = count('/partner/bill/read');
+    expect((await callback(order)).status).toBe(200);
+    expect(count('/partner/bill/read')).toBe(reads);
+    expect((await callback(order, { apprState: 'C' })).status).toBe(200);
+    expect(dbOrder(order).status).toBe('paid');
+    const statuses = () => local.sqlite.prepare('SELECT signal_status,state,retry_attempts FROM site_shop_webhook_inbox ORDER BY signal_status').all();
+    expect(statuses()).toEqual([{ signal_status: 'C', state: 'pending', retry_attempts: 1 },
+      { signal_status: 'F', state: 'processed', retry_attempts: 0 }]);
+    bills.get(row.payssam_bill_id).state = 'C';
+    local.sqlite.prepare("UPDATE site_shop_webhook_inbox SET retry_after=0 WHERE signal_status='C'").run();
+    await reconcileSiteShopPayments(env);
+    expect(dbOrder(order)).toMatchObject({ status: 'refunded', refunded_amount: row.amount });
+    expect(statuses()[0]).toEqual({ signal_status: 'C', state: 'processed', retry_attempts: 0 });
+    expect(count('/partner/bill/cancel')).toBe(0);
   });
   it('rejects forged callback secrets or foreign bill IDs before querying the provider', async () => {
     const session = await member(), order = await started(session, await product()); await payment(session, order); const before = calls.length;

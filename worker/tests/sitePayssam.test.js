@@ -228,15 +228,15 @@ describe('only authenticated server-query evidence changes payment state', () =>
   });
   it('authenticates callback in constant time but returns only a bill hint even for forged paid fields', async () => {
     const payload = { ...financial({ apprPrice: '1', apprNum: 'forged' }).data, buyerName: 'private' };
-    expect(await verifyPayssamCallback(env, payload)).toEqual({ billId: id });
+    expect(await verifyPayssamCallback(env, payload)).toEqual({ billId: id, state: 'F' });
     expect(mockFetch).not.toHaveBeenCalled();
     const compare = vi.fn(timingSafeEqual);
     const subtle = { digest: crypto.subtle.digest.bind(crypto.subtle), timingSafeEqual: compare };
     vi.stubGlobal('crypto', { subtle });
-    expect(await verifyPayssamCallback(env, payload)).toEqual({ billId: id }); expect(compare).toHaveBeenCalled();
+    expect(await verifyPayssamCallback(env, payload)).toEqual({ billId: id, state: 'F' }); expect(compare).toHaveBeenCalled();
   });
   it('accepts a cancellation callback only as an opaque re-query hint despite forged refund fields', async () => {
-    expect(await verifyPayssamCallback(env, { ...financial().data, apprState: 'C', apprPrice: '1', apprOriginNum: 'forged' })).toEqual({ billId: id });
+    expect(await verifyPayssamCallback(env, { ...financial().data, apprState: 'C', apprPrice: '1', apprOriginNum: 'forged' })).toEqual({ billId: id, state: 'C' });
     expect(mockFetch).not.toHaveBeenCalled();
   });
   it.each([{ apiKey: 'b'.repeat(32) }, { apprState: 'D' }, { apprState: 'W' }, { merchant: 'foreign' }])('rejects invalid/unsupported callback %j', async fields => {

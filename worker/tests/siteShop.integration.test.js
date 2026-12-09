@@ -149,6 +149,7 @@ beforeEach(() => {
   local.sqlite.exec(readFileSync(new URL('../migrations/0023_site_shop_free_shipping.sql', import.meta.url), 'utf8'));
   local.sqlite.exec(readFileSync(new URL('../migrations/0024_site_shop_bundle_orders.sql', import.meta.url), 'utf8'));
   local.sqlite.exec(readFileSync(new URL('../migrations/0029_site_shop_recovery.sql', import.meta.url), 'utf8'));
+  local.sqlite.exec(readFileSync(new URL('../migrations/0046_payment_webhook_retry.sql', import.meta.url), 'utf8'));
   mail = []; files = new Map([['shop/synthetic.pdf', '%PDF-synthetic-private']]);
   pg.payments.clear(); pg.calls = []; pg.loseApprove = false; pg.loseCancel = false; pg.unavailable = false; pg.override = null;
   pg.cancelGate = null; pg.cancelStarted = null;
@@ -672,6 +673,41 @@ describe('independent product shop', () => {
     expect(acknowledged.status).toBe(200); expect(acknowledged.headers.get('Content-Type')).toContain('text/html'); expect(await acknowledged.text()).toBe('OK');
     expect(local.sqlite.prepare('SELECT status FROM site_shop_orders').get().status).toBe('paid');
     env.SITE_NICEPAY_MODE = 'live'; expect((await send('/webhooks/nicepay', { method: 'POST', body: input })).status).toBe(400);
+  });
+  it('claims a NICEPAY notification once across cron and deliveries, then waits for each distinct cancellation', async () => {
+    const session = await member(), order = await started(session, await product()), approved = await paid(session, order);
+    const input = { orderId: order.checkout.orderId, tid: approved.fields.tid };
+    const sendHook = body => send('/webhooks/nicepay', { method: 'POST', body: { ...input, ...body } });
+    let finishLookup, markStarted;
+    pg.lookupGate = new Promise(resolve => { finishLookup = resolve; });
+    const lookupStarted = new Promise(resolve => { markStarted = resolve; });
+    pg.lookupStarted = markStarted;
+    const fresh = sendHook({ status: 'paid' });
+    await lookupStarted;
+    try {
+      const reads = pg.calls.filter(call => call.action === 'get').length;
+      expect((await sendHook({ status: 'paid' })).status).toBe(200);
+      await reconcileSiteShopPayments(env);
+      expect(pg.calls.filter(call => call.action === 'get')).toHaveLength(reads);
+    } finally {
+      finishLookup();
+      pg.lookupGate = pg.lookupStarted = null;
+    }
+    expect((await fresh).status).toBe(200);
+
+    const original = pg.payments.get(input.tid), first = { tid: 'cancel1', amount: 4000, cancelledAt: '2026-10-11T02:00:00.000Z' };
+    pg.payments.set(input.tid, { ...original, status: 'partially_refunded', refundedAmount: 4000, cancellations: [first] });
+    expect((await sendHook({ status: 'partialCancelled', cancelledTid: 'cancel1' })).status).toBe(200);
+    expect((await sendHook({ status: 'partialCancelled', cancelledTid: 'cancel2' })).status).toBe(200);
+    const rows = local.sqlite.prepare("SELECT signal_cancel_id,state FROM site_shop_webhook_inbox WHERE signal_status='partialCancelled' ORDER BY signal_cancel_id");
+    expect(rows.all()).toEqual([{ signal_cancel_id: 'cancel1', state: 'processed' }, { signal_cancel_id: 'cancel2', state: 'pending' }]);
+    const second = { tid: 'cancel2', amount: 3000, cancelledAt: '2026-10-11T03:00:00.000Z' };
+    pg.payments.set(input.tid, { ...original, status: 'partially_refunded', refundedAmount: 7000, cancellations: [first, second] });
+    local.sqlite.prepare("UPDATE site_shop_webhook_inbox SET retry_after=0 WHERE signal_cancel_id='cancel2'").run();
+    await reconcileSiteShopPayments(env);
+    expect(rows.all().every(row => row.state === 'processed')).toBe(true);
+    expect(local.sqlite.prepare('SELECT refunded_amount FROM site_shop_orders').get().refunded_amount).toBe(7000);
+    expect(pg.calls.filter(call => call.action === 'cancel')).toHaveLength(0);
   });
   it('restricts private files to the owner and removes access after a verified full refund', async () => {
     const owner = await member(), other = await member('file-other@fixture.invalid'), order = await started(owner, await product());

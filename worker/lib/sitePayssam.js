@@ -253,5 +253,5 @@ export async function verifyPayssamCallback(env, payload) {
   await identity(env, payload, billId(payload.billId));
   // SHA256 bill/price hashes are not merchant signatures. No callback data grants access.
   // Use this hint to find a stored member-owned order, then authenticate /bill/read.
-  return { billId: billId(payload.billId) };
+  return { billId: billId(payload.billId), state: payload.apprState };
 }

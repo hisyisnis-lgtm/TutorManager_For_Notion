@@ -3,6 +3,8 @@ import { authorizeSiteMember, siteOrigin, siteJson, checkSiteOrigin } from './si
 import { rateLimitCheck } from './securityStore.js';
 import { validateSiteLedgerReferences, validateSiteCatalogKind, verifySiteNotionPage, SITE_LEDGER_DATABASES, runSiteNotionSync, reconcileSiteNotionItem } from './siteNotionSync.js';
 import { linkSiteStudentMember, readSiteStudentMemberLink, siteStudentMemberErrorResponse } from './siteStudentMembers.js';
+import { siteAdminAuditStatement } from './siteAdminContent.js';
+import { TOSS_INBOX, runnablePaymentWebhooks, processPaymentWebhook, heldPaymentWebhooks, requeueHeldPaymentWebhook } from './sitePaymentWebhookQueue.js';
 
 const UUID = z.string().uuid();
 const money = z.number().int().positive().max(1_000_000_000);
@@ -20,6 +22,8 @@ const orderSchema = z.object({ requestId: UUID, idempotencyKey: UUID, customerNa
 const confirmSchema = z.object({ orderId: z.string().regex(/^[A-Za-z0-9_-]{6,64}$/), paymentKey: text(200), amount: money }).strict();
 const refundSchema = z.object({ reason: text(500, 2), amount: money.optional() }).strict();
 const refundApprovalSchema=z.object({amount:money,reason:text(500,2)}).strict();
+const webhookRetrySchema = z.object({ provider: z.enum(['toss', 'nicepay', 'payssam']),
+  id: z.string().regex(/^[a-zA-Z0-9_-]{16,128}$/) }).strict();
 const error = (status, message) => siteJson({ error: message }, { status });
 const now = () => new Date().toISOString();
 const unix = () => Math.floor(Date.now() / 1000);
@@ -180,6 +184,25 @@ export async function recordSitePayment(env, data, attempt, order) {
   await db.batch(statements);
   return proof;
 }
+async function reconcileTossWebhook(env, event) {
+  const db = env.GAME_DB, attempt = await attemptByPgId(db, event.pg_order_id);
+  const order = attempt && await orderById(db, attempt.order_id);
+  if (!order) throw new PgError('pg_order_evidence_missing');
+  if (attempt.pg_environment !== env.SITE_TOSS_MODE) throw new PgError('pg_not_configured');
+  if (attempt.payment_key && attempt.payment_key !== event.payment_key) throw new PgError('pg_evidence_mismatch');
+  const data = await toss(env, 'GET', `/v1/payments/${encodeURIComponent(event.payment_key)}`);
+  if (data?.paymentKey !== event.payment_key) throw new PgError('pg_evidence_mismatch');
+  if (!await recordClosedAttempt(env, data, attempt, order)) await recordSitePayment(env, data, attempt, order);
+}
+
+function classifyTossWebhook(error) {
+  if (error?.code === 'pg_not_configured') return { status: 'configuration_required', code: 'payment_configuration_required' };
+  if (error?.definitive || /(?:evidence|mismatch)/.test(error?.code || '')) {
+    return { status: 'review_required', code: 'payment_evidence_review_required' };
+  }
+  return { status: 'temporarily_unavailable', code: 'payment_lookup_temporarily_unavailable' };
+}
+
 export async function reconcileSitePayments(env) {
   if(!env.GAME_DB)return {processed:0};
   await expireReadySiteAttempts(env);
@@ -194,15 +217,14 @@ export async function reconcileSitePayments(env) {
     const data=await toss(env,'GET',`/v1/payments/${encodeURIComponent(attempt.payment_key)}`);
     if(!await recordClosedAttempt(env,data,attempt,order))await recordSitePayment(env,data,attempt,order);processed++;
   }catch{/* Known attempts remain durable until their authoritative result is available. */}}
-  const inbox=await db.prepare("SELECT * FROM site_pg_webhook_inbox WHERE state='pending' ORDER BY created_at LIMIT 10").all();
-  for(const event of inbox.results){try{
-    const attempt=await attemptByPgId(db,event.pg_order_id),order=attempt&&await orderById(db,attempt.order_id);
-    if(!attempt||!order)continue;
-    const data=await toss(env,'GET',`/v1/payments/${encodeURIComponent(event.payment_key)}`);
-    if(!await recordClosedAttempt(env,data,attempt,order))await recordSitePayment(env,data,attempt,order);
-    await db.prepare("UPDATE site_pg_webhook_inbox SET state='processed',updated_at=?2 WHERE id=?1").bind(event.id,now()).run();processed++;
-  }catch{/* Inbox is durable, so a transient PG outage does not lose the event. */}}
-  return {processed};
+  let failed = 0, configurationRequired = 0;
+  for (const { id } of await runnablePaymentWebhooks(db, TOSS_INBOX)) {
+    const result = await processPaymentWebhook(db, TOSS_INBOX, id, event => reconcileTossWebhook(env, event), classifyTossWebhook);
+    if (result.status === 'processed') processed++;
+    else if (result.status === 'configuration_required') configurationRequired++;
+    else if (result.status !== 'skipped') failed++;
+  }
+  return { processed, failed, configurationRequired };
 }
 export async function expireReadySiteAttempts(env,orderId=null){
   const db=env.GAME_DB,at=now(),cutoff=new Date(Date.now()-30*60*1000).toISOString();
@@ -512,6 +534,18 @@ async function adminRoutes(request,env,url,ctx) {
     const rows=await db.prepare('SELECT o.*,m.member_code FROM site_orders o JOIN site_members m ON m.id=o.member_id ORDER BY o.created_at DESC LIMIT 100').all();
     return siteJson({orders:await Promise.all(rows.results.map(row=>orderDto(db,row,true))),nextCursor:null});
   }
+  if (path === '/payment-webhook-retries') {
+    if (method === 'GET') return siteJson({ held: await heldPaymentWebhooks(db) });
+    if (method === 'POST') {
+      const parsed = await bodyOf(request, webhookRetrySchema);
+      if (parsed.response) return parsed.response;
+      const { id, provider } = parsed.value;
+      const [result] = await db.batch([requeueHeldPaymentWebhook(db, provider, id),
+        siteAdminAuditStatement(db, 'payment.webhook.requeue', `${provider}:${id}`, 'success', { conditional: true })]);
+      return result.results.length ? siteJson({ queued: true }, { status: 202 }) : error(409, '보류된 결제 알림을 확인해주세요.');
+    }
+    return error(405, '지원하지 않는 요청 방식입니다.');
+  }
   const approve=path.match(/^\/refund-requests\/([^/]+)\/approve$/);
   if(approve&&method==='POST')return approveRefund(request,env,approve[1],ctx);
   if(path==='/notion-sync'&&method==='GET'){
@@ -533,16 +567,16 @@ async function webhook(request,env,ctx) {
   if(!attempt)return siteJson({ok:true});
   const paymentKey=typeof data.data.paymentKey==='string'&&data.data.paymentKey.length<=200?data.data.paymentKey:null;
   if(!paymentKey||(attempt.payment_key&&paymentKey!==attempt.payment_key))return error(400,'결제 알림 연결이 올바르지 않습니다.');
-  const payloadHash=await hash(env.SITE_SESSION_SECRET,JSON.stringify({eventType:data.eventType,orderId:attempt.pg_order_id,paymentKey,createdAt:data.createdAt}));
+  const createdAt = typeof data.createdAt === 'string' && data.createdAt.length <= 40 && Number.isFinite(Date.parse(data.createdAt))
+    ? data.createdAt : undefined;
+  const payloadHash=await hash(env.SITE_SESSION_SECRET,JSON.stringify({eventType:data.eventType,orderId:attempt.pg_order_id,paymentKey,createdAt}));
   const eventId=payloadHash; // Unauthenticated transmission headers cannot poison trusted event IDs.
   await env.GAME_DB.prepare(`INSERT INTO site_pg_webhook_inbox(id,event_type,pg_order_id,payment_key,payload_hash,created_at,updated_at)
     VALUES(?1,?2,?3,?4,?1,?5,?5) ON CONFLICT(id) DO NOTHING`).bind(eventId,data.eventType,attempt.pg_order_id,paymentKey,now()).run();
-  try{
-    const order=await orderById(env.GAME_DB,attempt.order_id),verified=await toss(env,'GET',`/v1/payments/${encodeURIComponent(paymentKey)}`);
-    if(!await recordClosedAttempt(env,verified,attempt,order))await recordSitePayment(env,verified,attempt,order);
-    await env.GAME_DB.prepare("UPDATE site_pg_webhook_inbox SET state='processed',updated_at=?2 WHERE id=?1").bind(eventId,now()).run();
-    scheduleSync(ctx,env);return siteJson({ok:true});
-  }catch{return error(503,'결제 상태를 다시 대조해야 합니다.');}
+  const result = await processPaymentWebhook(env.GAME_DB, TOSS_INBOX, eventId, event => reconcileTossWebhook(env, event),
+    classifyTossWebhook, { recheckProcessed: !createdAt });
+  if (result.status === 'processed') scheduleSync(ctx, env);
+  return ['processed', 'skipped'].includes(result.status) ? siteJson({ok:true}) : error(503,'결제 상태를 다시 대조해야 합니다.');
 }
 export async function handleSiteCommerceRoutes(request,env,ctx,{authorizeTeacher}={}) {
   const url=new URL(request.url),path=url.pathname,db=env.GAME_DB;
