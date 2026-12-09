@@ -8,6 +8,7 @@
 
 import { createNotionClient, runWithAlert, sleep, loadPaidSessions } from './notion_utils.mjs';
 import { calculateSessionWarnings } from './session_shortage.mjs';
+import { runNotionWebhookJob } from './notion_webhook_job.mjs';
 
 const TOKEN = process.env.NOTION_TOKEN;
 const CLASSES_DB = '314838fa-f2a6-81bc-8b67-d9e1c8fb7ecb';
@@ -64,4 +65,4 @@ async function main() {
   console.log(`✅ 완료: ${updated}개 수업 업데이트`);
 }
 
-runWithAlert('check_session_shortage.mjs', main);
+runWithAlert('check_session_shortage.mjs', () => runNotionWebhookJob('session-shortage-check', main));

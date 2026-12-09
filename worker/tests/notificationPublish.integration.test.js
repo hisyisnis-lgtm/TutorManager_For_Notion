@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNtfyClient, sendAlert } from '../../01_automation/notion_utils.mjs';
@@ -58,8 +59,11 @@ describe('all ntfy publishing requires credentials', () => {
     const studentPage = '22222222-2222-4222-8222-222222222222';
     const studentName = '합성 수업생';
     const classResult = { id: classPage, properties: { 학생: { relation: [{ id: studentPage }] } } };
-    const env = { NOTION_WEBHOOK_SECRET: 'isolated-notion-webhook-key', NOTION_TOKEN: 'isolated-notion-key' };
+    local = localD1();
+    local.sqlite.exec(readFileSync(new URL('../migrations/0047_notion_webhook_jobs.sql', import.meta.url), 'utf8'));
+    const env = { GAME_DB: local.db, NOTION_WEBHOOK_SECRET: 'isolated-notion-webhook-key', NOTION_TOKEN: 'isolated-notion-key' };
     const updates = [];
+    const queriedCursors = [];
     fetch.mockImplementation(async (value, options) => {
       expect(new URL(value).origin).toBe('https://api.notion.com');
       const path = new URL(value).pathname;
@@ -69,10 +73,16 @@ describe('all ntfy publishing requires credentials', () => {
       }
       if (path === `/v1/pages/${classPage}`) return Response.json(classResult);
       if (path === `/v1/pages/${studentPage}`) return Response.json({ properties: { 이름: { title: [{ plain_text: studentName }] } } });
-      if (path === `/v1/databases/${classDB}/query`) return Response.json({ results: [classResult] });
+      if (path === `/v1/databases/${classDB}/query`) {
+        const cursor = JSON.parse(options.body).start_cursor;
+        queriedCursors.push(cursor);
+        return cursor === 'fixture-next'
+          ? Response.json({ results: [classResult], has_more: false })
+          : Response.json({ results: [], has_more: true, next_cursor: 'fixture-next' });
+      }
       throw new Error('Unexpected isolated endpoint');
     });
-    const body = JSON.stringify({ type: kind === 'class' ? 'page.created' : 'page.properties_updated',
+    const body = JSON.stringify({ id: '73333333-3333-4333-8333-333333333333', type: kind === 'class' ? 'page.created' : 'page.properties_updated',
       data: { parent: { id: kind === 'class' ? classDB : studentDB } }, entity: { id: kind === 'class' ? classPage : studentPage } });
     const signature = createHmac('sha256', env.NOTION_WEBHOOK_SECRET).update(body).digest('hex');
     const work = [];
@@ -81,7 +91,12 @@ describe('all ntfy publishing requires credentials', () => {
     }), env, { waitUntil: promise => work.push(promise) });
     expect(response.status).toBe(200);
     await Promise.all(work);
+    if (kind === 'student') {
+      await worker.scheduled({ cron: '*/5 * * * *', scheduledTime: Date.now() }, env, { waitUntil: promise => work.push(promise) });
+      await Promise.all(work);
+    }
     expect(updates).toEqual([studentName]);
+    if (kind === 'student') expect(queriedCursors).toEqual([undefined, 'fixture-next']);
     expect(JSON.stringify([...console.error.mock.calls, ...console.log.mock.calls])).not.toContain(studentName);
   });
 

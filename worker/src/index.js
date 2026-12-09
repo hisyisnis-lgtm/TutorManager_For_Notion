@@ -3,6 +3,7 @@
 import { stripEmoji, normalizeId, normalizePhone } from '../lib/string.js';
 import { dashboardAccess } from '../lib/gameDashboardAccess.js';
 import { makeNotion, NotionResponseError, NotionRateLimitError, notionRetryAfterSeconds, readNotionRateLimitInfo } from '../lib/notion.js';
+import { enqueueNotionJobs, handleNotionJobCallback, runNotionJobs } from '../lib/notionWebhookJobs.js';
 import { runLessonLogAutomation, handleLessonLogRequest } from '../lib/lessonLogs.js';
 import { collectBusinessEvent, queryBusinessAnalytics } from '../lib/businessAnalytics.js';
 import { queryToneAnalytics } from '../lib/toneAnalytics.js';
@@ -153,55 +154,62 @@ async function requireJwt(request, env, corsHeaders) {
   return null;
 }
 
-// 수업 페이지 제목이 비어있고 학생이 연결돼 있으면 제목 자동 설정
-async function syncClassTitle(pageId, notionToken) {
-  const notionFetch = makeNotion(notionToken, { strict: true });
+function classTitleText(property) {
+  return (property?.title ?? []).map(part => part.plain_text ?? part.text?.content ?? '').join('');
+}
 
-  const page = await notionFetch('GET', `/pages/${pageId}`);
+async function updateClassTitle(page, notionFetch, studentNames) {
   const studentRelation = page.properties?.['학생']?.relation ?? [];
-  if (studentRelation.length === 0) return;
+  if (studentRelation.length === 0) return false;
 
   const names = [];
   for (const { id } of studentRelation) {
-    const student = await notionFetch('GET', `/pages/${id}`);
-    const raw = student.properties?.['이름']?.title?.[0]?.plain_text ?? '?';
-    names.push(stripEmoji(raw));
+    if (!studentNames.has(id)) {
+      const student = await notionFetch('GET', `/pages/${id}`);
+      studentNames.set(id, stripEmoji(classTitleText(student.properties?.['이름']) || '?'));
+    }
+    names.push(studentNames.get(id));
   }
 
   const newTitle = names.join(', ');
-  await notionFetch('PATCH', `/pages/${pageId}`, {
+  // A Notion write emits a new event. A same-value write here would repeat that cycle.
+  if (newTitle === classTitleText(page.properties?.['제목'])) return false;
+  await notionFetch('PATCH', `/pages/${page.id}`, {
     properties: { 제목: { title: [{ text: { content: newTitle } }] } },
   });
-  console.log('[webhook] 수업 제목 동기화 완료');
+  return true;
 }
 
-// 학생 이름 변경 시 → 해당 학생이 포함된 모든 수업 제목 강제 갱신
-async function updateClassesByStudent(studentPageId, notionToken) {
+async function syncClassTitle(pageId, notionToken) {
+  if (!notionToken) throw new Error('Notion connection unavailable');
   const notionFetch = makeNotion(notionToken, { strict: true });
+  const page = await notionFetch('GET', `/pages/${pageId}`);
+  if (await updateClassTitle(page, notionFetch, new Map())) console.log('[webhook] 수업 제목 동기화 완료');
+}
 
-  const res = await notionFetch('POST', `/databases/${CLASS_DB_ID}/query`, {
-    filter: { property: '학생', relation: { contains: studentPageId } },
-    page_size: 100,
-  });
-
+// 학생 이름이 바뀌면 연결된 수업을 모든 페이지에서 찾아 최신 제목을 반영한다.
+async function updateClassesByStudent(studentPageId, notionToken) {
+  if (!notionToken) throw new Error('Notion connection unavailable');
+  const notionFetch = makeNotion(notionToken, { strict: true });
+  const studentNames = new Map();
+  const seenCursors = new Set();
+  let cursor;
   let updated = 0;
-  for (const classPage of (res.results || [])) {
-    const studentRelation = classPage.properties?.['학생']?.relation ?? [];
-    if (studentRelation.length === 0) continue;
-
-    const names = [];
-    for (const { id } of studentRelation) {
-      const student = await notionFetch('GET', `/pages/${id}`);
-      const raw = student.properties?.['이름']?.title?.[0]?.plain_text ?? '?';
-      names.push(stripEmoji(raw));
-    }
-
-    const newTitle = names.join(', ');
-    await notionFetch('PATCH', `/pages/${classPage.id}`, {
-      properties: { 제목: { title: [{ text: { content: newTitle } }] } },
+  do {
+    const res = await notionFetch('POST', `/databases/${CLASS_DB_ID}/query`, {
+      filter: { property: '학생', relation: { contains: studentPageId } },
+      page_size: 100,
+      ...(cursor ? { start_cursor: cursor } : {}),
     });
-    updated++;
-  }
+    if (!Array.isArray(res.results)) throw new Error('Notion class query incomplete');
+    for (const classPage of res.results) {
+      if (await updateClassTitle(classPage, notionFetch, studentNames)) updated++;
+    }
+    if (!res.has_more) break;
+    cursor = res.next_cursor;
+    if (!cursor || seenCursors.has(cursor)) throw new Error('Notion class query incomplete');
+    seenCursors.add(cursor);
+  } while (cursor);
   console.log('[webhook] 학생 관련 수업 제목 갱신 완료', updated);
 }
 
@@ -296,7 +304,27 @@ async function hmacSha256Hex(secret, message) {
     .join('');
 }
 
-// Notion 웹훅 처리 → GitHub Actions repository_dispatch 트리거
+async function processNotionWebhookJobs(env, inlineEventId) {
+  const result = await runNotionJobs(env, {
+    inlineEventId,
+    handlers: {
+      'class-title': pageId => syncClassTitle(pageId, env.NOTION_TOKEN),
+      'student-titles': pageId => updateClassesByStudent(pageId, env.NOTION_TOKEN),
+    },
+    dispatch: (eventType, payload) => githubDispatch(env, eventType, payload),
+  });
+  if (!inlineEventId && result.attention > 0) {
+    await sendAlert(env, {
+      level: 'warn',
+      title: 'Notion 자동화 처리 상태 확인',
+      message: `반복 실패 또는 알림 접수 확인이 필요한 작업 ${result.attention}건이 있습니다.`,
+      dedupKey: 'notion-webhook-needs-attention',
+      ttlSeconds: 3600,
+    });
+  }
+}
+
+// Notion에는 이벤트를 D1에 보관한 뒤 응답한다. 워커와 Actions는 각 작업을 별도로 처리한다.
 async function handleNotionWebhook(request, env, ctx) {
   const body = await request.text();
 
@@ -322,49 +350,43 @@ async function handleNotionWebhook(request, env, ctx) {
     return new Response('Unauthorized', { status: 401 });
   }
 
-  // 수업 캘린더 DB 페이지 생성/속성 변경 시 → 제목 즉시 동기화 (백그라운드)
+  const eventId = parsed?.id;
+  if (typeof eventId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(eventId)) {
+    return new Response('Invalid Notion event', { status: 400 });
+  }
   const eventType = parsed?.type;
-  const parentId = parsed?.data?.parent?.id;
-  const pageId = parsed?.entity?.id;
-  console.log(`[webhook] type=${eventType} parentId=${parentId} pageId=${pageId}`);
+  const parentId = typeof parsed?.data?.parent?.id === 'string' ? normalizeId(parsed.data.parent.id) : '';
+  const pageId = NotionPageIdSchema.safeParse(parsed?.entity?.id).success
+    ? normalizeId(parsed.entity.id).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+    : null;
+  const tasks = [{ job: 'session-shortage-check' }, { job: 'conflict-check' }];
 
   if (
     pageId &&
-    normalizeId(parentId) === normalizeId(CLASS_DB_ID) &&
+    parentId === CLASS_DB_RAW &&
     (eventType === 'page.created' || eventType === 'page.properties_updated')
   ) {
-    console.log('[webhook] → 수업 제목 동기화 시작');
-    ctx.waitUntil(syncClassTitle(pageId, env.NOTION_TOKEN));
+    tasks.push({ job: 'class-title', pageId });
   }
 
   // 학생 DB 이름 변경 시 → 연결된 수업 제목 갱신 (백그라운드)
   if (
     pageId &&
     eventType === 'page.properties_updated' &&
-    normalizeId(parentId) === normalizeId(STUDENT_DB_ID)
+    parentId === STUDENT_DB_RAW
   ) {
-    console.log('[webhook] → 학생명 변경, 수업 제목 갱신 시작');
-    ctx.waitUntil(updateClassesByStudent(pageId, env.NOTION_TOKEN));
+    tasks.push({ job: 'student-titles', pageId });
   }
 
-  // GitHub Actions repository_dispatch 트리거 (백그라운드)
-  if (env.GITHUB_PAT) {
-    const dispatch = (event_type) =>
-      fetch('https://api.github.com/repos/hisyisnis-lgtm/TutorManager_For_Notion/dispatches', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${env.GITHUB_PAT}`,
-          Accept: 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json',
-          'User-Agent': 'tutor-manager-proxy',
-        },
-        body: JSON.stringify({ event_type }),
-      });
-    ctx.waitUntil(dispatch('session-shortage-check'));
-    ctx.waitUntil(dispatch('conflict-check'));
+  const key = eventId.toLowerCase();
+  try {
+    await enqueueNotionJobs(env, { eventId: key, tasks });
+  } catch {
+    console.error('[webhook] 작업 기록 실패');
+    return new Response('Webhook queue unavailable', { status: 503 });
   }
 
-  // Notion은 빠른 200 응답 필요
+  ctx.waitUntil(processNotionWebhookJobs(env, key).catch(() => console.error('[webhook] 작업 실행 연결 실패')));
   return new Response('OK', { status: 200 });
 }
 
@@ -2675,7 +2697,8 @@ async function handleFetch(request, env, ctx) {
     return new Response(response.body, { status: response.status, headers });
   }
 
-    // Notion 웹훅은 CORS/인증 체크 없이 별도 처리
+    // Notion 수신은 제공자 서명, 작업 콜백은 개별 작업 증명으로 검증한다.
+    if (url.pathname === '/notion-webhook/jobs') return handleNotionJobCallback(request, env);
     if (url.pathname === '/notion-webhook' && request.method === 'POST') {
       try { request = await boundedRequest(request); }
       catch (error) { if (error instanceof RequestTooLarge) return errRes({}, 413, error.message); throw error; }
@@ -3208,6 +3231,9 @@ export default {
     if (event.cron === '*/5 * * * *') {
       const hourlyRecovery = typeof event.scheduledTime === 'number' && new Date(event.scheduledTime).getUTCMinutes() === 0;
       if (env.SITE_SESSION_SECRET && !hourlyRecovery) ctx.waitUntil(recoverSiteServices(env));
+      if (env.GAME_DB && env.NOTION_WEBHOOK_SECRET) {
+        ctx.waitUntil(processNotionWebhookJobs(env).catch(() => console.error('[webhook] 예약 재시도 실행 실패')));
+      }
       if (env.LESSON_LOG_AUTOMATION_ENABLED !== 'true') return;
       ctx.waitUntil(
         runLessonLogAutomation(env).then((result) => {

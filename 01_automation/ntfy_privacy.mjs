@@ -53,8 +53,9 @@ export async function verifyPrivateNtfyTopic({ topic, token, fetchImpl = fetch }
   }
 }
 
-export async function publishNtfySafely({ token, payload, fetchImpl = fetch } = {}) {
-  if (!validConfiguration(payload?.topic, token)) return { ok: false, reason: 'ntfy_not_configured' };
+export async function publishNtfySafely({ token, payload, fetchImpl = fetch, classifyDelivery = false } = {}) {
+  const failure = (reason, state) => classifyDelivery ? { ok: false, reason, state } : { ok: false, reason };
+  if (!validConfiguration(payload?.topic, token)) return failure('ntfy_not_configured', 'failed');
   try {
     const outgoing = { ...payload };
     // 접근 토큰만 기존 규칙으로 가리고, URL 다음 줄의 수업 정보와 공백은 그대로 둔다.
@@ -67,9 +68,11 @@ export async function publishNtfySafely({ token, payload, fetchImpl = fetch } = 
       body: JSON.stringify(outgoing),
     });
     await response.body?.cancel().catch(() => {});
-    return response.ok ? { ok: true } : { ok: false, reason: 'ntfy_publish_failed' };
+    if (response.ok) return { ok: true };
+    const rejected = response.status >= 400 && response.status < 500 && response.status !== 408;
+    return failure('ntfy_publish_failed', rejected ? 'failed' : 'unknown');
   } catch {
-    return { ok: false, reason: 'ntfy_publish_failed' };
+    return failure('ntfy_publish_failed', 'unknown');
   }
 }
 

@@ -264,12 +264,15 @@ export async function loadPaidSessions(queryAll, paymentsDbId) {
  * ntfy 알림 클라이언트 생성 (기존 단일 토픽용 — 하위호환)
  * @param {string} topic - NTFY_TOPIC 환경변수 값
  * @param {string} ntfyToken - NTFY_TOKEN 환경변수 값 (필수)
+ * @param {object} [options] - 접수 결과 분류와 테스트용 네트워크 구현
  * @returns {Function} sendNtfy(title, message, priority?)
  */
-export function createNtfyClient(topic, ntfyToken) {
+export function createNtfyClient(topic, ntfyToken, { classifyDelivery = false, fetchImpl = fetch } = {}) {
   return async function sendNtfy(title, message, priority = 3) {
     const level = priority >= 5 ? 'critical' : priority <= 2 ? 'digest' : priority === 3 ? 'warn' : 'info';
-    const result = await publishNtfySafely({ token: ntfyToken, payload: { topic, title, message, priority }, level });
+    const result = await publishNtfySafely({
+      token: ntfyToken, payload: { topic, title, message, priority }, level, classifyDelivery, fetchImpl,
+    });
     if (!result.ok) throw new NotificationDeliveryError('ntfy', result);
     console.log('[ntfy] 알림 전송 완료.');
     return result;
