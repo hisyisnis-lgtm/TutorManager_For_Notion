@@ -24,7 +24,7 @@ export function requestByteLimit(path, method = 'POST', contentType = '') {
   if (isReviewPhotoSubmission(path, method, contentType)) return 10 * 1024 * 1024 + 64 * 1024;
   if (path.startsWith('/api/site/')) return 128 * 1024;
   if (path === '/reviews' || path.startsWith('/reviews/')) return 128 * 1024;
-  if (path === '/analytics/event') return 2048;
+  if (path === '/analytics/event' || path === '/game/analytics-session') return 2048;
   if (path === '/game/dashboard') return 4 * 1024;
   if (path === '/homework/upload' || /^\/homework\/student-upload\/[^/]+$/.test(path)) return MAX_FILE_BYTES + 64 * 1024;
   if (path.startsWith('/personal/auth/') || path.startsWith('/game/auth/') || path.startsWith('/finder/auth/') || path === '/auth/login' || path === '/game/event') return 8 * 1024;

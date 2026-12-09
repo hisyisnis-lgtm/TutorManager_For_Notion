@@ -4,6 +4,35 @@ import { regionalShippingSchema, productRegionalShipping, productFreeShippingThr
 const policy = { jejuExtraFee: 3000, remoteExtraFee: 5000, remotePostalRanges: [{ start: '12345', end: '12349' }, { start: '63000', end: '63001' }] };
 const product = value => ({ product_type: 'physical', shipping_fee: 3000, regional_shipping_json: value === undefined ? null : JSON.stringify(value) });
 
+describe('explicit unavailable shipping zones', () => {
+  it('rejects blocked destinations while preserving stored surcharge values', () => {
+    const selectedPolicy = { ...policy, restrictedZones: ['jeju', 'remote'] };
+    const selected = product(selectedPolicy);
+    expect(productRegionalShipping(selected)).toEqual(selectedPolicy);
+    expect(shippingPolicyReady(selected)).toBe(true);
+    expect(destinationShipping(selected, { postalCode: '10000', address: '경기도 검수시 1' }).shipping.fee).toBe(3000);
+    expect(destinationShipping(selected, { postalCode: '63010', address: '제주특별자치도 제주시 검수로 1' }))
+      .toEqual({ error: 'shipping_destination_unavailable' });
+    expect(destinationShipping(selected, { postalCode: '12345', address: '경기도 검수시 검수로 1' }))
+      .toEqual({ error: 'shipping_destination_unavailable' });
+  });
+  it('permits unknown fees only for blocked zones and never invents a remote-area list', () => {
+    const blocked = { ...policy, jejuExtraFee: null, remoteExtraFee: null, restrictedZones: ['jeju', 'remote'] };
+    expect(shippingPolicyReady(product(blocked))).toBe(true);
+    expect(destinationShipping(product(blocked), { postalCode: '10000', address: '경기도 검수시 1' }).shipping.fee).toBe(3000);
+    for (const ranges of [null, []]) {
+      expect(shippingPolicyReady(product({ ...blocked, remotePostalRanges: ranges }))).toBe(false);
+      expect(destinationShipping(product({ ...blocked, remotePostalRanges: ranges }), { postalCode: '10000', address: '경기도 검수시 1' }))
+        .toEqual({ error: 'shipping_configuration_pending' });
+    }
+    expect(shippingPolicyReady(product({ ...blocked, restrictedZones: ['jeju'] }))).toBe(false);
+  });
+  it.each([[['jeju', 'jeju']], [['general']], [['unknown']], [['jeju', 'remote', 'jeju']], ['jeju']])
+    ('rejects duplicate or unknown blocked-zone values %j', restrictedZones => {
+      expect(regionalShippingSchema.safeParse({ ...policy, restrictedZones }).success).toBe(false);
+    });
+});
+
 describe('gross merchandise free-shipping threshold', () => {
   it('distinguishes no condition from an explicit always-free threshold', () => {
     expect(productFreeShippingThreshold(product(policy))).toBeNull();

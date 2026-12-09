@@ -72,16 +72,29 @@ export function summarizeBusiness(rows, { days = 7, source = 'all', now = Date.n
   }) };
 }
 
-export async function queryBusinessAnalytics(env, { days, source, now = Date.now() }, fetcher = fetch) {
-  if (!env.CF_ANALYTICS_TOKEN) throw new Error('통계 조회 연결이 필요합니다.');
-  // 조회 상한 또는 샘플링으로 누락된 순서를 완전한 퍼널처럼 표시하지 않는다.
-  const limit = 10001;
+export const QUERY_LIMIT = 10001;
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const ACTIVITY_EVENTS = {
+  visits: new Set(['visit', 'game_enter']),
+  interest: new Set(['lesson_view', 'book_view', 'run_start']),
+  lessonViews: new Set(['lesson_view']),
+  bookViews: new Set(['book_view']),
+  inquiries: new Set(['inquiry_click']),
+  completed: new Set(['run_end']),
+};
+
+export class AnalyticsResponseLimit extends Error {}
+
+export async function queryRows(env, sql, fetcher) {
   const response = await fetcher('https://api.cloudflare.com/client/v4/accounts/6bb3d7a51e3f42a7ba6367187ee8be16/analytics_engine/sql', {
     method: 'POST', headers: { Authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'Content-Type': 'text/plain' },
-    body: `SELECT blob2 AS service, blob3 AS event, blob4 AS sid, blob5 AS source, blob6 AS id, double1 AS at, _sample_interval AS weight FROM tone_game_events WHERE blob1 = 'business_v1' AND timestamp > NOW() - INTERVAL '${days * 2 + 1}' DAY LIMIT ${limit}`,
-    signal: AbortSignal.timeout(15000),
+    body: sql, signal: AbortSignal.timeout(15000),
   });
-  if (!response.ok) throw new Error('통계를 불러오지 못했습니다. 잠시 후 다시 시도해주세요.');
+  if (!response.ok) {
+    if (response.body) await response.body.cancel().catch(() => {});
+    throw new Error('통계를 불러오지 못했습니다. 잠시 후 다시 시도해주세요.');
+  }
+  if (!response.body) throw new Error('통계 응답을 확인할 수 없습니다.');
   const reader = response.body.getReader();
   let text = '', size = 0;
   const decoder = new TextDecoder();
@@ -90,13 +103,103 @@ export async function queryBusinessAnalytics(env, { days, source, now = Date.now
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > 4 * 1024 * 1024) { await reader.cancel(); throw new Error('조회량이 많습니다. 기간을 줄여주세요.'); }
+      if (size > MAX_RESPONSE_BYTES) {
+        await reader.cancel();
+        throw new AnalyticsResponseLimit('집계 결과가 너무 많습니다. 조회 조건을 줄여주세요.');
+      }
       text += decoder.decode(value, { stream: true });
     }
     text += decoder.decode();
   } finally { reader.releaseLock(); }
-  const rows = JSON.parse(text).data;
+  let rows;
+  try { rows = JSON.parse(text).data; } catch { throw new Error('통계 응답을 확인할 수 없습니다.'); }
   if (!Array.isArray(rows)) throw new Error('통계 응답을 확인할 수 없습니다.');
-  if (rows.length >= limit || rows.some(r => Number(r.weight) !== 1)) throw new Error('조회량 또는 샘플링 때문에 정확한 퍼널을 계산할 수 없습니다. 기간을 줄이거나 집계 구조를 확장해주세요.');
-  return summarizeBusiness(rows, { days, source, now });
+  return rows;
+}
+
+const emptyActivity = () => Object.fromEntries(Object.keys(ACTIVITY_EVENTS).map(key => [key, 0]));
+
+// 샘플링 가중치는 이벤트 횟수에만 적용한다. 고유 세션이나 순서 전환율로 환산하지 않는다.
+export function summarizeBusinessActivity(rows, { days = 7, now = Date.now() } = {}) {
+  const buckets = Array.from({ length: days * 2 }, () => ({
+    ...emptyActivity(),
+    services: Object.entries(SERVICES).map(([id, name]) => ({ id, name, ...emptyActivity() })),
+    channels: Object.entries(CHANNELS).map(([id, name]) => ({ id, name, visits: 0 })),
+  }));
+  let estimated = false;
+  for (const row of rows) {
+    const bucket = Number(row.bucket), count = Number(row.count), weight = Number(row.weight);
+    if (!Number.isInteger(bucket) || bucket < 0 || bucket >= days * 2 || !Number.isSafeInteger(count) || count < 0 || !Number.isInteger(weight) || weight < 1 || !Object.hasOwn(SERVICES, row.service) || !Object.hasOwn(CHANNELS, row.source) || !SERVICE_EVENTS[row.service].has(row.event)) {
+      throw new Error('통계 집계 응답을 확인할 수 없습니다.');
+    }
+    estimated ||= weight > 1;
+    const data = buckets[bucket];
+    const service = data.services.find(s => s.id === row.service);
+    for (const [key, events] of Object.entries(ACTIVITY_EVENTS)) {
+      if (events.has(row.event)) { data[key] += count; service[key] += count; }
+    }
+    if (ACTIVITY_EVENTS.visits.has(row.event)) data.channels.find(c => c.id === row.source).visits += count;
+  }
+  function period(values) {
+    const result = {
+      ...emptyActivity(),
+      services: Object.entries(SERVICES).map(([id, name]) => ({ id, name, ...emptyActivity() })),
+      channels: Object.entries(CHANNELS).map(([id, name]) => ({ id, name, visits: 0 })),
+    };
+    for (const value of values) {
+      for (const key of Object.keys(ACTIVITY_EVENTS)) result[key] += value[key];
+      for (let i = 0; i < result.services.length; i++) for (const key of Object.keys(ACTIVITY_EVENTS)) result.services[i][key] += value.services[i][key];
+      for (let i = 0; i < result.channels.length; i++) result.channels[i].visits += value.channels[i].visits;
+    }
+    return result;
+  }
+  return {
+    ...period(buckets.slice(days)), previous: period(buckets.slice(0, days)), estimated,
+    daily: buckets.slice(days).map((bucket, i) => ({
+      date: new Date(now - (days - 1 - i) * DAY).toISOString(),
+      visits: bucket.visits, inquiries: bucket.inquiries, completed: bucket.completed,
+    })),
+  };
+}
+
+function unavailableSessionReport(options) {
+  const data = summarizeBusiness([], options);
+  for (const period of [data, data.previous]) {
+    for (const key of ['sessions', 'interest', 'inquiries', 'completed']) period[key] = null;
+    for (const funnel of period.funnels) for (const step of funnel.steps) { step.count = null; step.rate = null; step.drop = null; }
+    for (const service of period.services) { service.sessions = null; service.interested = null; }
+    for (const channel of period.channels) channel.sessions = null;
+  }
+  for (const day of data.daily) { day.sessions = null; day.inquiries = null; day.completed = null; }
+  return data;
+}
+
+export async function queryBusinessAnalytics(env, { days = 7, source = 'all', scope = 'all', now = Date.now() }, fetcher = fetch) {
+  if (!env.CF_ANALYTICS_TOKEN) throw new Error('통계 조회 연결이 필요합니다.');
+  if (![7, 14, 30].includes(days) || !['all', ...Object.keys(CHANNELS)].includes(source) || !['all', 'site'].includes(scope)) throw new Error('잘못된 조회 조건입니다.');
+  const start = now - days * 2 * DAY;
+  const where = `blob1 = 'business_v1' AND timestamp > NOW() - INTERVAL '${days * 2 + 1}' DAY AND double1 >= ${start} AND double1 < ${now}${source === 'all' ? '' : ` AND blob5 = '${source}'`}${scope === 'site' ? " AND blob2 = 'site'" : ''}`;
+  const reasons = [];
+  let rows;
+  try {
+    rows = await queryRows(env, `SELECT blob2 AS service, blob3 AS event, blob4 AS sid, blob5 AS source, blob6 AS id, double1 AS at, _sample_interval AS weight FROM tone_game_events WHERE ${where} LIMIT ${QUERY_LIMIT}`, fetcher);
+  } catch (error) {
+    if (!(error instanceof AnalyticsResponseLimit)) throw error;
+    reasons.push('response_size');
+  }
+  if (rows) {
+    if (rows.length >= QUERY_LIMIT) reasons.push('row_limit');
+    if (rows.some(row => Number(row.weight) !== 1)) reasons.push('sampling');
+  }
+  if (!reasons.length) return { ...summarizeBusiness(rows, { days, source, now }), scope, quality: { sessionMetricsAvailable: true, reasons: [] } };
+
+  // GROUP BY는 개별 세션 대신 제한된 서비스·이벤트·채널·24시간 구간만 반환한다.
+  const activityRows = await queryRows(env, `SELECT floor((double1 - ${start}) / ${DAY}) AS bucket, blob2 AS service, blob3 AS event, blob5 AS source, SUM(_sample_interval) AS count, MAX(_sample_interval) AS weight FROM tone_game_events WHERE ${where} GROUP BY bucket, service, event, source LIMIT ${QUERY_LIMIT}`, fetcher);
+  if (activityRows.length >= QUERY_LIMIT) throw new Error('집계 결과가 너무 많습니다. 조회 조건을 줄여주세요.');
+  return {
+    ...unavailableSessionReport({ days, source, now }),
+    scope,
+    quality: { sessionMetricsAvailable: false, reasons },
+    activity: summarizeBusinessActivity(activityRows, { days, now }),
+  };
 }

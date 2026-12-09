@@ -87,7 +87,7 @@ describe('isolated website sessions and CSRF', () => {
     const response = await send('/session');
     const data = await response.json(), setCookie = response.headers.get('Set-Cookie');
     expect(data.member).toBeNull();
-    expect(data.capabilities).toEqual({ phone: true, email: true, google: true, kakao: true, kakaoSignupChoice: false, payments: false });
+    expect(data.capabilities).toEqual({ phone: true, email: true, google: true, kakao: true, kakaoSignupChoice: false, payments: false, restrictedShopCheckout: false });
     expect(setCookie).toMatch(/^__Host-hanul_site=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Lax; Secure$/);
     expect(setCookie).not.toContain('Domain=');
     expect(response.headers.get('Cache-Control')).toContain('no-store');

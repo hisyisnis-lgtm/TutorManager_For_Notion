@@ -35,10 +35,12 @@ const sha256 = async value => hex(await crypto.subtle.digest('SHA-256', encoder.
 export function nicepayReady(env) {
   const config = Object.hasOwn(ENVIRONMENTS, env?.SITE_NICEPAY_MODE) ? ENVIRONMENTS[env.SITE_NICEPAY_MODE] : null;
   // Legacy unprefixed and Client approval keys cannot prove the chosen approval model.
+  // Server/Basic needs Client ID and Secret Key; MID is an optional local response pin.
   return !!config && typeof env.SITE_NICEPAY_CLIENT_ID === 'string'
     && new RegExp(`^${config.prefix}[a-fA-F0-9]{32}$`).test(env.SITE_NICEPAY_CLIENT_ID)
     && typeof env.SITE_NICEPAY_SECRET_KEY === 'string' && /^[a-fA-F0-9]{32}$/.test(env.SITE_NICEPAY_SECRET_KEY)
-    && typeof env.SITE_NICEPAY_MERCHANT_ID === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(env.SITE_NICEPAY_MERCHANT_ID);
+    && (env.SITE_NICEPAY_MERCHANT_ID === undefined
+      || typeof env.SITE_NICEPAY_MERCHANT_ID === 'string' && ID.test(env.SITE_NICEPAY_MERCHANT_ID));
 }
 function configured(env) {
   if (!nicepayReady(env)) throw new NicepayError('nicepay_not_configured');
@@ -211,10 +213,11 @@ export async function verifyNicepayPayment(env, data, { tid, orderId, amount, mo
     || data.orderId !== orderId || data.amount !== amount || data.currency !== 'KRW'
     || mode !== env.SITE_NICEPAY_MODE || !timestampValid(data.ediDate) || data.payMethod !== 'card'
     || !['paid','ready','failed','cancelled','partialCancelled','expired'].includes(data.status)) throw mismatch();
-  // MID/clientId are not required NICEPAY response fields. A valid signature binds the
-  // configured merchant's secret; check any extra identity fields instead of inventing one.
+  // The documented response may omit MID/clientId; the Secret Key binds its signature.
+  // Enforce additional MID fields only when the optional merchant pin is configured.
   for (const field of ['mid','mId','merchantId']) {
-    if (Object.hasOwn(data, field) && data[field] !== env.SITE_NICEPAY_MERCHANT_ID) throw mismatch('nicepay_merchant_mismatch');
+    if (env.SITE_NICEPAY_MERCHANT_ID !== undefined && Object.hasOwn(data, field)
+      && data[field] !== env.SITE_NICEPAY_MERCHANT_ID) throw mismatch('nicepay_merchant_mismatch');
   }
   if (Object.hasOwn(data, 'clientId') && data.clientId !== env.SITE_NICEPAY_CLIENT_ID) throw mismatch('nicepay_merchant_mismatch');
   const expected = await sha256(`${tid}${amount}${data.ediDate}${env.SITE_NICEPAY_SECRET_KEY}`);

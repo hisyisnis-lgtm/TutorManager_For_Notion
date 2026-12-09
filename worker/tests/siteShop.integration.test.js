@@ -167,6 +167,369 @@ beforeEach(() => {
 });
 afterEach(() => { local.close(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+describe('account-restricted normal NICEPAY launch', () => {
+  async function setup(overrides = {}) {
+    const owner = await member('launch-owner@fixture.invalid'), other = await member('launch-other@fixture.invalid');
+    const selected = await product({ slug: 'launch-notebook', name: '합성 예약판매 노트', productType: 'physical', price: 7000,
+      shippingFee: 3000, stock: 30, fileKey: null, fileName: null,
+      deliveryPolicy: '예약판매 상품이며 2027년 2월부터 출고 예정입니다.', ...overrides });
+    env.SITE_NICEPAY_REVIEW_ENABLED = 'true';
+    env.SITE_NICEPAY_REVIEW_MEMBER_ID = owner.member.id;
+    env.SITE_NICEPAY_REVIEW_PRODUCT_SLUG = selected.id;
+    env.SITE_SHOP_ENABLED = 'false'; env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; env.SITE_NICEPAY_MODE = 'live';
+    env.SITE_NICEPAY_CLIENT_ID = `R2_${'a'.repeat(32)}`;
+    env.SITE_NICEPAY_SECRET_KEY = 'b'.repeat(32);
+    env.SITE_NICEPAY_MERCHANT_ID = 'synthetic-launch';
+    local.sqlite.prepare('UPDATE site_members SET terms_accepted_at=NULL,privacy_accepted_at=NULL WHERE id=?').run(owner.member.id);
+    return { owner, other, selected };
+  }
+  const quoteInput = selected => ({ productId: selected.id, quantity: 1, postalCode: '10000', address: '경기도 검수시 검수로 1' });
+  async function create(owner, selected, overrides = {}) {
+    const input = orderInput(selected, overrides);
+    input.shipping = { ...input.shipping, postalCode: '10000', address: '경기도 검수시 검수로 1' };
+    const response = await send('/shop-orders', { session: owner, method: 'POST', body: input });
+    return { response, input, ...(await response.json()) };
+  }
+  const storedStock = selected => local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(selected.id).stock;
+
+  it('exposes authenticated normal checkout context while the public selling flag stays false', async () => {
+    const { owner, other, selected } = await setup();
+    expect((await send(`/checkout-context?product=${selected.id}`)).status).toBe(401);
+    expect((await send(`/checkout-context?product=${selected.id}`, { session: other })).status).toBe(403);
+    expect((await send('/checkout-context?product=another-product', { session: owner })).status).toBe(403);
+    expect((await send(`/checkout-context?product=${selected.id}&memberId=${owner.member.id}`, { session: owner })).status).toBe(400);
+    const response = await send(`/checkout-context?product=${selected.id}`, { session: owner });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await response.json()).toMatchObject({ memberId: owner.member.id, canCheckout: true, purchaseReady: true,
+      product: { id: selected.id, price: 7000, shippingFee: 3000, maxQuantity: 30, available: true },
+      readiness: { payment: true, inventory: true, shipping: true, terms: true } });
+    const publicProduct = await (await send(`/products/${selected.id}`)).json();
+    expect(publicProduct.purchaseReady).toBe(false);
+    expect(publicProduct.product.available).toBe(false);
+    expect(env.SITE_SHOP_ENABLED).toBe('false');
+    expect(pg.calls).toEqual([]);
+  });
+
+  it('uses the existing quote, order reservation, normal SDK and approval transaction without a review-only branch', async () => {
+    const { owner, selected } = await setup();
+    const quoted = await send('/shipping-quote', { session: owner, method: 'POST', body: quoteInput(selected) });
+    expect(quoted.status).toBe(200);
+    expect((await quoted.json()).quote).toMatchObject({ quantity: 1, itemAmount: 7000, shippingFee: 3000, amount: 10000 });
+    const order = await create(owner, selected);
+    expect(order.response.status).toBe(201);
+    expect(order.checkout).toMatchObject({ provider: 'nicepay', status: 'ready', amount: 10000,
+      returnUrl: `${ORIGIN}/api/site/payments/nicepay/return` });
+    expect(order.checkout.orderId).toMatch(/^shop_[a-f0-9]{32}$/);
+    expect(order.checkout).not.toHaveProperty('reviewOnly');
+    expect(storedStock(selected)).toBe(29);
+    expect(local.sqlite.prepare('SELECT stock_state FROM site_shop_orders WHERE id=?').get(order.order.id).stock_state).toBe('reserved');
+    const completed = await paid(owner, order);
+    expect(completed.order.status).toBe('paid');
+    expect(completed.order.deliveryPolicy).toContain('2027년 2월');
+    expect(local.sqlite.prepare('SELECT stock_state FROM site_shop_orders WHERE id=?').get(order.order.id).stock_state).toBe('committed');
+    expect(storedStock(selected)).toBe(29);
+    expect(pg.calls.filter(call => call.action === 'approve')).toHaveLength(1);
+    expect(env.SITE_SHOP_ENABLED).toBe('false');
+  });
+
+  it('restores a real stock reservation once when an unfinished normal order expires', async () => {
+    const { owner, selected } = await setup(), order = await create(owner, selected);
+    expect(order.response.status).toBe(201); expect(storedStock(selected)).toBe(29);
+    local.sqlite.prepare("UPDATE site_shop_orders SET expires_at='2020-01-01T00:00:00.000Z' WHERE id=?").run(order.order.id);
+    const result = await (await send(`/shop-orders/${order.order.id}`, { session: owner })).json();
+    expect(result.order.status).toBe('expired'); expect(storedStock(selected)).toBe(30);
+    await send(`/shop-orders/${order.order.id}`, { session: owner });
+    expect(storedStock(selected)).toBe(30);
+    expect(pg.calls).toEqual([]);
+  });
+
+  it('uses the same allowed product in a normal bundle reservation and restores its quantity on expiry', async () => {
+    const { owner, selected } = await setup();
+    const items = [{ productId: selected.id, quantity: 2 }], destination = { postalCode: '10000', address: '경기도 검수시 1' };
+    const quoted = await send('/cart-quote', { session: owner, method: 'POST', body: { items, ...destination } });
+    expect(quoted.status).toBe(200);
+    const quote = await quoted.json();
+    const response = await send('/shop-orders', { session: owner, method: 'POST', body: { items,
+      idempotencyKey: crypto.randomUUID(), customerName: '합성 구매자', customerPhone: '01012345678', termsAccepted: true,
+      cartQuoteVersions: quote.productVersions, shipping: { ...orderInput(selected).shipping, ...destination } } });
+    expect(response.status).toBe(201);
+    const order = await response.json();
+    expect(order.order.purchaseType).toBe('bundle'); expect(order.checkout.orderId).toMatch(/^shop_/);
+    expect(storedStock(selected)).toBe(28);
+    const resumed = await send(`/shop-orders/${order.order.id}/payment`, { session: owner, method: 'POST', body: {} });
+    expect(resumed.status).toBe(200); expect((await resumed.json()).checkout.status).toBe('ready');
+    local.sqlite.prepare("UPDATE site_shop_orders SET expires_at='2020-01-01T00:00:00.000Z' WHERE id=?").run(order.order.id);
+    expect((await send(`/shop-orders/${order.order.id}`, { session: owner })).status).toBe(200);
+    expect(storedStock(selected)).toBe(30);
+    expect(pg.calls).toEqual([]);
+  });
+
+  it('rechecks a launch member session after reading an asynchronous order request', async () => {
+    const { owner, selected } = await setup();
+    const body = new ReadableStream({ pull(controller) {
+      local.sqlite.prepare('UPDATE site_sessions SET revoked_at=1 WHERE member_id=?').run(owner.member.id);
+      controller.enqueue(new TextEncoder().encode(JSON.stringify(orderInput(selected)))); controller.close();
+    } }, { highWaterMark: 0 });
+    const response = await handleSiteShopRoutes(new Request(`${ORIGIN}/api/site/shop-orders`, { method: 'POST',
+      headers: { Origin: ORIGIN, Cookie: owner.cookie, 'X-CSRF-Token': owner.csrfToken, 'Content-Type': 'application/json' },
+      body, duplex: 'half' }), env, {});
+    expect(response.status).toBe(401);
+    expect(storedStock(selected)).toBe(30);
+    expect(local.sqlite.prepare('SELECT count(*) AS n FROM site_shop_orders').get().n).toBe(0);
+    expect(pg.calls).toEqual([]);
+  });
+
+  it('does not bypass zero stock, shipping configuration, provider choice or CSRF', async () => {
+    const { owner, other, selected } = await setup({ stock: 0 });
+    let context = await (await send(`/checkout-context?product=${selected.id}`, { session: owner })).json();
+    expect(context.canCheckout).toBe(true); expect(context.readiness.inventory).toBe(false);
+    expect(context.product.maxQuantity).toBe(0); expect(context.product.available).toBe(false);
+    expect((await create(owner, selected)).response.status).toBe(409);
+    local.sqlite.prepare('UPDATE site_shop_products SET stock=30,regional_shipping_json=NULL WHERE slug=?').run(selected.id);
+    context = await (await send(`/checkout-context?product=${selected.id}`, { session: owner })).json();
+    expect(context.readiness.shipping).toBe(false);
+    expect((await send('/shipping-quote', { session: owner, method: 'POST', body: quoteInput(selected) })).status).toBe(409);
+    expect((await create(owner, selected)).response.status).toBe(409);
+    expect((await send('/shipping-quote', { session: owner, method: 'POST', body: quoteInput(selected), headers: { 'X-CSRF-Token': '' } })).status).toBe(403);
+    expect((await create(other, selected)).response.status).toBe(403);
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'payssam';
+    context = await (await send(`/checkout-context?product=${selected.id}`, { session: owner })).json();
+    expect(context.readiness.payment).toBe(false); expect(context.purchaseReady).toBe(false);
+    expect((await create(owner, selected)).response.status).toBe(503);
+    expect(local.sqlite.prepare('SELECT count(*) AS n FROM site_shop_orders').get().n).toBe(0);
+    expect(pg.calls).toEqual([]);
+  });
+
+  it('enforces the same account and product boundary on coupons, cart quotes and bundle orders', async () => {
+    const { owner, other, selected } = await setup();
+    expect((await send(`/coupons?product=${selected.id}`)).status).toBe(401);
+    expect((await send(`/coupons?product=${selected.id}`, { session: other })).status).toBe(403);
+    expect((await send('/coupons?product=another-product', { session: owner })).status).toBe(403);
+    expect((await send(`/coupons?product=${selected.id}&quantity=1`, { session: owner })).status).toBe(200);
+    const allowed = { items: [{ productId: selected.id, quantity: 1 }], postalCode: '10000', address: '경기도 검수시 1' };
+    expect((await send('/cart-quote', { session: owner, method: 'POST', body: allowed })).status).toBe(200);
+    expect((await send('/cart-quote', { session: other, method: 'POST', body: allowed })).status).toBe(403);
+    const mixed = { ...allowed, items: [...allowed.items, { productId: 'another-product', quantity: 1 }] };
+    expect((await send('/cart-quote', { session: owner, method: 'POST', body: mixed })).status).toBe(403);
+    const bundle = { items: mixed.items, idempotencyKey: crypto.randomUUID(), customerName: '합성 구매자', customerPhone: '01012345678',
+      termsAccepted: true, cartQuoteVersions: { [selected.id]: 1, 'another-product': 1 }, shipping: orderInput(selected).shipping };
+    expect((await send('/shop-orders', { session: owner, method: 'POST', body: bundle })).status).toBe(403);
+    expect(local.sqlite.prepare('SELECT count(*) AS n FROM site_shop_orders').get().n).toBe(0);
+    expect(storedStock(selected)).toBe(30);
+  });
+
+  it('preserves past order reads but denies out-of-scope payment resumption and callback capture', async () => {
+    const { owner, other, selected } = await setup();
+    env.SITE_NICEPAY_REVIEW_ENABLED = 'false'; env.SITE_SHOP_ENABLED = 'true';
+    const previous = await create(other, selected);
+    expect(previous.response.status).toBe(201);
+    env.SITE_NICEPAY_REVIEW_ENABLED = 'true'; env.SITE_SHOP_ENABLED = 'false';
+    const detail = await send(`/shop-orders/${previous.order.id}`, { session: other });
+    expect(detail.status).toBe(200);
+    expect((await detail.json()).checkout).toEqual({ provider: 'nicepay', status: 'unavailable' });
+    expect((await send(`/shop-orders/${previous.order.id}/payment`, { session: other, method: 'POST', body: {} })).status).toBe(403);
+    expect((await send(`/shop-orders/${previous.order.id}/payment`, { session: owner, method: 'POST', body: {} })).status).toBe(404);
+    expect((await callback(authFields(previous))).status).toBe(403);
+    expect(pg.calls).toEqual([]);
+    local.sqlite.prepare("UPDATE site_shop_orders SET status='paid',approved_at='2026-12-08T00:00:00.000Z',stock_state='committed' WHERE id=?").run(previous.order.id);
+    const history = await send(`/shop-orders/${previous.order.id}`, { session: other });
+    expect(history.status).toBe(200); expect((await history.json()).order.status).toBe('paid');
+  });
+
+  it('rejects a suspended designated member before normal callback capture', async () => {
+    const { owner, selected } = await setup(), order = await create(owner, selected);
+    expect(order.response.status).toBe(201);
+    local.sqlite.prepare("UPDATE site_members SET status='suspended' WHERE id=?").run(owner.member.id);
+    expect((await callback(authFields(order))).status).toBe(403);
+    expect(pg.calls).toEqual([]);
+  });
+
+  it('rejects restricted destinations in single and bundled normal orders before reserving stock', async () => {
+    const region = { jejuExtraFee: null, remoteExtraFee: null, remotePostalRanges: [{ start: '12345', end: '12349' }], restrictedZones: ['jeju', 'remote'] };
+    const { owner, selected } = await setup({ regionalShipping: region });
+    for (const destination of [{ postalCode: '63010', address: '제주특별자치도 제주시 검수로 1' }, { postalCode: '12345', address: '경기도 검수시 1' }]) {
+      const quote = await send('/shipping-quote', { session: owner, method: 'POST', body: { ...quoteInput(selected), ...destination } });
+      expect(quote.status).toBe(409); expect((await quote.json()).code).toBe('shipping_destination_unavailable');
+      const single = orderInput(selected); single.shipping = { ...single.shipping, ...destination };
+      const rejected = await send('/shop-orders', { session: owner, method: 'POST', body: single });
+      expect(rejected.status).toBe(409); expect((await rejected.json()).code).toBe('shipping_destination_unavailable');
+      const cart = await send('/cart-quote', { session: owner, method: 'POST', body: { items: [{ productId: selected.id, quantity: 1 }], ...destination } });
+      expect(cart.status).toBe(409); expect((await cart.json()).code).toBe('shipping_destination_unavailable');
+    }
+    expect(storedStock(selected)).toBe(30);
+    expect(local.sqlite.prepare('SELECT count(*) AS n FROM site_shop_orders').get().n).toBe(0);
+    expect(pg.calls).toEqual([]);
+  });
+});
+
+describe('server-selected new NICEPAY product purchases', () => {
+  async function fresh(session, selected, overrides = {}) {
+    const input = orderInput(selected, overrides);
+    const response = await send('/shop-orders', { method: 'POST', session, body: input });
+    expect(response.status).toBe(201);
+    return { input, ...(await response.json()) };
+  }
+  const stored = order => local.sqlite.prepare('SELECT * FROM site_shop_orders WHERE id=?').get(order.order.id);
+  const payment = (session, order, body = {}) => send(`/shop-orders/${order.order.id}/payment`, { method: 'POST', session, body });
+
+  it('keeps Payssam as the default even when NICE credentials exist and exposes no administrator credentials', async () => {
+    const session = await member(), selected = await product(), order = await fresh(session, selected);
+    expect(order.checkout).toMatchObject({ provider: 'payssam', status: 'not_created' });
+    expect(stored(order).payment_provider).toBe('payssam'); expect(pg.calls).toHaveLength(0);
+    const settings = await (await send('/admin/shop-settings', { admin: true })).json();
+    expect(settings).toMatchObject({ paymentProvider: 'payssam', nicepayReady: true, legacyNicepayReady: true, commerceReady: true, mode: 'test' });
+    expect(JSON.stringify(settings)).not.toContain(env.SITE_NICEPAY_CLIENT_ID);
+    expect(JSON.stringify(settings)).not.toContain(env.SITE_NICEPAY_SECRET_KEY);
+  });
+  it('creates a real NICE order through the public owner API, pins its provider and preserves retries after selection changes', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const owner = await member(), other = await member('nice-other@fixture.invalid'), selected = await product();
+    expect((await send('/shop-orders', { method: 'POST', session: owner, body: orderInput(selected, { paymentProvider: 'nicepay' }) })).status).toBe(400);
+    const order = await fresh(owner, selected), row = stored(order);
+    expect(row).toMatchObject({ payment_provider: 'nicepay', pg_environment: 'test', pg_client_id: env.SITE_NICEPAY_CLIENT_ID,
+      payssam_bill_id: null, payssam_account_hash: null });
+    expect(JSON.parse(row.snapshot).nicepayCheckoutVersion).toBe(1);
+    expect(order.order).toMatchObject({ paymentProvider: 'nicepay', providerOrderId: row.pg_order_id, canResume: true });
+    expect(order.checkout).toMatchObject({ provider: 'nicepay', status: 'ready', orderId: row.pg_order_id, amount: row.amount,
+      method: 'card', clientId: row.pg_client_id, mallReserved: row.callback_nonce,
+      returnUrl: `${ORIGIN}/api/site/payments/nicepay/return` });
+    expect((await payment(other, order)).status).toBe(404);
+    expect((await payment({ cookie: owner.cookie }, order)).status).toBe(403);
+    expect((await payment(owner, order, { amount: 1 })).status).toBe(400);
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'payssam'; delete env.SITE_PAYSSAM_API_KEY;
+    const retry = await send('/shop-orders', { method: 'POST', session: owner, body: order.input });
+    expect(retry.status).toBe(200); expect((await retry.json()).order.id).toBe(row.id);
+    const resumed = await (await payment(owner, order)).json();
+    expect(resumed.checkout).toMatchObject({ provider: 'nicepay', status: 'ready', orderId: row.pg_order_id });
+    expect(local.sqlite.prepare('SELECT COUNT(*) AS n FROM site_shop_orders').get().n).toBe(1);
+    expect(fetch).not.toHaveBeenCalled(); expect(pg.calls).toHaveLength(0);
+  });
+  it('fails closed for unknown provider selections and missing NICE credentials without reserving stock', async () => {
+    const owner = await member(), selected = await product({ productType: 'physical', shippingFee: 3000, stock: 2 });
+    for (const provider of ['', 'NICEPAY', '__proto__']) {
+      env.SITE_SHOP_PAYMENT_PROVIDER = provider;
+      expect((await send('/shop-orders', { method: 'POST', session: owner, body: orderInput(selected) })).status).toBe(503);
+      const settings = await (await send('/admin/shop-settings', { admin: true })).json();
+      expect(settings).toMatchObject({ commerceReady: false, paymentProvider: null, mode: 'preparing' });
+    }
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; delete env.SITE_NICEPAY_SECRET_KEY;
+    expect((await send('/shop-orders', { method: 'POST', session: owner, body: orderInput(selected) })).status).toBe(503);
+    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(selected.id).stock).toBe(2);
+    expect(local.sqlite.prepare('SELECT COUNT(*) AS n FROM site_shop_orders').get().n).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('keeps unknown regional shipping and sold-out inventory closed for NICE purchases', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; const owner = await member();
+    const unknown = await product({ slug: 'nice-unknown-shipping', productType: 'physical', shippingFee: 3000, stock: 1, regionalShipping: null });
+    const blocked = await send('/shop-orders', { method: 'POST', session: owner, body: orderInput(unknown) });
+    expect(blocked.status).toBe(409); expect(await blocked.json()).toMatchObject({ code: 'shipping_configuration_pending' });
+    const soldOut = await product({ slug: 'nice-sold-out', productType: 'physical', shippingFee: 3000, stock: 0 });
+    expect((await send('/shop-orders', { method: 'POST', session: owner, body: orderInput(soldOut) })).status).toBe(409);
+    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(unknown.id).stock).toBe(1);
+    expect(local.sqlite.prepare('SELECT COUNT(*) AS n FROM site_shop_orders').get().n).toBe(0);
+  });
+  it('validates the new order callback before one approval and preserves webhook and partial-refund idempotency', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; const owner = await member(), order = await fresh(owner, await product());
+    const fields = authFields(order);
+    expect((await callback({ ...fields, amount: '1' })).status).toBe(400);
+    expect((await callback({ ...fields, mallReserved: 'x'.repeat(43) })).status).toBe(400);
+    expect(pg.calls).toHaveLength(0);
+    const callbacks = await Promise.all([callback(fields), callback(fields)]);
+    expect(callbacks.every(response => response.status === 303)).toBe(true);
+    expect(pg.calls.filter(call => call.action === 'approve')).toHaveLength(1);
+    const hook = { orderId: order.checkout.orderId, tid: fields.tid };
+    expect((await send('/webhooks/nicepay', { method: 'POST', body: hook })).status).toBe(200);
+    const detail = await (await send(`/shop-orders/${order.order.id}`, { session: owner })).json();
+    expect(detail.order).toMatchObject({ status: 'paid', canResume: false, canDownload: true });
+    expect(detail.checkout).toEqual({ provider: 'nicepay', status: 'paid' });
+    expect(JSON.stringify(detail.checkout)).not.toContain(order.checkout.mallReserved);
+    const refund = { amount: 4000, reason: '합성 신규 NICE 일부 환불 검수', idempotencyKey: crypto.randomUUID() };
+    expect((await send(`/admin/shop-orders/${order.order.id}/refund`, { method: 'POST', admin: true, body: refund })).status).toBe(200);
+    await send(`/admin/shop-orders/${order.order.id}/refund`, { method: 'POST', admin: true, body: refund });
+    expect(pg.calls.filter(call => call.action === 'cancel')).toHaveLength(1);
+    expect(stored(order)).toMatchObject({ status: 'partially_refunded', refunded_amount: 4000 });
+  });
+  it('creates and pays an immutable mixed bundle through the same NICE checkout with one stock reservation', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; const owner = await member();
+    const digital = await product(), physical = await product({ slug: 'nice-physical-bundle', productType: 'physical', price: 7000, shippingFee: 3000, stock: 3 });
+    const items = [{ productId: digital.id, quantity: 1 }, { productId: physical.id, quantity: 2 }];
+    const shipping = orderInput(physical).shipping;
+    const quoteResponse = await send('/cart-quote', { method: 'POST', session: owner, body: { items, postalCode: shipping.postalCode, address: shipping.address } });
+    expect(quoteResponse.status).toBe(200); const quote = await quoteResponse.json();
+    const input = { items, cartQuoteVersions: quote.productVersions, idempotencyKey: crypto.randomUUID(),
+      customerName: '합성 구매자', customerPhone: '010-1234-5678', termsAccepted: true, shipping };
+    const response = await send('/shop-orders', { method: 'POST', session: owner, body: input }); expect(response.status).toBe(201);
+    const order = { input, ...(await response.json()) }, row = stored(order);
+    expect(order.order).toMatchObject({ paymentProvider: 'nicepay', purchaseType: 'bundle', providerOrderId: row.pg_order_id, amount: 29000 });
+    expect(order.checkout).toMatchObject({ provider: 'nicepay', status: 'ready', amount: 29000 });
+    expect(JSON.parse(row.snapshot)).toMatchObject({ nicepayCheckoutVersion: 1, purchaseType: 'bundle' });
+    expect(row.payssam_bill_id).toBeNull();
+    const retry = await send('/shop-orders', { method: 'POST', session: owner, body: input }); expect(retry.status).toBe(200);
+    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(physical.id).stock).toBe(1);
+    expect(local.sqlite.prepare('SELECT COUNT(*) AS n FROM site_shop_order_items WHERE order_id=?').get(row.id).n).toBe(2);
+    const approved = await paid(owner, order); expect(approved.order.status).toBe('paid');
+    expect(pg.calls.filter(call => call.action === 'approve')).toHaveLength(1);
+  });
+  it('withholds proofs after environment changes or pending authentication and releases expired physical stock', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; const owner = await member();
+    const selected = await product({ productType: 'physical', shippingFee: 3000, stock: 2 }), order = await fresh(owner, selected);
+    env.SITE_NICEPAY_CLIENT_ID = 'different-synthetic-client';
+    expect((await (await send(`/shop-orders/${order.order.id}`, { session: owner })).json()).checkout).toEqual({ provider: 'nicepay', status: 'confirming' });
+    expect((await payment(owner, order)).status).toBe(503);
+    env.SITE_NICEPAY_CLIENT_ID = stored(order).pg_client_id;
+    local.sqlite.prepare('UPDATE site_shop_orders SET auth_tid=? WHERE id=?').run('synthetic-auth-in-progress', order.order.id);
+    expect((await (await send(`/shop-orders/${order.order.id}`, { session: owner })).json()).checkout).toEqual({ provider: 'nicepay', status: 'confirming' });
+    local.sqlite.prepare('UPDATE site_shop_orders SET auth_tid=NULL,expires_at=? WHERE id=?').run('2000-01-01T00:00:00.000Z', order.order.id);
+    const expired = await (await payment(owner, order)).json();
+    expect(expired.checkout).toEqual({ provider: 'nicepay', status: 'expired' });
+    expect(expired.order.canResume).toBe(false); expect(stored(order).stock_state).toBe('released');
+    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(selected.id).stock).toBe(2);
+    expect(pg.calls).toHaveLength(0);
+  });
+  it('never reopens a legacy NICE row or migrates an existing Payssam order when the selection changes', async () => {
+    const owner = await member(), selected = await product({ price: 30000 }), payssamOrder = await fresh(owner, selected);
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const legacy = await started(owner, selected);
+    expect((await payment(owner, legacy)).status).toBe(409);
+    expect((await (await send(`/shop-orders/${legacy.order.id}`, { session: owner })).json()).checkout).toBeNull();
+    delete env.SITE_NICEPAY_SECRET_KEY;
+    const previous = await (await send(`/shop-orders/${payssamOrder.order.id}`, { session: owner })).json();
+    expect(previous.checkout).toMatchObject({ provider: 'payssam', status: 'not_created' });
+    expect(previous.order.canResume).toBe(true);
+    const attempted = await payment(owner, payssamOrder); expect(attempted.status).toBe(200);
+    expect(stored(payssamOrder).payment_provider).toBe('payssam');
+    expect(fetch).toHaveBeenCalledTimes(1); expect(pg.calls).toHaveLength(0);
+  });
+  it('pins a discounted NICE amount and consumes the same coupon reservation once after approval', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; const owner = await member(), selected = await product();
+    const couponResponse = await send('/admin/coupons', { method: 'POST', admin: true, body: {
+      id: crypto.randomUUID(), code: 'NICE_SAVE', name: '합성 신규 NICE 할인', discountType: 'fixed', discountValue: 2000,
+      minItemAmount: 0, perMemberOnce: true, status: 'active', productId: selected.id,
+    } });
+    expect(couponResponse.status).toBe(201); const coupon = (await couponResponse.json()).coupon;
+    const order = await fresh(owner, selected, { couponId: coupon.id });
+    expect(order.checkout.amount).toBe(10000); expect(stored(order).amount).toBe(10000);
+    expect(JSON.parse(stored(order).snapshot)).toMatchObject({ nicepayCheckoutVersion: 1, discountAmount: 2000 });
+    const approved = await paid(owner, order); await callback(approved.fields);
+    expect(local.sqlite.prepare('SELECT state FROM site_shop_coupon_redemptions WHERE order_id=?').get(order.order.id).state).toBe('used');
+    expect(pg.calls.filter(call => call.action === 'approve')).toHaveLength(1);
+  });
+  it('does not re-expose a new checkout after an uncertain approval and reconciles without a second capture', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; const owner = await member(), order = await fresh(owner, await product());
+    const fields = authFields(order); pg.loseApprove = true;
+    expect((await callback(fields)).status).toBe(303);
+    expect(stored(order)).toMatchObject({ status: 'confirming', tid: fields.tid });
+    const resumed = await (await payment(owner, order)).json();
+    expect(resumed.checkout).toEqual({ provider: 'nicepay', status: 'confirming' });
+    expect(resumed.order.canResume).toBe(false);
+    const recovered = await (await send(`/shop-orders/${order.order.id}`, { session: owner })).json();
+    expect(recovered.order).toMatchObject({ status: 'paid', canDownload: true });
+    expect(recovered.checkout).toEqual({ provider: 'nicepay', status: 'paid' });
+    expect(pg.calls.filter(call => call.action === 'approve')).toHaveLength(1);
+  });
+});
+
 describe('independent product shop', () => {
   it('starts empty and fails closed without the selling switch, PG setup, policies or private files', async () => {
     const session = await member(); env.SITE_SHOP_ENABLED = 'false';

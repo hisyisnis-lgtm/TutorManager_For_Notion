@@ -5,6 +5,9 @@ import { dashboardAccess } from '../lib/gameDashboardAccess.js';
 import { makeNotion, NotionResponseError, NotionRateLimitError, notionRetryAfterSeconds, readNotionRateLimitInfo } from '../lib/notion.js';
 import { runLessonLogAutomation, handleLessonLogRequest } from '../lib/lessonLogs.js';
 import { collectBusinessEvent, queryBusinessAnalytics } from '../lib/businessAnalytics.js';
+import { queryToneAnalytics } from '../lib/toneAnalytics.js';
+import { isToneEngagementOrigin, pruneToneEngagement, recordToneEngagement, ToneEngagementValidationError } from '../lib/toneEngagement.js';
+import { queryOperationalAnalytics } from '../lib/operationalAnalytics.js';
 import { isSafeExternalUrl, maskPhone, maskToken, sanitizePath } from '../lib/security.js';
 import { validateFileUpload, validateFileContent, isNotionUploadUrl, resolveFileMime, dedupeFileNames, MAX_HOMEWORK_FILES, HomeworkFileLimitError, readHomeworkFileSizes, validateHomeworkFileTotals, validateHomeworkPropertyFiles } from '../lib/upload.js';
 import { boundedRequest, isReviewPhotoSubmission, RequestTooLarge, secureResponse } from '../lib/httpSecurity.js';
@@ -19,6 +22,7 @@ import { handleTeacherStudentAvatarRoutes } from '../lib/teacherStudentAvatar.js
 import { studentHomeworkNotification } from '../lib/studentAppNotifications.js';
 import { handleSiteCommerceRoutes } from '../lib/siteCommerce.js';
 import { handleSiteShopRoutes } from '../lib/siteShop.js';
+import { handleSiteNicepayReviewRoutes } from '../lib/siteNicepayReview.js';
 import { handleSiteAdminAuthRoutes, authorizeSiteAdminRequest, cleanupSiteAdminAuthState } from '../lib/siteAdminAuth.js';
 import { handleSiteAdminContentRoutes } from '../lib/siteAdminContent.js';
 import { handleSiteAdminReviewRoutes } from '../lib/siteAdminReviews.js';
@@ -2697,7 +2701,7 @@ async function handleFetch(request, env, ctx) {
       'Access-Control-Expose-Headers': 'Retry-After', 'Cache-Control': 'private, no-store',
       ...(origin && accepted ? { 'Access-Control-Allow-Origin': origin, ...(websiteOrigin ? { 'Access-Control-Allow-Credentials': 'true' } : {}) } : {}) };
     if (request.method === 'OPTIONS') return new Response(null, { status: accepted ? 204 : 403, headers: cors });
-    const paymentProviderPost = request.method === 'POST' && ['/api/site/payments/nicepay/return', '/api/site/webhooks/nicepay', '/api/site/webhooks/payssam'].includes(url.pathname);
+    const paymentProviderPost = request.method === 'POST' && ['/api/site/payments/nicepay/return', '/api/site/payments/nicepay/review-return', '/api/site/webhooks/nicepay', '/api/site/webhooks/payssam'].includes(url.pathname);
     if (!accepted && !paymentProviderPost) return errRes(cors, 403, '허용되지 않은 출처입니다.');
     // Same-origin student-app proxy: public dates only, with the existing site
     // Origin gate. Never inspect a member cookie or widen the app Origin list.
@@ -2739,6 +2743,7 @@ async function handleFetch(request, env, ctx) {
       || await handleSitePublicReviewRoutes(request, env)
       || await handleSiteAdminReviewRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
       || await handleSiteAdminContentRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
+      || await handleSiteNicepayReviewRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
       || await handleSiteShopRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
       || await handleSiteMemberLifecycleRoutes(request, env, ctx, { authorizeTeacher: authorizeAdmin })
       || await handleSiteStudentMemberRoutes(request, env, ctx, { authorizeTeacher: requireJwt })
@@ -2811,11 +2816,12 @@ async function handleFetch(request, env, ctx) {
     // 게임 단독 앱이 /game/* API를 CORS로 호출하려면 이 스킴들이 허용돼야 함(민감 라우트는 JWT로 별도 게이팅).
     const officialSite = ['https://tiantianchinese.com', 'https://www.tiantianchinese.com', 'https://tiantianchinese.pages.dev'].includes(origin);
     const analyticsSite = officialSite && url.pathname === '/analytics/event';
+    const engagementSite = url.pathname === '/game/analytics-session' && isToneEngagementOrigin(origin);
     const gameSite = officialSite && (url.pathname.startsWith('/game/') || url.pathname.startsWith('/finder/') || url.pathname === '/error-log');
     const reviewsSite = officialSite && isGuestReviewPath(url.pathname);
     const formSite = officialSite && ['/consult', '/contact'].includes(url.pathname) && (request.method === 'POST' || (request.method === 'OPTIONS' && request.headers.get('Access-Control-Request-Method') === 'POST'));
-    const insightsSite = origin === 'https://hanul-insights.pages.dev' && ['/auth/login', '/auth/logout', '/analytics/report'].includes(url.pathname);
-    const allowed = insightsSite || analyticsSite || gameSite || reviewsSite || formSite || ALLOWED_ORIGINS.has(origin) || (env.ALLOWED_ORIGIN && origin === env.ALLOWED_ORIGIN) || /^https:\/\/[a-z0-9-]+\.tiantian-chinese\.pages\.dev$/.test(origin) || /^https?:\/\/localhost(:\d+)?$/.test(origin) || origin === 'capacitor://localhost';
+    const insightsSite = origin === 'https://hanul-insights.pages.dev' && ['/auth/login', '/auth/logout', '/analytics/report', '/analytics/operations'].includes(url.pathname);
+    const allowed = engagementSite || insightsSite || analyticsSite || gameSite || reviewsSite || formSite || ALLOWED_ORIGINS.has(origin) || (env.ALLOWED_ORIGIN && origin === env.ALLOWED_ORIGIN) || /^https:\/\/[a-z0-9-]+\.tiantian-chinese\.pages\.dev$/.test(origin) || /^https?:\/\/localhost(:\d+)?$/.test(origin) || origin === 'capacitor://localhost';
 
     const corsHeaders = {
       'Access-Control-Allow-Origin': allowed ? origin : '',
@@ -2860,6 +2866,18 @@ async function handleFetch(request, env, ctx) {
       });
     }
 
+    if (url.pathname === '/game/analytics-session' && request.method === 'POST') {
+      if (!isToneEngagementOrigin(origin)) return errRes(corsHeaders, 403, '허용되지 않은 게임 출처입니다.');
+      if (request.headers.get('DNT') === '1' || request.headers.get('Sec-GPC') === '1') return new Response(null, { status: 204, headers: corsHeaders });
+      if (!env.GAME_DB) return errRes(corsHeaders, 503, '게임 통계 연결이 필요합니다.');
+      if (!(await rateLimitCheck(env, `game-analytics:${clientIp(request)}`, 60, 60))) return errRes(corsHeaders, 429, '요청이 너무 많습니다.');
+      try {
+        await recordToneEngagement(env, await request.json().catch(() => null));
+        return new Response(null, { status: 204, headers: corsHeaders });
+      } catch (error) {
+        return errRes(corsHeaders, error instanceof ToneEngagementValidationError ? error.status : 503, error instanceof ToneEngagementValidationError ? error.message : '게임 통계를 기록하지 못했습니다.');
+      }
+    }
     if (url.pathname === '/analytics/event' && request.method === 'POST') {
       if (!env.GAME_AE) return errRes(corsHeaders, 503, '측정 연결이 필요합니다.');
       if (!(await rateLimitCheck(env, `analytics:${clientIp(request)}`, 120, 60))) return errRes(corsHeaders, 429, '요청이 너무 많습니다.');
@@ -2873,11 +2891,25 @@ async function handleFetch(request, env, ctx) {
       if (authError) return authError;
       const days = Number(url.searchParams.get('days') || 7);
       const source = url.searchParams.get('source') || 'all';
-      if (![7, 14, 30].includes(days) || !['all', 'direct', 'instagram', 'youtube', 'naver', 'kakao', 'google', 'referral'].includes(source)) return errRes(corsHeaders, 400, '잘못된 조회 조건입니다.');
+      const scope = url.searchParams.get('scope') || 'all';
+      const game = url.searchParams.get('game');
+      if (![7, 14, 30].includes(days) || !['all', 'direct', 'instagram', 'youtube', 'naver', 'kakao', 'google', 'referral'].includes(source) || !['all', 'site'].includes(scope) || (game !== null && game !== 'tone') || (game && scope !== 'all')) return errRes(corsHeaders, 400, '잘못된 조회 조건입니다.');
       if (!(await rateLimitCheck(env, `analytics-report:${clientIp(request)}`, 10, 60))) return errRes(corsHeaders, 429, '잠시 후 다시 조회해주세요.');
       try {
-        return new Response(JSON.stringify(await queryBusinessAnalytics(env, { days, source })), { headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } });
+        const report = game === 'tone' ? await queryToneAnalytics(env, { days, source }) : await queryBusinessAnalytics(env, { days, source, scope });
+        return new Response(JSON.stringify(report), { headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } });
       } catch (error) { return errRes(corsHeaders, 503, error.message); }
+    }
+    if (url.pathname === '/analytics/operations' && request.method === 'GET') {
+      const authError = await requireJwt(request, env, corsHeaders);
+      if (authError) return authError;
+      const days = Number(url.searchParams.get('days') || 7);
+      const scope = url.searchParams.get('scope');
+      if (![7, 14, 30].includes(days) || (scope !== null && scope !== 'business') || [...url.searchParams.keys()].some(key => !['days', 'scope'].includes(key))) return errRes(corsHeaders, 400, '잘못된 조회 조건입니다.');
+      if (!(await rateLimitCheck(env, `analytics-operations:${clientIp(request)}`, 6, 60))) return errRes(corsHeaders, 429, '잠시 후 다시 조회해주세요.');
+      return new Response(JSON.stringify(await queryOperationalAnalytics(env, { days, scope, now: Date.now() })), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
+      });
     }
     if (url.pathname === '/notification-followups' || url.pathname.startsWith('/notification-followups/')) {
       const authError = await requireJwt(request, env, corsHeaders);
@@ -3204,6 +3236,7 @@ export default {
   // 결제 복구와 수업 일지를 5분 주기로 확인한다. 정각에는 hourly 작업이 복구를 맡는다.
   async scheduled(event, env, ctx) {
     if (event.cron === HOLIDAY_DAILY_CRON) {
+      ctx.waitUntil(pruneToneEngagement(env, event.scheduledTime).catch(() => console.warn('[game-analytics] expired session cleanup failed')));
       ctx.waitUntil(syncDailyCalendarHolidays(env, event.scheduledTime).then(results => {
         if (results.some(result => !result.ok)) console.warn('[calendar-holidays] daily refresh incomplete');
       }).catch(() => console.warn('[calendar-holidays] daily refresh failed')));

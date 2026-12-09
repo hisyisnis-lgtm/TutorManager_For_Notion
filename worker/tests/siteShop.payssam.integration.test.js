@@ -1365,8 +1365,17 @@ describe('Payssam product purchase lifecycle', () => {
   it('returns only readiness booleans and mode to authenticated administrators', async () => {
     expect((await send('/admin/shop-settings')).status).toBe(401);
     const settings = await (await send('/admin/shop-settings', { admin: true })).json();
-    expect(Object.keys(settings).sort()).toEqual(['commerceReady','filesReady','legacyNicepayReady','mode','payssamReady','salesMode','status']); expect(settings.filesReady).toBe(true); expect(settings.salesMode).toBe('direct');
-    const text = JSON.stringify(settings); expect(text).not.toContain(env.SITE_PAYSSAM_API_KEY); expect(text).not.toContain(env.SITE_PAYSSAM_MERCHANT_CODE); expect(text).not.toContain(API);
+    expect(Object.keys(settings).sort()).toEqual(['commerceReady','filesReady','legacyNicepayReady','mode','nicepayReady','paymentProvider','payssamReady','salesMode','status']); expect(settings.filesReady).toBe(true); expect(settings.salesMode).toBe('direct');
+    expect(settings).toMatchObject({ paymentProvider: 'payssam', payssamReady: true, nicepayReady: false,
+      legacyNicepayReady: false, mode: 'test', commerceReady: true, status: 'ready' });
+    Object.assign(env, { SITE_SHOP_PAYMENT_PROVIDER: 'nicepay', SITE_NICEPAY_MODE: 'live',
+      SITE_NICEPAY_CLIENT_ID: `R2_${'a'.repeat(32)}`, SITE_NICEPAY_SECRET_KEY: 'b'.repeat(32), SITE_NICEPAY_MERCHANT_ID: 'synthetic-admin-readiness' });
+    const nice = await (await send('/admin/shop-settings', { admin: true })).json();
+    expect(Object.keys(nice).sort()).toEqual(Object.keys(settings).sort());
+    expect(nice).toMatchObject({ paymentProvider: 'nicepay', payssamReady: true, nicepayReady: true,
+      legacyNicepayReady: true, mode: 'live', commerceReady: true, status: 'ready' });
+    const text = JSON.stringify([settings, nice]); expect(text).not.toContain(env.SITE_PAYSSAM_API_KEY); expect(text).not.toContain(env.SITE_PAYSSAM_MERCHANT_CODE); expect(text).not.toContain(API);
+    expect(text).not.toContain(env.SITE_NICEPAY_CLIENT_ID); expect(text).not.toContain(env.SITE_NICEPAY_SECRET_KEY); expect(text).not.toContain(env.SITE_NICEPAY_MERCHANT_ID);
   });
   it('publishes a Smartstore introduction with only D1 and no payment policies, inventory, files or secrets', async () => {
     delete env.SITE_SHOP_SALES_MODE; delete env.SITE_SHOP_FILES; delete env.SITE_PAYSSAM_API_KEY;

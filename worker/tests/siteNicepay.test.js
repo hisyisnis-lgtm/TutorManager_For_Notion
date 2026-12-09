@@ -11,6 +11,11 @@ const live = { ...env, SITE_NICEPAY_MODE: 'live', SITE_NICEPAY_CLIENT_ID: `R2_${
 const orderId = `shop_${'d'.repeat(32)}`, tid = 'fixturemid01012610110000000001', amount = 12000;
 const mallReserved = 'x'.repeat(43), returnUrl = `${env.SITE_ORIGIN}/api/site/shop/nicepay/return`;
 const expected = { tid, orderId, amount };
+function withoutMid(selectedEnv = env) {
+  const result = { ...selectedEnv };
+  delete result.SITE_NICEPAY_MERCHANT_ID;
+  return result;
+}
 const digest = value => createHash('sha256').update(value).digest('hex');
 function auth(overrides = {}) {
   const form = { authResultCode: '0000', tid, clientId: env.SITE_NICEPAY_CLIENT_ID,
@@ -52,7 +57,9 @@ describe('NICEPAY configuration and checkout boundary', () => {
     { SITE_NICEPAY_MODE: '__proto__', SITE_NICEPAY_CLIENT_ID: `undefined${'a'.repeat(32)}` },
     { SITE_NICEPAY_CLIENT_ID: `S1_${'a'.repeat(32)}` }, { SITE_NICEPAY_CLIENT_ID: 'a'.repeat(32) },
     { SITE_NICEPAY_SECRET_KEY: '' }, { SITE_NICEPAY_SECRET_KEY: 'unsafe:header\nvalue' },
-    { SITE_NICEPAY_MERCHANT_ID: '' },
+    { SITE_NICEPAY_MERCHANT_ID: '' }, { SITE_NICEPAY_MERCHANT_ID: null },
+    { SITE_NICEPAY_MERCHANT_ID: 123 }, { SITE_NICEPAY_MERCHANT_ID: 'x'.repeat(65) },
+    { SITE_NICEPAY_MERCHANT_ID: 'unsafe:header\nvalue' },
   ])('fails closed on incomplete, wrong-model, or mismatched environment settings %j', async changes => {
     const badEnv = { ...env, ...changes };
     expect(nicepayReady(badEnv)).toBe(false);
@@ -66,6 +73,76 @@ describe('NICEPAY configuration and checkout boundary', () => {
   it.each([0, -1, 1.5, NaN, '12000', 1_000_000_000_000])('rejects non-authoritative amounts %s before network', async value => {
     await expect(approveNicepay(env, tid, value)).rejects.toMatchObject({ code: 'nicepay_invalid_input', definitive: true });
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('NICEPAY optional MID with Server/Basic credentials', () => {
+  it.each([['test', env], ['live', live]])('uses the documented %s Client ID and Secret without requiring MID', (mode, selectedEnv) => {
+    const noMid = withoutMid(selectedEnv);
+    expect(Object.hasOwn(noMid, 'SITE_NICEPAY_MERCHANT_ID')).toBe(false);
+    expect(nicepayReady(noMid)).toBe(true);
+    const input = { orderId, amount, goodsName: '교재', returnUrl, mallReserved };
+    expect(nicepayCheckout(noMid, input)).toEqual(nicepayCheckout(selectedEnv, input));
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+  it('keeps stored-order authentication and signature checks without a MID pin', async () => {
+    const noMid = withoutMid();
+    await expect(verifyNicepayAuth(noMid, auth(), { orderId, amount, mallReserved })).resolves.toEqual({ ...expected, mallReserved });
+    for (const fields of [{ orderId: 'otherorder' }, { amount: '12001' }, { clientId: 'S2_' + 'e'.repeat(32) },
+      { mallReserved: 'y'.repeat(43) }]) {
+      await expect(verifyNicepayAuth(noMid, auth(fields), { orderId, amount, mallReserved }))
+        .rejects.toMatchObject({ code: 'nicepay_auth_mismatch' });
+    }
+    await expect(verifyNicepayAuth(noMid, { ...auth(), signature: '0'.repeat(64) }, { orderId, amount, mallReserved }))
+      .rejects.toMatchObject({ code: 'nicepay_auth_signature_invalid' });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+  it('approves and queries with Basic Client ID/Secret only, without inventing a MID', async () => {
+    const noMid = withoutMid(live);
+    mockFetch.mockImplementation(() => Response.json(payment({}, noMid)));
+    const approved = await approveNicepay(noMid, tid, amount);
+    const queried = await getNicepayPayment(noMid, tid);
+    for (const data of [approved, queried]) await expect(verifyNicepayPayment(noMid, data, expected)).resolves.toMatchObject({ status: 'paid' });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    for (const [url, options] of mockFetch.mock.calls) {
+      expect(new URL(url).origin).toBe('https://api.nicepay.co.kr');
+      expect(options.headers.Authorization).toBe('Basic ' + btoa(noMid.SITE_NICEPAY_CLIENT_ID + ':' + noMid.SITE_NICEPAY_SECRET_KEY));
+      for (const field of ['mid', 'MID', 'merchantId', 'clientId', 'secretKey']) expect(new URL(url).searchParams.has(field)).toBe(false);
+      const body = options.body ? JSON.parse(options.body) : null;
+      if (body) expect(Object.keys(body).sort()).toEqual(['amount', 'ediDate', 'returnCharSet', 'signData']);
+    }
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(body.signData).toBe(digest(tid + amount + body.ediDate + noMid.SITE_NICEPAY_SECRET_KEY));
+    const query = new URL(mockFetch.mock.calls[1][0]).searchParams;
+    expect([...query.keys()].sort()).toEqual(['ediDate', 'signData']);
+    expect(query.get('signData')).toBe(digest(tid + query.get('ediDate') + noMid.SITE_NICEPAY_SECRET_KEY));
+  });
+  it.each([{}, { mid: 'provider-extra-mid' }, { mId: 'provider-extra-mid' }, { merchantId: 'provider-extra-mid' }])
+    ('accepts signed proof with optional response MID fields when no local MID is configured %j', async fields => {
+      const noMid = withoutMid();
+      const proof = await verifyNicepayPayment(noMid, payment(fields), expected);
+      expect(proof).toMatchObject({ ...expected, status: 'paid' });
+      expect(proof).not.toHaveProperty('mid'); expect(proof).not.toHaveProperty('mId'); expect(proof).not.toHaveProperty('merchantId');
+    });
+  it.each(['mid', 'mId', 'merchantId'])('retains exact optional %s response pin matching when MID is configured', async field => {
+    await expect(verifyNicepayPayment(env, payment({ [field]: env.SITE_NICEPAY_MERCHANT_ID }), expected))
+      .resolves.toMatchObject({ status: 'paid' });
+    await expect(verifyNicepayPayment(env, payment({ [field]: 'othermid' }), expected))
+      .rejects.toMatchObject({ code: 'nicepay_merchant_mismatch' });
+  });
+  it.each([{ amount: amount + 1 }, { orderId: 'otherorder' }, { tid: 'othertid' },
+    { clientId: 'S2_' + 'e'.repeat(32) }, { currency: 'USD' }, { balanceAmt: amount - 1 }])
+    ('rejects otherwise signed financial or Client ID mismatches without MID %j', async fields => {
+      await expect(verifyNicepayPayment(withoutMid(), payment(fields), expected)).rejects.toBeInstanceOf(NicepayError);
+    });
+  it('rejects invalid signatures and mode mismatch even with an optional MID response extension', async () => {
+    const noMid = withoutMid();
+    for (const data of [{ ...payment({ mid: 'provider-extra-mid' }), signature: '0'.repeat(64) },
+      { ...payment(), signature: undefined }, payment({}, { ...noMid, SITE_NICEPAY_SECRET_KEY: 'c'.repeat(32) })]) {
+      await expect(verifyNicepayPayment(noMid, data, expected)).rejects.toMatchObject({ code: 'nicepay_signature_invalid' });
+    }
+    await expect(verifyNicepayPayment(noMid, payment(), { ...expected, mode: 'live' }))
+      .rejects.toMatchObject({ code: 'nicepay_evidence_mismatch' });
   });
 });
 

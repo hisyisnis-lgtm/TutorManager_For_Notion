@@ -10,6 +10,8 @@ import { couponDto, selectedCoupon, publicCoupons, handleAdminCoupons, siteShopC
   couponReservationStatement, releaseCouponStatement, markCouponUsed } from './siteShopCoupons.js';
 import { regionalShippingSchema, productRegionalShipping, productFreeShippingThreshold, chargedBaseShippingFee, shippingPolicyReady, destinationShipping, orderShippingBreakdown } from './siteShopShipping.js';
 import { bundleOrderSchema, cartQuoteSchema, priceBundle, bundleQuoteDto, createBundleOrder } from './siteShopBundle.js';
+import { authorizeShopMember, scopedShopEnvironment, shopLaunchRestricted,
+  shopLaunchProductsAllowed, shopLaunchOrderAllowed, shopLaunchDenied } from './siteShopAccess.js';
 
 const UUID = z.string().uuid();
 const slug = z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).min(1).max(80);
@@ -79,10 +81,32 @@ async function hash(env, label, value) {
   const key = await crypto.subtle.importKey('raw', encoder.encode(env.SITE_SESSION_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return Array.from(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(`site-shop/v1/${label}/${value}`))), byte => byte.toString(16).padStart(2, '0')).join('');
 }
-export function siteShopReady(env) {
+function shopEnabled(env) {
   return env.SITE_SHOP_ENABLED === 'true' && !!env.GAME_DB && typeof env.SITE_SESSION_SECRET === 'string'
-    && env.SITE_SESSION_SECRET.length >= 32 && payssam.payssamReady(env) && !!payssamCallbackOrigin(env);
+    && env.SITE_SESSION_SECRET.length >= 32;
 }
+async function recheckLaunchRequest(request, env, member) {
+  if (!shopLaunchRestricted(env)) return null;
+  const current = await authorizeShopMember(request, env, { requireCsrf: true });
+  if (current instanceof Response) return current;
+  return current.member.id === member.id && shopLaunchProductsAllowed(env, current.member, [env.SITE_NICEPAY_REVIEW_PRODUCT_SLUG])
+    ? null : shopLaunchDenied();
+}
+export function siteShopPaymentProvider(env) {
+  // This server-only choice applies to new orders. Never infer a provider from
+  // available credentials or accept the browser's preferred payment provider.
+  const provider = env.SITE_SHOP_PAYMENT_PROVIDER ?? 'payssam';
+  return provider === 'payssam' || provider === 'nicepay' ? provider : null;
+}
+function providerReady(env, provider) {
+  return provider === 'nicepay' ? nicepay.nicepayReady(env)
+    : provider === 'payssam' && payssam.payssamReady(env) && !!payssamCallbackOrigin(env);
+}
+function directProviderReady(env, provider) {
+  if (shopLaunchRestricted(env) && provider !== 'nicepay') return false;
+  return siteShopSalesMode(env) === 'direct' && shopEnabled(env) && providerReady(env, provider);
+}
+export function siteShopReady(env) { return shopEnabled(env) && providerReady(env, siteShopPaymentProvider(env)); }
 export function siteShopDirectSalesReady(env) { return siteShopSalesMode(env) === 'direct' && siteShopReady(env); }
 const externalCheckout = () => fail(409, '상품 구매는 스마트스토어에서 진행해주세요.', 'external_shop_checkout');
 // Publication is independent of direct-sale eligibility. Existing introductions
@@ -132,6 +156,14 @@ async function payssamAccountHash(env) {
 async function matchesPayssamEnvironment(env, row) {
   return row.payment_provider === 'payssam' && payssam.payssamReady(env) && row.pg_environment === env.SITE_PAYSSAM_MODE
     && row.payssam_account_hash === await payssamAccountHash(env);
+}
+async function newPaymentFields(env) {
+  const provider = siteShopPaymentProvider(env);
+  if (!provider || !siteShopDirectSalesReady(env)) throw new Error('shop_payment_not_configured');
+  return provider === 'nicepay'
+    ? { provider, mode: env.SITE_NICEPAY_MODE, clientId: env.SITE_NICEPAY_CLIENT_ID, billId: null, accountHash: null }
+    : { provider, mode: env.SITE_PAYSSAM_MODE, clientId: '', billId: crypto.randomUUID().replace(/-/g, '').slice(0, 20),
+      accountHash: await payssamAccountHash(env) };
 }
 function hasFiles(env) { return typeof env.SITE_SHOP_FILES?.head === 'function' && typeof env.SITE_SHOP_FILES?.get === 'function'; }
 const THUMBNAIL_LIMIT = 2 * 1024 * 1024;
@@ -201,6 +233,7 @@ async function orderDto(env, row, { detail = false, admin = false } = {}) {
   const canDownload = row.product_type === 'digital' && !!row.approved_at && ['paid', 'partially_refunded'].includes(row.status)
     && row.refunded_amount < row.amount && !uncertainRefund && hasFiles(env);
   const value = { id: row.id, kind: 'shop', paymentProvider: row.payment_provider, productId: row.product_slug, productType: row.product_type, orderName: snapshot.name,
+    ...(row.payment_provider === 'nicepay' && snapshot.nicepayCheckoutVersion === 1 ? { providerOrderId: row.pg_order_id } : {}),
     amount: row.amount, shippingFee: row.shipping_fee, quantity, unitPrice, itemAmount, discountAmount, coupon: snapshot.coupon || null,
     remoteShippingNote: row.product_type === 'physical' && typeof snapshot.remoteShippingNote === 'string' ? snapshot.remoteShippingNote : '',
     shippingBreakdown: orderShippingBreakdown(snapshot, row),
@@ -234,14 +267,32 @@ async function orderDto(env, row, { detail = false, admin = false } = {}) {
     deliveryPolicy: snapshot.deliveryPolicy, ...(admin ? { memberId: row.member_id, downloadCount: value.purchaseType === 'bundle' ? value.items.reduce((sum,item) => sum + item.downloadCount,0) : row.download_count, version: row.admin_version } : {}) } : value;
 }
 async function checkoutDto(env, row) {
-  // Legacy NICEPAY credentials and callback proofs are never returned to the browser.
+  if (row.status === 'pending' && !shopLaunchOrderAllowed(env, row)) return {
+    provider: row.payment_provider, status: 'unavailable',
+    ...(row.payment_provider === 'payssam' ? { paymentUrl: null, paymentOrigin: null } : {}),
+  };
+  if (row.payment_provider === 'nicepay') {
+    // Legacy NICEPAY orders stay reconciliation-only. Only an order created by
+    // this server's new checkout flow can expose its callback proof to its owner.
+    const snapshot = JSON.parse(row.snapshot);
+    if (snapshot.nicepayCheckoutVersion !== 1) return null;
+    if (siteShopSalesMode(env) !== 'direct') return { provider: 'nicepay', status: 'unavailable' };
+    if (row.status !== 'pending') return { provider: 'nicepay', status: row.status };
+    if (row.expires_at <= now() || row.approved_at || row.tid || row.auth_tid || row.lease_token
+      || !directProviderReady(env, 'nicepay') || !matchesEnvironment(env, row)) return { provider: 'nicepay', status: 'confirming' };
+    try {
+      return { provider: 'nicepay', status: 'ready', ...nicepay.nicepayCheckout(env, { orderId: row.pg_order_id,
+        amount: row.amount, goodsName: snapshot.name, returnUrl: `${siteOrigin(env)}/api/site/payments/nicepay/return`,
+        mallReserved: row.callback_nonce }) };
+    } catch { return { provider: 'nicepay', status: 'confirming' }; }
+  }
   if (row.payment_provider !== 'payssam') return null;
   if (siteShopSalesMode(env) !== 'direct') return { provider: 'payssam', paymentUrl: null, paymentOrigin: null, status: 'unavailable' };
   let status = row.status;
   if (row.status === 'pending') status = row.payssam_bill_state === 'not_created' ? 'not_created'
     : row.payssam_bill_state === 'ready' ? 'ready' : row.payssam_bill_state === 'creating' && row.lease_token ? 'creating' : 'confirming';
   if (row.expires_at <= now() && ['not_created', 'ready'].includes(status)) status = 'confirming';
-  const configured = siteShopDirectSalesReady(env) && await matchesPayssamEnvironment(env, row);
+  const configured = directProviderReady(env, 'payssam') && await matchesPayssamEnvironment(env, row);
   let paymentUrl = null;
   if (status === 'ready' && configured) {
     try { paymentUrl = payssam.validPayssamPaymentUrl(env, row.payssam_payment_url); } catch { /* Never expose an unverified stored URL. */ }
@@ -550,6 +601,7 @@ async function listShopOrders(env, url, { memberId } = {}) {
     nextCursor: rows.length > params.limit ? siteNextCursor(params, page.at(-1)) : null });
 }
 function shippingFailure(code) {
+  if (code === 'shipping_destination_unavailable') return fail(409, '선택한 지역은 현재 배송할 수 없어요.', code);
   return code === 'shipping_configuration_pending' ? fail(409, '지역 배송비 설정을 확인한 뒤 구매할 수 있습니다.', code)
     : fail(400, code === 'shipping_address_mismatch' ? '우편번호와 배송 주소의 지역이 일치하는지 확인해주세요.' : '배송 우편번호와 주소를 확인해주세요.', code);
 }
@@ -573,6 +625,8 @@ async function shippingQuote(request, env, member) {
   if (new URL(request.url).search) return fail(400,'배송지 정보는 요청 본문으로 전달해주세요.');
   if (siteShopSalesMode(env) !== 'direct') return externalCheckout();
   const parsed = await bodyOf(request, shippingQuoteSchema); if (parsed.response) return parsed.response;
+  const denied = await recheckLaunchRequest(request, env, member); if (denied) return denied;
+  if (!shopLaunchProductsAllowed(env, member, [parsed.value.productId])) return shopLaunchDenied();
   if (!siteShopDirectSalesReady(env)) return preparing();
   const input = parsed.value;
   const product = await env.GAME_DB.prepare('SELECT * FROM site_shop_products WHERE slug=?1 AND active=1 AND archived_at IS NULL').bind(input.productId).first();
@@ -581,16 +635,19 @@ async function shippingQuote(request, env, member) {
   const result = await destinationQuote(env, product, input.quantity, input, member.id);
   return result.response || siteJson({ quote: result.quote, shipping: result.shipping, productVersion: product.version });
 }
-function bundleHelpers(env) {
+function bundleHelpers(env, request, member) {
   return { eligible: directProductEligible, maximumQuantity: maximumProductQuantity, filesReady: () => hasFiles(env),
     productDto: product => productDto(product,env), directReady: () => siteShopDirectSalesReady(env),
     expireReadyOrders: () => expireReadyOrders(env), orderDto: (row,options) => orderDto(env,row,options), checkoutDto: row => checkoutDto(env,row),
-    accountHash: () => payssamAccountHash(env), opaque };
+    paymentFields: () => newPaymentFields(env), opaque,
+    beforeCreate: request && member ? () => recheckLaunchRequest(request, env, member) : undefined };
 }
 async function cartQuote(request,env,member) {
   if (new URL(request.url).search) return fail(400,'배송지 정보는 요청 본문으로 전달해주세요.');
   if (siteShopSalesMode(env) !== 'direct') return externalCheckout();
   const parsed = await bodyOf(request,cartQuoteSchema); if (parsed.response) return parsed.response;
+  const denied = await recheckLaunchRequest(request, env, member); if (denied) return denied;
+  if (!shopLaunchProductsAllowed(env, member, parsed.value.items.map(item => item.productId))) return shopLaunchDenied();
   if (!siteShopDirectSalesReady(env)) return preparing();
   const result = await priceBundle(env,member.id,parsed.value,bundleHelpers(env));
   return result.response || siteJson(bundleQuoteDto(result));
@@ -598,7 +655,9 @@ async function cartQuote(request,env,member) {
 async function createOrder(request, env, member) {
   if (siteShopSalesMode(env) !== 'direct') return externalCheckout();
   const parsed = await bodyOf(request, z.union([orderSchema,bundleOrderSchema])); if (parsed.response) return parsed.response;
-  if (parsed.value.items) return createBundleOrder(env,member,parsed.value,bundleHelpers(env));
+  const denied = await recheckLaunchRequest(request, env, member); if (denied) return denied;
+  if (!shopLaunchProductsAllowed(env, member, parsed.value.items ? parsed.value.items.map(item => item.productId) : [parsed.value.productId])) return shopLaunchDenied();
+  if (parsed.value.items) return createBundleOrder(env,member,parsed.value,bundleHelpers(env, request, member));
   const input = parsed.value, db = env.GAME_DB;
   const quantity = input.quantity;
   // Quantity one uses the original canonical JSON, including legacy HMAC retries.
@@ -635,14 +694,16 @@ async function createOrder(request, env, member) {
   if (priced.response) return priced.response;
   const { itemAmount, shippingFee, amount, discountAmount } = priced.quote, chosenCoupon = priced.chosenCoupon;
   const id = crypto.randomUUID(), pgId = `shop_${id.replace(/-/g, '')}`, at = now();
-  const billId = crypto.randomUUID().replace(/-/g, '').slice(0, 20), accountHash = await payssamAccountHash(env);
+  const payment = await newPaymentFields(env);
   const snapshot = { name: product.name, productVersion: product.version, price: product.price, quantity, unitPrice: product.price, itemAmount,
     termsVersion: product.terms_version, refundPolicy: product.refund_policy, deliveryPolicy: product.delivery_policy,
     remoteShippingNote: product.product_type === 'physical' ? product.remote_shipping_note || '' : '',
     regionalShipping: priced.policy, shippingBreakdown: priced.shipping, freeShippingThreshold: productFreeShippingThreshold(product),
     customerName: input.customerName, customerPhone: input.customerPhone, shipping: input.shipping || null,
     fileKey: product.file_key, fileName: product.file_name, fileContentType: product.file_content_type, termsAcceptedAt: at,
-    ...(chosenCoupon ? { coupon: couponDto(chosenCoupon), discountAmount } : {}) };
+    ...(chosenCoupon ? { coupon: couponDto(chosenCoupon), discountAmount } : {}),
+    ...(payment.provider === 'nicepay' ? { nicepayCheckoutVersion: 1 } : {}) };
+  const createDenied = await recheckLaunchRequest(request, env, member); if (createDenied) return createDenied;
   await db.batch([
     db.prepare(`INSERT INTO site_shop_orders(id,member_id,product_slug,product_type,idempotency_hash,payload_hash,snapshot,amount,shipping_fee,
       pg_order_id,pg_environment,pg_client_id,callback_nonce,approval_key,stock_state,shipping_status,expires_at,created_at,updated_at,
@@ -650,16 +711,16 @@ async function createOrder(request, env, member) {
       SELECT ?1,?2,slug,product_type,?3,?4,?5,price*?17+?19-?18,
       ?19,?6,?7,?8,?9,?10,
       CASE WHEN product_type='physical' THEN 'reserved' ELSE 'none' END,CASE WHEN product_type='physical' THEN 'pending' ELSE 'not_applicable' END,?11,?12,?12,
-      'payssam',?15,?16
+      ?20,?15,?16
       FROM site_shop_products WHERE slug=?13 AND active=1 AND archived_at IS NULL AND version=?14 AND (product_type='digital' OR stock>=?17)
         AND price*?17+?19<=1000000000
-        ${chosenCoupon ? `AND EXISTS(SELECT 1 FROM site_shop_coupons c WHERE c.id=?20 AND c.version=?21 AND c.status='active'
+        ${chosenCoupon ? `AND EXISTS(SELECT 1 FROM site_shop_coupons c WHERE c.id=?21 AND c.version=?22 AND c.status='active'
           AND (c.product_slug IS NULL OR c.product_slug=site_shop_products.slug)
           AND (c.starts_at IS NULL OR c.starts_at<=?12) AND (c.ends_at IS NULL OR c.ends_at>?12)
           AND c.min_item_amount<=price*?17 AND (c.per_member_once=0 OR NOT EXISTS(SELECT 1 FROM site_shop_coupon_redemptions r
             WHERE r.coupon_id=c.id AND r.member_id=?2 AND r.state IN ('reserved','used'))))` : ''}
       ON CONFLICT(idempotency_hash) DO NOTHING`).bind(id, member.id, retryHash, payloadHash, JSON.stringify(snapshot), pgId,
-      env.SITE_PAYSSAM_MODE, '', opaque(), crypto.randomUUID(), new Date(Date.now() + 30 * 60_000).toISOString(), at, product.slug, product.version, billId, accountHash, quantity, discountAmount, shippingFee,
+      payment.mode, payment.clientId, opaque(), crypto.randomUUID(), new Date(Date.now() + 30 * 60_000).toISOString(), at, product.slug, product.version, payment.billId, payment.accountHash, quantity, discountAmount, shippingFee, payment.provider,
       ...(chosenCoupon ? [chosenCoupon.id, chosenCoupon.version] : [])),
     ...(chosenCoupon ? [couponReservationStatement(db, { id, coupon: chosenCoupon, memberId: member.id, at })] : []),
     db.prepare(`UPDATE site_shop_products SET stock=stock-?4,version=version+1,updated_at=?2 WHERE slug=?1 AND product_type='physical' AND stock>=?4
@@ -916,13 +977,22 @@ async function reconcilePayssamOrder(env, row) {
   return await orderById(env.GAME_DB, row.id);
 }
 
-async function createPayssamPayment(request, env, member, id) {
+async function createPayment(request, env, member, id) {
   if (siteShopSalesMode(env) !== 'direct') return externalCheckout();
   const parsed = await bodyOf(request, z.object({}).strict()); if (parsed.response) return parsed.response;
+  const denied = await recheckLaunchRequest(request, env, member); if (denied) return denied;
   let row = await orderById(env.GAME_DB, id, member.id);
   if (!row) return fail(404, '본인의 상품 주문을 찾을 수 없습니다.');
+  if (!shopLaunchOrderAllowed(env, row)) return shopLaunchDenied();
+  if (row.payment_provider === 'nicepay') {
+    if (JSON.parse(row.snapshot).nicepayCheckoutVersion !== 1) return fail(409, '기존 결제 내역에서 처리 결과를 확인해주세요.', 'legacy_payment');
+    if (!directProviderReady(env, 'nicepay') || !matchesEnvironment(env, row)) return preparing();
+    await expireReadyOrders(env, row.id);
+    row = await orderById(env.GAME_DB, row.id, member.id);
+    return siteJson({ order: await orderDto(env, row, { detail: true }), checkout: await checkoutDto(env, row) });
+  }
   if (row.payment_provider !== 'payssam') return fail(409, '기존 결제 내역에서 처리 결과를 확인해주세요.', 'legacy_payment');
-  if (!siteShopDirectSalesReady(env) || !await matchesPayssamEnvironment(env, row)) return preparing();
+  if (!directProviderReady(env, 'payssam') || !await matchesPayssamEnvironment(env, row)) return preparing();
   await expireReadyOrders(env, row.id); row = await orderById(env.GAME_DB, row.id, member.id);
   if (row.payssam_create_started_at) {
     if (row.payssam_bill_state !== 'creating' || !row.lease_token || row.lease_until <= unix()) {
@@ -1022,6 +1092,10 @@ async function paymentReturn(request, env) {
   if (!fields || typeof fields.orderId !== 'string') return fail(400, '결제 결과 형식을 확인해주세요.');
   let row = await env.GAME_DB.prepare('SELECT * FROM site_shop_orders WHERE pg_order_id=?1').bind(fields.orderId).first();
   if (!row || !matchesEnvironment(env, row)) return fail(400, '연결된 상품 주문을 확인해주세요.');
+  if (shopLaunchRestricted(env) && ['pending', 'confirming'].includes(row.status)) {
+    if (!shopLaunchOrderAllowed(env, row) || !await env.GAME_DB.prepare("SELECT id FROM site_members WHERE id=?1 AND status='active'")
+      .bind(row.member_id).first()) return shopLaunchDenied();
+  }
   let authentication;
   try { authentication = await nicepay.verifyNicepayAuth(env, fields, paymentExpected(row)); }
   catch { return fail(400, '결제 인증 정보를 확인할 수 없습니다.'); }
@@ -1248,8 +1322,8 @@ export async function handleSiteShopRoutes(request, env, ctx, { authorizeTeacher
   const couponPath = path === '/api/site/coupons', shippingQuotePath = path === '/api/site/shipping-quote', cartQuotePath = path === '/api/site/cart-quote';
   const isReturn = path === '/api/site/payments/nicepay/return', isWebhook = path === '/api/site/webhooks/nicepay';
   const isPayssamWebhook = path === '/api/site/webhooks/payssam';
-  const settings = path === '/api/site/admin/shop-settings';
-  if (!productPath && !memberPath && !adminProduct && !adminOrder && !adminCoupon && !couponPath && !shippingQuotePath && !cartQuotePath && !settings && !isReturn && !isWebhook && !isPayssamWebhook) return null;
+  const settings = path === '/api/site/admin/shop-settings', checkoutContextPath = path === '/api/site/checkout-context';
+  if (!productPath && !memberPath && !adminProduct && !adminOrder && !adminCoupon && !couponPath && !shippingQuotePath && !cartQuotePath && !checkoutContextPath && !settings && !isReturn && !isWebhook && !isPayssamWebhook) return null;
   const smartstoreMode = siteShopSalesMode(env) === 'smartstore';
   const publicCatalog = (!!productPath || couponPath) && method === 'GET';
   if (smartstoreMode && method === 'POST' && memberPath && (!memberPath[1] || memberPath[2] === 'payment')) return externalCheckout();
@@ -1268,8 +1342,10 @@ export async function handleSiteShopRoutes(request, env, ctx, { authorizeTeacher
         : await auditAdminResult(env, `coupon.${method === 'POST' ? 'create' : method === 'DELETE' ? 'archive' : 'update'}`,
           `coupon:${adminCoupon[1] || 'new'}`, () => handleAdminCoupons(request, env, adminCoupon[1]));
       if (settings) return method === 'GET' ? siteJson({ commerceReady: siteShopReady(env), filesReady: hasFiles(env) && typeof env.SITE_SHOP_FILES.put === 'function',
-        payssamReady: payssam.payssamReady(env), legacyNicepayReady: nicepay.nicepayReady(env),
-        mode: payssam.payssamReady(env) ? env.SITE_PAYSSAM_MODE : 'preparing', salesMode: siteShopSalesMode(env),
+        paymentProvider: siteShopPaymentProvider(env), payssamReady: payssam.payssamReady(env),
+        nicepayReady: nicepay.nicepayReady(env), legacyNicepayReady: nicepay.nicepayReady(env),
+        mode: providerReady(env, siteShopPaymentProvider(env))
+          ? siteShopPaymentProvider(env) === 'nicepay' ? env.SITE_NICEPAY_MODE : env.SITE_PAYSSAM_MODE : 'preparing', salesMode: siteShopSalesMode(env),
         status: siteShopReady(env) ? 'ready' : 'preparing' }) : fail(405, '지원하지 않는 요청 방식입니다.');
       if (adminProduct) {
         if (adminProduct[1] && !slug.safeParse(adminProduct[1]).success) return fail(400, '상품 식별자를 확인해주세요.');
@@ -1316,6 +1392,22 @@ export async function handleSiteShopRoutes(request, env, ctx, { authorizeTeacher
       }
       return fail(405, '지원하지 않는 요청 방식입니다.');
     }
+    if (checkoutContextPath) {
+      if (method !== 'GET') return fail(405, '지원하지 않는 요청 방식입니다.');
+      const productId = url.searchParams.get('product');
+      if (!slug.safeParse(productId).success || url.searchParams.getAll('product').length !== 1
+        || [...url.searchParams.keys()].some(key => key !== 'product')) return fail(400, '상품 식별자를 확인해주세요.');
+      const access = await authorizeShopMember(request, env);
+      if (access instanceof Response) return access;
+      if (!shopLaunchProductsAllowed(env, access.member, [productId])) return shopLaunchDenied();
+      const scoped = scopedShopEnvironment(env, access.member);
+      const row = await env.GAME_DB.prepare(`SELECT * FROM site_shop_products WHERE slug=?1 AND ${productActiveSql(env)}=1 AND archived_at IS NULL`).bind(productId).first();
+      if (!row) return fail(404, '공개된 상품을 찾을 수 없습니다.');
+      const payment = siteShopDirectSalesReady(scoped);
+      return siteJson({ memberId: access.member.id, canCheckout: true, purchaseReady: payment, product: productDto(row, scoped),
+        readiness: { payment, inventory: row.product_type !== 'physical' || Number.isSafeInteger(row.stock) && row.stock > 0,
+          shipping: shippingPolicyReady(row), terms: !!(row.terms_version && row.refund_policy && row.delivery_policy) } });
+    }
     if (couponPath) {
       if (method !== 'GET') return fail(405, '지원하지 않는 요청 방식입니다.');
       if (smartstoreMode) return externalCheckout();
@@ -1323,12 +1415,19 @@ export async function handleSiteShopRoutes(request, env, ctx, { authorizeTeacher
       if (!slug.safeParse(productId).success || !/^[1-9]\d?$/.test(quantityText)
         || url.searchParams.getAll('product').length !== 1 || url.searchParams.getAll('quantity').length > 1
         || [...url.searchParams.keys()].some(key => !['product','quantity'].includes(key))) return fail(400, '쿠폰 적용 상품과 수량을 확인해주세요.');
+      let launchAccess = null;
+      if (shopLaunchRestricted(env)) {
+        launchAccess = await authorizeShopMember(request, env);
+        if (launchAccess instanceof Response) return launchAccess;
+        if (!shopLaunchProductsAllowed(env, launchAccess.member, [productId])) return shopLaunchDenied();
+      }
       const product = await env.GAME_DB.prepare('SELECT * FROM site_shop_products WHERE slug=?1 AND active=1 AND archived_at IS NULL').bind(productId).first();
       if (!product) return fail(404, '공개된 상품을 찾을 수 없습니다.');
       const quantity = Number(quantityText);
       if (!directProductEligible(product) || quantity > maximumProductQuantity(product)) return fail(409, '상품 수량과 구매 조건을 확인해주세요.');
       let memberId = null;
-      if (request.headers.has('Cookie') && env.SITE_SESSION_SECRET) {
+      if (launchAccess) { memberId = launchAccess.member.id; await expireReadyOrders(env); }
+      else if (request.headers.has('Cookie') && env.SITE_SESSION_SECRET) {
         const access = await authorizeSiteMember(request, env);
         if (!(access instanceof Response)) { memberId = access.member.id; await expireReadyOrders(env); }
       }
@@ -1352,9 +1451,10 @@ export async function handleSiteShopRoutes(request, env, ctx, { authorizeTeacher
       }
       return await listProducts(env, url, false);
     }
-    const access = await authorizeSiteMember(request, env, { requireCsrf: !['GET', 'HEAD'].includes(method) });
+    const access = await authorizeShopMember(request, env, { requireCsrf: !['GET', 'HEAD'].includes(method) });
     if (access instanceof Response) return access;
     const member = access.member;
+    env = scopedShopEnvironment(env, member);
     if (shippingQuotePath) return method === 'POST' ? await shippingQuote(request, env, member) : fail(405, '지원하지 않는 요청 방식입니다.');
     if (cartQuotePath) return method === 'POST' ? await cartQuote(request,env,member) : fail(405,'지원하지 않는 요청 방식입니다.');
     if (!memberPath[1]) {
@@ -1365,7 +1465,7 @@ export async function handleSiteShopRoutes(request, env, ctx, { authorizeTeacher
       }
     }
     if (!UUID.safeParse(memberPath[1]).success) return fail(400, '주문 식별자를 확인해주세요.');
-    if (memberPath[2] === 'payment' && method === 'POST') return await createPayssamPayment(request, env, member, memberPath[1]);
+    if (memberPath[2] === 'payment' && method === 'POST') return await createPayment(request, env, member, memberPath[1]);
     if (memberPath[2] === 'refund-request' && method === 'POST') return await memberRefund(request, env, member, memberPath[1]);
     if (memberPath[2] === 'refund-withdraw' && method === 'POST') return await closeRefundRequest(request, env, memberPath[1], member);
     if (memberPath[2] === 'download' && method === 'GET') {

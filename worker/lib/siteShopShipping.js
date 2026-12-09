@@ -7,6 +7,8 @@ export const regionalShippingSchema = z.object({
   jejuExtraFee: money.nullable(),
   remoteExtraFee: money.nullable(),
   remotePostalRanges: z.array(range).max(500).nullable(),
+  restrictedZones: z.array(z.enum(['jeju', 'remote'])).max(2)
+    .refine(zones => new Set(zones).size === zones.length, '배송 제한 지역을 확인해주세요.').optional(),
 }).strict().superRefine((value, context) => {
   const ranges = value.remotePostalRanges;
   if (ranges) {
@@ -35,8 +37,11 @@ export function productRegionalShipping(product) {
 export function shippingPolicyReady(product) {
   if (product.product_type === 'digital') return true;
   const policy = productRegionalShipping(product);
-  return !!policy && Number.isSafeInteger(policy.jejuExtraFee) && Number.isSafeInteger(policy.remoteExtraFee)
-    && Array.isArray(policy.remotePostalRanges);
+  const restricted = policy?.restrictedZones || [];
+  return !!policy && (restricted.includes('jeju') || Number.isSafeInteger(policy.jejuExtraFee))
+    && (restricted.includes('remote') || Number.isSafeInteger(policy.remoteExtraFee))
+    && Array.isArray(policy.remotePostalRanges)
+    && (!restricted.includes('remote') || policy.remotePostalRanges.length > 0);
 }
 
 export function productFreeShippingThreshold(product) {
@@ -65,6 +70,7 @@ export function destinationShipping(product, destination = {}, itemAmount = 0) {
   if (jejuPostal !== jejuAddress) return { error: 'shipping_address_mismatch' };
   const remote = policy.remotePostalRanges.some(item => item.start <= destination.postalCode && destination.postalCode <= item.end);
   const zone = remote ? 'remote' : jejuPostal ? 'jeju' : 'general';
+  if (policy.restrictedZones?.includes(zone)) return { error: 'shipping_destination_unavailable' };
   const extraFee = remote ? policy.remoteExtraFee : jejuPostal ? policy.jejuExtraFee : 0;
   const baseFee = chargedBaseShippingFee(product, itemAmount), fee = baseFee + extraFee;
   if (!Number.isSafeInteger(baseFee) || baseFee < 0 || !Number.isSafeInteger(fee) || fee > 1_000_000_000) return { error: 'shipping_configuration_pending' };

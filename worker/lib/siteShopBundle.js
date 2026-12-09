@@ -49,8 +49,9 @@ export async function priceBundle(env, memberId, input, helpers) {
     if (line.product.product_type === 'physical') {
       if (shippingPending) delivery = { shipping: null, policy: productRegionalShipping(line.product) };
       else delivery = destinationShipping(line.product, input, itemAmount);
-      if (delivery.error) return { response: fail(delivery.error === 'shipping_configuration_pending' ? 409 : 400,
-        delivery.error === 'shipping_configuration_pending' ? '지역 배송비 설정을 확인해주세요.' : '배송 우편번호와 주소의 지역을 확인해주세요.', delivery.error) };
+      if (delivery.error) return { response: fail(['shipping_configuration_pending', 'shipping_destination_unavailable'].includes(delivery.error) ? 409 : 400,
+        delivery.error === 'shipping_destination_unavailable' ? '선택한 지역은 현재 배송할 수 없어요.'
+          : delivery.error === 'shipping_configuration_pending' ? '지역 배송비 설정을 확인해주세요.' : '배송 우편번호와 주소의 지역을 확인해주세요.', delivery.error) };
       baseFee = Math.max(baseFee, delivery.shipping?.baseFee ?? chargedBaseShippingFee(line.product, itemAmount));
       extraFee = Math.max(extraFee, delivery.shipping?.extraFee || 0);
       if (delivery.shipping?.zone === 'remote' || delivery.shipping?.zone === 'jeju' && zone !== 'remote') zone = delivery.shipping.zone;
@@ -107,6 +108,7 @@ export async function createBundleOrder(env, member, input, helpers) {
   if (Object.keys(input.cartQuoteVersions).length !== result.lines.length
     || result.lines.some(line => input.cartQuoteVersions[line.product.slug] !== line.product.version)) return fail(409, '선택 상품과 배송비가 변경됐어요. 최신 금액을 확인해주세요.', 'shipping_quote_changed');
   const id = crypto.randomUUID(), at = atNow(), first = result.lines[0], hasPhysical = result.requiresShipping;
+  const payment = await helpers.paymentFields();
   const privateItems = result.lines.map(line => ({ ...line.value, id: crypto.randomUUID(), productVersion: line.product.version,
     termsVersion: line.product.terms_version, refundPolicy: line.product.refund_policy, deliveryPolicy: line.product.delivery_policy,
     fileKey: line.product.file_key, fileName: line.product.file_name, fileContentType: line.product.file_content_type,
@@ -115,16 +117,17 @@ export async function createBundleOrder(env, member, input, helpers) {
     quantity: privateItems.reduce((sum, item) => sum + item.quantity, 0), itemAmount: result.quote.itemAmount,
     discountAmount: result.quote.discountAmount, shippingBreakdown: result.shipping, items: privateItems,
     customerName: input.customerName, customerPhone: input.customerPhone, shipping: input.shipping || null,
-    termsAcceptedAt: at, termsVersion: 'bundle-v1', refundPolicy: '상품별 구매 당시 환불 정책을 적용합니다.', deliveryPolicy: '상품별 구매 당시 제공·배송 정책을 적용합니다.' };
+    termsAcceptedAt: at, termsVersion: 'bundle-v1', refundPolicy: '상품별 구매 당시 환불 정책을 적용합니다.', deliveryPolicy: '상품별 구매 당시 제공·배송 정책을 적용합니다.',
+    ...(payment.provider === 'nicepay' ? { nicepayCheckoutVersion: 1 } : {}) };
   const guard = privateItems.map(item => ({ productId: item.productId, productType: item.productType, version: item.productVersion, quantity: item.quantity,
     couponId: item.coupon?.id || null, couponVersion: item.couponVersion }));
-  const accountHash = await helpers.accountHash(), billId = crypto.randomUUID().replace(/-/g, '').slice(0, 20);
   const guardJson = JSON.stringify(guard), itemsJson = JSON.stringify(privateItems);
+  const denied = await helpers.beforeCreate?.(); if (denied) return denied;
   await db.batch([
     db.prepare(`INSERT INTO site_shop_orders(id,member_id,product_slug,product_type,idempotency_hash,payload_hash,snapshot,amount,shipping_fee,
       pg_order_id,pg_environment,pg_client_id,callback_nonce,approval_key,stock_state,shipping_status,expires_at,created_at,updated_at,
       payment_provider,payssam_bill_id,payssam_account_hash)
-      SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'',?12,?13,?14,?15,?16,?17,?17,'payssam',?18,?19
+      SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?21,?12,?13,?14,?15,?16,?17,?17,?22,?18,?19
       WHERE NOT EXISTS(SELECT 1 FROM json_each(?20) j LEFT JOIN site_shop_products p ON p.slug=json_extract(j.value,'$.productId')
         WHERE p.slug IS NULL OR p.active!=1 OR p.archived_at IS NOT NULL OR p.version!=json_extract(j.value,'$.version')
         OR p.product_type!=json_extract(j.value,'$.productType') OR (p.product_type='physical' AND p.stock<json_extract(j.value,'$.quantity'))
@@ -134,9 +137,9 @@ export async function createBundleOrder(env, member, input, helpers) {
           AND (c.product_slug IS NULL OR c.product_slug=p.slug)
           AND (c.per_member_once=0 OR NOT EXISTS(SELECT 1 FROM site_shop_coupon_redemptions r WHERE r.coupon_id=c.id AND r.member_id=?2 AND r.state IN ('reserved','used'))))))
       ON CONFLICT(idempotency_hash) DO NOTHING`).bind(id, member.id, first.product.slug, hasPhysical ? 'physical' : 'digital', retryHash, payloadHash,
-      JSON.stringify(snapshot), result.quote.amount, result.quote.shippingFee, `shop_${id.replace(/-/g, '')}`, env.SITE_PAYSSAM_MODE,
+      JSON.stringify(snapshot), result.quote.amount, result.quote.shippingFee, `shop_${id.replace(/-/g, '')}`, payment.mode,
       helpers.opaque(), crypto.randomUUID(), hasPhysical ? 'reserved' : 'none', hasPhysical ? 'pending' : 'not_applicable',
-      new Date(Date.now() + 30 * 60_000).toISOString(), at, billId, accountHash, guardJson),
+      new Date(Date.now() + 30 * 60_000).toISOString(), at, payment.billId, payment.accountHash, guardJson, payment.clientId, payment.provider),
     db.prepare(`INSERT INTO site_shop_order_items(id,order_id,product_slug,product_type,quantity,snapshot)
       SELECT json_extract(j.value,'$.id'),?1,json_extract(j.value,'$.productId'),json_extract(j.value,'$.productType'),json_extract(j.value,'$.quantity'),j.value
       FROM json_each(?2) j WHERE EXISTS(SELECT 1 FROM site_shop_orders WHERE id=?1)`).bind(id, itemsJson),

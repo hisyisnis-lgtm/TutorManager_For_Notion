@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { shopLaunchMember } from './siteShopLaunchPolicy.js';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { base64url } from './auth.js';
 import { sendSiteEmail, siteEmailReady } from './siteEmail.js';
@@ -216,7 +217,8 @@ async function sessionRoute(request, env) {
     if (access.session.member_id) row = await memberRow(env.GAME_DB, access.session.member_id);
     if (!row || ['pending', 'active'].includes(row.status)) {
       return siteJson({ member: row ? memberDto(row) : null,
-        csrfToken: await hash(env.SITE_SESSION_SECRET, 'csrf-token', access.token), capabilities: capabilities(env) });
+        csrfToken: await hash(env.SITE_SESSION_SECRET, 'csrf-token', access.token),
+        capabilities: { ...capabilities(env), restrictedShopCheckout: shopLaunchMember(env, row) } });
     }
     await env.GAME_DB.prepare('UPDATE site_sessions SET revoked_at=?1 WHERE id=?2').bind(nowSeconds(), access.session.id).run();
   } else if (access.status !== 401) return access;
@@ -224,7 +226,7 @@ async function sessionRoute(request, env) {
   if (limited) return limited;
   const value = await newSession(env);
   await sessionInsert(env.GAME_DB, value).run();
-  return siteJson({ member: null, csrfToken: value.csrf, capabilities: capabilities(env) }, { headers: { 'Set-Cookie': value.cookie } });
+  return siteJson({ member: null, csrfToken: value.csrf, capabilities: { ...capabilities(env), restrictedShopCheckout: false } }, { headers: { 'Set-Cookie': value.cookie } });
 }
 
 async function readBody(request, schema) {
