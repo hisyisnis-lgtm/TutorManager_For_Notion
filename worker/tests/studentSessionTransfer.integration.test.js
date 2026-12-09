@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { siteD1 } from './helpers/siteD1.js';
-import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
+import { allowSyntheticStudentApps, syntheticStudentSession } from './helpers/studentAppFixture.js';
 import { handleSiteStudentAppRoutes } from '../lib/siteStudentApp.js';
 import { handleSiteAuthRoutes } from '../lib/siteAuth.js';
 import { base64url, signTypedToken, verifyTypedToken } from '../lib/auth.js';
 import { SITE_LEDGER_DATABASES } from '../lib/siteNotionSync.js';
-import { legacyStudentProofAllowed, studentCredentialIdentity, studentProofFacts, studentTransferOldOrigin,
+import { legacyStudentProofAllowed, studentCredentialIdentity, studentLegacyProofHash, studentProofFacts, studentTransferOldOrigin,
   STUDENT_TRANSFER_AUTHORIZE_PATH } from '../lib/studentSessionTransfer.js';
 import worker from '../src/index.js';
 
@@ -59,10 +59,12 @@ async function imported() {
 const authenticatedCount = () => local.sqlite.prepare('SELECT COUNT(*) n FROM student_app_guest_sessions WHERE student_id IS NOT NULL').get().n;
 beforeEach(async () => {
   local = siteD1({ signupPhoneAuth: true }); allowSyntheticStudentApps(local, [STUDENT], { bearerProofs: false });
-  for (const name of ['0037_student_app_guest_auth.sql', '0041_student_session_transfer.sql']) local.sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+  for (const name of ['0037_student_app_guest_auth.sql', '0041_student_session_transfer.sql', '0045_student_legacy_proof_identity.sql']) {
+    local.sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
+  }
   env = { GAME_DB: local.db, SITE_SESSION_SECRET: 'synthetic-transfer-site-session-secret-32', JWT_SECRET: 'synthetic-transfer-student-jwt-secret-32', NOTION_TOKEN: 'synthetic-notion' };
   pages = [page()]; queryResult = null; notionHook = null;
-  legacy = await signTypedToken(env.JWT_SECRET, 'student', `personal:${TOKEN}`, 3600);
+  legacy = await syntheticStudentSession(env, STUDENT, '01012345678', TOKEN, { ttl: 3600 });
   vi.stubGlobal('fetch', vi.fn(async (raw, options = {}) => {
     const url = new URL(raw); if (url.origin !== 'https://api.notion.com') throw new Error('Real network forbidden');
     if (notionHook) await notionHook(url, options);
@@ -74,7 +76,7 @@ beforeEach(async () => {
 });
 afterEach(() => { local.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-describe('legacy student proof is exchanged without a new OTP', () => {
+describe('a student bearer with signed identity is exchanged without a new OTP', () => {
   it('does not suppress migration during the initial unauthenticated member-context probe', async () => {
     const session = jar(), probe = await send('/context', { session, mode: null }); expect(probe.status).toBe(401);
     expect(probe.headers.get('Set-Cookie')).toBeNull(); expect(session.values.size).toBe(0);
@@ -91,10 +93,52 @@ describe('legacy student proof is exchanged without a new OTP', () => {
     const row = local.sqlite.prepare('SELECT * FROM student_app_guest_sessions WHERE student_id IS NOT NULL').get(), claim = await verifyTypedToken(env.JWT_SECRET, legacy, 'student');
     expect(row.auth_source).toBe('legacy-session'); expect(row.legacy_proof_hash).toBeTruthy(); expect(row.expires_at).toBeLessThanOrEqual(claim.exp);
     const proof = local.sqlite.prepare('SELECT * FROM student_legacy_proofs').get();
-    expect(proof).toMatchObject({ student_id: STUDENT, access_revision: 1, legacy_expires_at: claim.exp, revoked_at: null });
+    expect(proof).toMatchObject({ student_id: STUDENT, access_revision: 1, legacy_expires_at: claim.exp, revoked_at: null, identity_verified: 1 });
     for (const privateValue of [legacy, TOKEN, '01012345678', flow.ticket, flow.verifier]) expect(JSON.stringify(proof)).not.toContain(privateValue);
     for (const table of ['site_members', 'site_member_identities', 'site_student_links']) expect(local.sqlite.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n).toBe(0);
     expect(fetch.mock.calls.every(([url]) => new URL(url).origin === 'https://api.notion.com')).toBe(true);
+  });
+  it('rejects a bearer missing signed identity even if an older row contains the current student data', async () => {
+    const unbound = await signTypedToken(env.JWT_SECRET, 'student', `personal:${TOKEN}`, 3600);
+    const { exp } = await verifyTypedToken(env.JWT_SECRET, unbound, 'student');
+    const facts = await studentProofFacts(env, STUDENT, '01012345678', TOKEN, 1);
+    const hash = await studentLegacyProofHash(env, unbound);
+    local.sqlite.prepare(`INSERT INTO student_legacy_proofs
+      (proof_hash,student_id,phone_hash,reservation_hash,access_revision,legacy_expires_at,created_at)
+      VALUES (?,?,?,?,?,?,?)`).run(hash, STUDENT, facts.phoneHash, facts.reservationHash, 1, exp, new Date().toISOString());
+    const flow = await start();
+    expect((await authorize(flow, { raw: unbound })).status).toBe(401);
+    const direct = await worker.fetch(new Request(`${OLD}/booking/consent/${TOKEN}`, {
+      headers: { Origin: OLD, Authorization: `Bearer ${unbound}` },
+    }), env, { waitUntil() {} });
+    expect(direct.status).toBe(401);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(local.sqlite.prepare('SELECT identity_verified FROM student_legacy_proofs').get().identity_verified).toBe(0);
+    expect(local.sqlite.prepare('SELECT ticket_hash FROM student_session_transfers').get().ticket_hash).toBeNull();
+  });
+  it('replaces an unconfirmed imported cookie with an anonymous session and accepts the same signed bearer through a new handoff', async () => {
+    const original = await imported();
+    local.sqlite.exec('UPDATE student_legacy_proofs SET identity_verified=0');
+    const evidence = local.sqlite.prepare('SELECT * FROM student_legacy_proofs').get();
+    const unconfirmed = await send('/context', { session: original.session });
+    expect((await unconfirmed.json()).allowed).toBe(false);
+    const response = await send('/session', { session: original.session });
+    const anonymous = await response.json();
+    expect(anonymous.authenticated).toBe(false);
+    expect(response.headers.get('Set-Cookie')).toContain('HttpOnly');
+    expect(local.sqlite.prepare('SELECT * FROM student_legacy_proofs').get()).toEqual(evidence);
+    original.session.csrf = anonymous.csrfToken;
+    expect((await complete(await authorized(await start(original.session)))).status).toBe(200);
+    expect(local.sqlite.prepare('SELECT * FROM student_legacy_proofs').get()).toEqual({ ...evidence, identity_verified: 1 });
+  });
+  it('does not finish a pending transfer backed by an older unconfirmed proof', async () => {
+    const flow = await authorized();
+    local.sqlite.exec('UPDATE student_legacy_proofs SET identity_verified=0');
+    const response = await complete(flow);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    expect(authenticatedCount()).toBe(0);
+    expect(local.sqlite.prepare('SELECT consumed_at FROM student_session_transfers').get().consumed_at).toBeNull();
   });
   it('transfers a newly bound bearer without extending the proof and revokes that bearer on guest logout', async () => {
     const studentIdentity = studentCredentialIdentity(await studentProofFacts(env, STUDENT, '01012345678', TOKEN, 1));

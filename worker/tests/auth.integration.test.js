@@ -1,7 +1,7 @@
 import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
-import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
+import { allowSyntheticStudentApps, syntheticStudentSession } from './helpers/studentAppFixture.js';
 import { signTypedToken, verifyTypedToken } from '../lib/auth.js';
 import { signAuthState, verifyAuthState, pkceChallenge } from '../lib/oauth.js';
 import { putChallenge } from '../lib/securityStore.js';
@@ -17,7 +17,7 @@ const ORIGINAL_PHONE = '01012345678';
 const SECRET = 'integration-test-only-secret';
 const transaction = 't'.repeat(43);
 const verifier = 'v'.repeat(43);
-let local, env, studentPhone, studentCreatedAt;
+let local, env, studentPhone;
 const ctx = { waitUntil: promise => promise.catch(() => {}) };
 const request = (path, { token, body, origin = ORIGIN, method = body ? 'POST' : 'GET' } = {}) => worker.fetch(new Request(`https://worker.test${path}`, {
   method, headers: { Origin: origin, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -28,11 +28,10 @@ beforeEach(() => {
   local = localD1(); allowSyntheticStudentApps(local, [STUDENT]);
   env = { GAME_DB: local.db, JWT_SECRET: SECRET, AUTH_PASSWORD: 'test-teacher-password', GAME_GOOGLE_CLIENT_ID: 'test-google-client', NOTION_TOKEN: 'test-notion-token' };
   studentPhone = ORIGINAL_PHONE;
-  studentCreatedAt = undefined;
   vi.stubGlobal('fetch', vi.fn(async (raw, init = {}) => {
     const url = new URL(raw);
     if (url.origin !== 'https://api.notion.com') throw new Error('Unmocked network denied');
-    const student = { id: STUDENT, created_time: studentCreatedAt, properties: { '전화번호': { phone_number: studentPhone } } };
+    const student = { id: STUDENT, properties: { '전화번호': { phone_number: studentPhone } } };
     return Response.json({ results: url.pathname === `/v1/databases/${STUDENT_DB}/query` ? [student] : [], has_more: false });
   }));
 });
@@ -119,7 +118,7 @@ describe('production auth handlers with isolated data', () => {
   });
 
   it('student A cannot access student B; absent enforcement settings still require authentication', async () => {
-    const token = await signTypedToken(SECRET, 'student', 'personal:student-a', 600);
+    const token = await syntheticStudentSession(env, STUDENT, studentPhone, 'student-a');
     expect((await request('/notice/student/student-b', { token })).status).toBe(401);
     expect((await request('/notice/student/student-a')).status).toBe(401);
     expect(fetch).not.toHaveBeenCalled();
@@ -197,54 +196,45 @@ describe('production auth handlers with isolated data', () => {
   });
 
   it('keeps an existing login through concurrent first use and preserves the exact original proof expiration', async () => {
-    const token = await signTypedToken(SECRET, 'student', `personal:${STUDENT_CODE}`, 3600);
+    const token = await syntheticStudentSession(env, STUDENT, studentPhone, STUDENT_CODE, { ttl: 3600 });
     const claim = await verifyTypedToken(SECRET, token, 'student');
     const path = `/booking/consent/${STUDENT_CODE}`;
     const responses = await Promise.all(Array.from({ length: 4 }, () => request(path, { token })));
     expect(responses.map(response => response.status)).toEqual([200, 200, 200, 200]);
     const proofs = local.sqlite.prepare('SELECT * FROM student_legacy_proofs').all();
     expect(proofs).toHaveLength(1);
-    expect(proofs[0]).toMatchObject({ legacy_expires_at: claim.exp, revoked_at: null });
+    expect(proofs[0]).toMatchObject({ legacy_expires_at: claim.exp, revoked_at: null, identity_verified: 1 });
     await request(path, { token });
     expect(local.sqlite.prepare('SELECT * FROM student_legacy_proofs').get()).toEqual(proofs[0]);
   });
 
-  it('does not restore an unregistered legacy login after revoking and reissuing access', async () => {
-    const token = await signTypedToken(SECRET, 'student', `personal:${STUDENT_CODE}`, 3600);
-    const claim = await verifyTypedToken(SECRET, token, 'student');
+  it('does not restore an earlier signed login after revoking and reissuing access', async () => {
+    const token = await syntheticStudentSession(env, STUDENT, studentPhone, STUDENT_CODE, { ttl: 3600 });
     await writeStudentAppAccess(env, STUDENT, { allowed: false, expectedRevision: 1 });
     await writeStudentAppAccess(env, STUDENT, { allowed: true, expectedRevision: 2 });
-    // Issuance and removal within the same second must also deny the old proof.
-    local.sqlite.prepare('UPDATE student_app_access_events SET created_at=? WHERE allowed=0').run(new Date(claim.iat * 1000 + 500).toISOString());
     const response = await request(`/booking/consent/${STUDENT_CODE}`, { token });
     expect(response.status).toBe(401);
     expect(local.sqlite.prepare('SELECT COUNT(*) AS n FROM student_legacy_proofs').get().n).toBe(0);
   });
 
-  it('keeps a valid legacy login issued after the last revocation and rejects an invalid history timestamp', async () => {
+  it('keeps a valid signed login issued for the new access revision', async () => {
     await writeStudentAppAccess(env, STUDENT, { allowed: false, expectedRevision: 1 });
     await writeStudentAppAccess(env, STUDENT, { allowed: true, expectedRevision: 2 });
-    const token = await signTypedToken(SECRET, 'student', `personal:${STUDENT_CODE}`, 3600);
-    const claim = await verifyTypedToken(SECRET, token, 'student');
-    const history = local.sqlite.prepare('UPDATE student_app_access_events SET created_at=? WHERE allowed=0');
-    history.run(new Date((claim.iat - 1) * 1000).toISOString());
+    const token = await syntheticStudentSession(env, STUDENT, studentPhone, STUDENT_CODE, { ttl: 3600, revision: 3 });
     const path = `/booking/consent/${STUDENT_CODE}`;
     expect((await request(path, { token })).status).toBe(200);
-    history.run('invalid');
-    expect((await request(path, { token })).status).toBe(401);
   });
 
-  it('does not bind an older login to a student record created later', async () => {
+  it('rejects an older login lacking signed identity before looking up an enrollment', async () => {
     const token = await signTypedToken(SECRET, 'student', `personal:${STUDENT_CODE}`, 3600);
-    const claim = await verifyTypedToken(SECRET, token, 'student');
-    studentCreatedAt = new Date((claim.iat + 1) * 1000).toISOString();
     expect((await request(`/booking/consent/${STUDENT_CODE}`, { token })).status).toBe(401);
     expect(local.sqlite.prepare('SELECT COUNT(*) AS n FROM student_legacy_proofs').get().n).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('fails closed when the student proof store is unavailable', async () => {
     local.sqlite.exec('DROP TABLE student_legacy_proofs');
-    const token = await signTypedToken(SECRET, 'student', `personal:${STUDENT_CODE}`, 3600);
+    const token = await syntheticStudentSession(env, STUDENT, studentPhone, STUDENT_CODE, { ttl: 3600 });
     expect((await request(`/booking/consent/${STUDENT_CODE}`, { token })).status).toBe(503);
   });
 
@@ -310,7 +300,7 @@ describe('production auth handlers with isolated data', () => {
 
   it('keeps an unchanged phone across formatting changes and expires a bound session on real changes', async () => {
     const path = `/booking/consent/${STUDENT_CODE}`;
-    const existing = await signTypedToken(SECRET, 'student', `personal:${STUDENT_CODE}`, 3600);
+    const existing = await syntheticStudentSession(env, STUDENT, studentPhone, STUDENT_CODE, { ttl: 3600 });
     const identity = studentCredentialIdentity(await studentProofFacts(env, STUDENT, studentPhone, STUDENT_CODE, 1));
     await putChallenge(env, 'student-otp', STUDENT_CODE, '123456', identity, 300);
     const verification = await request('/personal/auth/verify-otp', { body: { token: STUDENT_CODE, code: '123456' } });

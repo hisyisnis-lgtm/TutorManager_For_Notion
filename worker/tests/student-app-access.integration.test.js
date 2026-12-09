@@ -6,6 +6,7 @@ import { signTypedToken } from '../lib/auth.js';
 import { MAX_FILE_BYTES } from '../lib/upload.js';
 import { siteD1 } from './helpers/siteD1.js';
 import { fixturePhoneEnvironment, verifiedSignupPhone } from './helpers/siteSignupPhone.js';
+import { SYNTHETIC_STUDENT_PHONE, syntheticStudentSession } from './helpers/studentAppFixture.js';
 
 const ORIGIN = 'https://tiantianchinese.com';
 const TEACHER_ORIGIN = 'http://localhost:5173';
@@ -31,6 +32,7 @@ function studentPage(id, code) {
   return { object: 'page', id, parent: { database_id: STUDENT_DB }, properties: {
     '이름': { title: [{ plain_text: id === STUDENT ? '합성 학생' : '다른 합성 학생' }] },
     '예약 코드': { rich_text: [{ plain_text: code }] }, 'VIP': { id: 'D%3D%7DP', type: 'checkbox', checkbox: false },
+    '전화번호': { phone_number: SYNTHETIC_STUDENT_PHONE },
     '공유일': { date: null }, '결제 시간 회차 합계': { rollup: { number: 0 } },
     '잔여 시간 회차': { formula: { number: 0 } }, '총 수업 횟수': { rollup: { number: 0 } },
     '숙제 제출 먹이': { rollup: { number: 0 } }, '피드백 확인 먹이': { rollup: { number: 0 } },
@@ -125,7 +127,7 @@ function seedPaidOrder(memberId) {
 beforeEach(async () => {
   local = siteD1({ signupPhoneAuth: true });
   for (const migration of ['0003_notification_followups.sql', '0005_student_panda.sql', '0006_panda_transition.sql',
-    '0011_student_app_access.sql', '0037_student_app_guest_auth.sql', '0041_student_session_transfer.sql']) {
+    '0011_student_app_access.sql', '0037_student_app_guest_auth.sql', '0041_student_session_transfer.sql', '0045_student_legacy_proof_identity.sql']) {
     local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   }
   mail = []; calls = []; background = []; notionHook = null;
@@ -136,7 +138,7 @@ beforeEach(async () => {
     SITE_SESSION_SECRET: 'fixture-site-session-secret-32-characters', SITE_PASSWORD_SECRET: 'fixture-site-password-secret-32-characters',
     SITE_EMAIL_FROM: 'sender@fixture.invalid', SITE_EMAIL: { send: vi.fn(async message => { mail.push(message); return { messageId: 'fixture' }; }) } });
   teacher = await teacherSession(env, 600);
-  legacy = await signTypedToken(env.JWT_SECRET, 'student', `personal:${CODE}`, 180 * 24 * 60 * 60);
+  legacy = await syntheticStudentSession(env, STUDENT, SYNTHETIC_STUDENT_PHONE, CODE, { ttl: 180 * 24 * 60 * 60 });
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.spyOn(console, 'log').mockImplementation(() => {});
   // All fetch calls, including uploads and downloads, terminate in this fixture.

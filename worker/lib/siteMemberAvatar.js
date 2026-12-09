@@ -28,7 +28,7 @@ const liveGuestAvatar = `EXISTS(SELECT 1 FROM student_app_guest_sessions s
     AND s.access_revision=?5 AND s.auth_source=?6 AND s.phone_hash=?7 AND s.reservation_hash=?8
     AND s.legacy_proof_hash IS ?9 AND s.expires_at=?10
     AND (s.auth_source='student-otp' AND s.legacy_proof_hash IS NULL OR s.auth_source='legacy-session'
-      AND EXISTS(SELECT 1 FROM student_legacy_proofs p WHERE p.proof_hash=s.legacy_proof_hash AND p.revoked_at IS NULL
+      AND EXISTS(SELECT 1 FROM student_legacy_proofs p WHERE p.proof_hash=s.legacy_proof_hash AND p.identity_verified=1 AND p.revoked_at IS NULL
         AND p.legacy_expires_at>=s.expires_at AND p.legacy_expires_at>?4 AND p.student_id=s.student_id
         AND p.phone_hash=s.phone_hash AND p.reservation_hash=s.reservation_hash AND p.access_revision=s.access_revision)))
   AND ${studentAvatarGrantSql('?1', '?5')}

@@ -3,8 +3,9 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import * as miniflare from 'miniflare';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { signTypedToken, verifyTypedToken } from '../lib/auth.js';
+import { verifyTypedToken } from '../lib/auth.js';
 import { createTeacherSession } from '../lib/teacherSessions.js';
+import { SYNTHETIC_STUDENT_PHONE, syntheticStudentSession } from './helpers/studentAppFixture.js';
 
 // Exercise the actual Worker in workerd, not a Node fetch stub: workerd validates
 // RequestInit before the fail-closed outboundService supplies synthetic responses.
@@ -52,9 +53,10 @@ beforeAll(async () => {
     + '\n' + await readFile(new URL('../migrations/0011_student_app_access.sql', import.meta.url), 'utf8')
     + '\n' + await readFile(new URL('../migrations/0037_student_app_guest_auth.sql', import.meta.url), 'utf8')
     + '\n' + await readFile(new URL('../migrations/0041_student_session_transfer.sql', import.meta.url), 'utf8')
-    + '\n' + await readFile(new URL('../migrations/0042_teacher_sessions.sql', import.meta.url), 'utf8');
+    + '\n' + await readFile(new URL('../migrations/0042_teacher_sessions.sql', import.meta.url), 'utf8')
+    + '\n' + await readFile(new URL('../migrations/0045_student_legacy_proof_identity.sql', import.meta.url), 'utf8');
   tokens = {
-    student: await signTypedToken(SECRET, 'student', `personal:${CODE}`, 600),
+    student: await syntheticStudentSession({ JWT_SECRET: SECRET }, STUDENT, SYNTHETIC_STUDENT_PHONE, CODE),
   };
 }, 30_000);
 
@@ -103,7 +105,7 @@ async function start({ negativeControl = false, uploadStatus = 200 } = {}) {
       }
       if (url.origin !== 'https://api.notion.com') return new Response('Network denied by runtime fixture', { status: 599 });
       if (url.pathname.includes('/databases/') && url.pathname.endsWith('/query')) {
-        return Response.json({ results: [{ id: STUDENT }], has_more: false });
+        return Response.json({ results: [{ id: STUDENT, properties: { '전화번호': { phone_number: SYNTHETIC_STUDENT_PHONE } } }], has_more: false });
       }
       if (url.pathname === '/v1/file_uploads') {
         return Response.json({ id: UPLOAD, upload_url: `https://api.notion.com${UPLOAD_PATH}` });

@@ -1,9 +1,8 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { writeFileSync } from 'node:fs';
 import worker from '../src/index.js';
-import { signTypedToken } from '../lib/auth.js';
 import { localD1 } from './helpers/localD1.js';
-import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
+import { allowSyntheticStudentApps, SYNTHETIC_STUDENT_PHONE, syntheticStudentSession } from './helpers/studentAppFixture.js';
 
 const CODE = 'QAABCD123456', OTHER_CODE = 'QAOTHER12345';
 const STUDENT = '11111111-1111-4111-8111-111111111111';
@@ -44,8 +43,8 @@ beforeEach(async () => {
   calls = []; sqlExecutions = []; permissionReads = 0; hook = null;
   env = { GAME_DB: measuredD1(database.db), JWT_SECRET: SECRET, NOTION_TOKEN: 'fixture-only' };
   tokens = new Map([
-    [STUDENT, await signTypedToken(SECRET, 'student', `personal:${CODE}`, 600)],
-    [OTHER_STUDENT, await signTypedToken(SECRET, 'student', `personal:${OTHER_CODE}`, 600)],
+    [STUDENT, await syntheticStudentSession(env, STUDENT, SYNTHETIC_STUDENT_PHONE, CODE)],
+    [OTHER_STUDENT, await syntheticStudentSession(env, OTHER_STUDENT, SYNTHETIC_STUDENT_PHONE, OTHER_CODE)],
   ]);
   vi.spyOn(console, 'error').mockImplementation(() => {});
   vi.stubGlobal('fetch', vi.fn(async (raw, init = {}) => {
@@ -58,7 +57,7 @@ beforeEach(async () => {
     if (url.pathname === `/v1/databases/${STUDENT_DB}/query`) {
       const id = body.filter?.rich_text?.equals === OTHER_CODE ? OTHER_STUDENT : STUDENT;
       return Response.json({ results: [{ id, properties: {
-        '이름': { title: [{ plain_text: '합성 검수 학생' }] },
+        '이름': { title: [{ plain_text: '합성 검수 학생' }] }, '전화번호': { phone_number: SYNTHETIC_STUDENT_PHONE },
         '공유일': { date: null }, '사용 시간 회차': { rollup: { number: 0 } },
       } }], has_more: false });
     }

@@ -1,7 +1,7 @@
 import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
-import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
+import { allowSyntheticStudentApps, SYNTHETIC_STUDENT_PHONE, syntheticStudentSession } from './helpers/studentAppFixture.js';
 import { signTypedToken } from '../lib/auth.js';
 import { revokeTeacherSession } from '../lib/teacherSessions.js';
 import { pandaD1 } from './helpers/pandaD1.js';
@@ -28,8 +28,9 @@ const classRow = (id, date = '2026-01-02', duration = 6000, special = null, paid
 beforeEach(async () => {
   local = pandaD1(); allowSyntheticStudentApps(local, [STUDENT_ID, OTHER_ID]); calls = []; upstream = null; sequence = 0; sameStudentForOtherCode = false;
   env = { GAME_DB: local.db, JWT_SECRET: SECRET, NOTION_TOKEN: 'fixture-only-notion' };
-  token = await signTypedToken(SECRET, 'student', `personal:${CODE}`, 600);
-  props = { '공유일': { date: { start: '2026-01-01' } }, '숙제 제출 먹이': { rollup: { number: 0 } }, '피드백 확인 먹이': { rollup: { number: 0 } } };
+  token = await syntheticStudentSession(env, STUDENT_ID, SYNTHETIC_STUDENT_PHONE, CODE);
+  props = { '전화번호': { phone_number: SYNTHETIC_STUDENT_PHONE }, '공유일': { date: { start: '2026-01-01' } },
+    '숙제 제출 먹이': { rollup: { number: 0 } }, '피드백 확인 먹이': { rollup: { number: 0 } } };
   classes = [classRow('class-1')];
   vi.stubGlobal('fetch', vi.fn(async (url, init) => {
     const requestUrl = new URL(url), body = JSON.parse(init.body || '{}');
@@ -80,7 +81,7 @@ describe('학생 판다 API 인증과 서버 원장', () => {
     expect(result.status).toBe(200);
     expect(result.headers.get('Cache-Control')).toBe('private, no-store');
     expect(await result.json()).toMatchObject({ profile: { fedTotal: 3, revision: 1 }, earnedTotal: 200, availableFood: 197 });
-    const otherAuth = await signTypedToken(SECRET, 'student', `personal:${OTHER_CODE}`, 600);
+    const otherAuth = await syntheticStudentSession(env, OTHER_ID, SYNTHETIC_STUDENT_PHONE, OTHER_CODE);
     const other = await (await send({ code: OTHER_CODE, auth: otherAuth })).json();
     expect(other.profile.fedTotal).toBe(0);
     expect(local.sqlite.prepare('SELECT student_id FROM student_panda_profiles ORDER BY student_id').all().map(row => row.student_id)).toEqual([STUDENT_ID.replaceAll('-', ''), OTHER_ID.replaceAll('-', '')]);
@@ -92,7 +93,7 @@ describe('학생 판다 API 인증과 서버 원장', () => {
     await send({ action: action('dismiss-transition', {}, 1) });
     const before = await (await send()).json();
     sameStudentForOtherCode = true;
-    const otherAuth = await signTypedToken(SECRET, 'student', `personal:${OTHER_CODE}`, 600);
+    const otherAuth = await syntheticStudentSession(env, STUDENT_ID, SYNTHETIC_STUDENT_PHONE, OTHER_CODE);
     const after = await (await send({ code: OTHER_CODE, auth: otherAuth })).json();
     expect(after).toEqual(before);
     expect(after).toMatchObject({ profile: { fedTotal: 112, revision: 2 }, availableFood: 88,

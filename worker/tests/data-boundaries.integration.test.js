@@ -1,7 +1,7 @@
 import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import worker from '../src/index.js';
-import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
+import { allowSyntheticStudentApps, SYNTHETIC_STUDENT_PHONE, syntheticStudentSession } from './helpers/studentAppFixture.js';
 import { signTypedToken } from '../lib/auth.js';
 import { localD1 } from './helpers/localD1.js';
 const DB = '5ce7d5ef-7b80-4795-843f-325f4ca868e2';
@@ -31,7 +31,7 @@ beforeEach(async () => {
   database = localD1(); allowSyntheticStudentApps(database, [STUDENT]); calls = [];
   uploadResponse = undefined; downloadResponse = undefined;
   env = { GAME_DB: database.db, JWT_SECRET: SECRET, NOTION_TOKEN: 'synthetic-notion' };
-  studentToken = await signTypedToken(SECRET, 'student', `personal:${CODE}`, 600);
+  studentToken = await syntheticStudentSession(env, STUDENT, SYNTHETIC_STUDENT_PHONE, CODE);
   teacherToken = await teacherSession(env, 600);
   page = { id: HOMEWORK, parent: { database_id: DB }, properties: { '학생': { relation: [{ id: STUDENT }] }, '제출 상태': { select: { name: '미제출' } } } };
   vi.stubGlobal('fetch', vi.fn(async (raw, init = {}) => {
@@ -40,7 +40,9 @@ beforeEach(async () => {
       redirect: init.redirect, headers: init.headers });
     if (url.href === FILE_URL) return downloadResponse || new Response('%PDF-1.7 synthetic', { headers: { 'Content-Type': 'application/pdf' } });
     if (url.hostname !== 'api.notion.com') throw new Error('Non-mocked network denied');
-    if (url.pathname.includes('/databases/') && url.pathname.endsWith('/query')) return Response.json({ results: url.pathname.includes(DB) ? [page] : [{ id: STUDENT }], has_more: false });
+    if (url.pathname.includes('/databases/') && url.pathname.endsWith('/query')) return Response.json({
+      results: url.pathname.includes(DB) ? [page] : [{ id: STUDENT, properties: { '전화번호': { phone_number: SYNTHETIC_STUDENT_PHONE } } }], has_more: false,
+    });
     if (url.pathname === '/v1/file_uploads') return Response.json({ id: UPLOAD, upload_url: `https://api.notion.com/v1/file_uploads/${UPLOAD}/send` });
     if (url.pathname.endsWith('/send')) return uploadResponse || Response.json({ id: UPLOAD });
     if (url.pathname === `/v1/file_uploads/${UPLOAD}`) return Response.json({ status: 'uploaded', content_length: '1024' });

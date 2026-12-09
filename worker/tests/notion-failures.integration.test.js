@@ -1,8 +1,7 @@
 import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
-import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
+import { allowSyntheticStudentApps, SYNTHETIC_STUDENT_PHONE, syntheticStudentSession } from './helpers/studentAppFixture.js';
 import worker from '../src/index.js';
-import { signTypedToken } from '../lib/auth.js';
 import { localD1 } from './helpers/localD1.js';
 
 const NOTICE_DB = 'f93b423b-8ab0-493b-bdf3-78fde6ec430f';
@@ -37,7 +36,9 @@ const rejected = status => Response.json({ object: 'error', status, message: UPS
 const emptyList = () => Response.json({ object: 'list', results: [], has_more: false, next_cursor: null });
 function normalResponse(call) {
   if (call.method === 'POST' && call.path === queryPath(STUDENT_DB)) return Response.json({ object: 'list',
-    results: [{ object: 'page', id: STUDENT, parent: { database_id: STUDENT_DB }, properties: { '예약 코드': { rich_text: [{ plain_text: CODE }] } } }],
+    results: [{ object: 'page', id: STUDENT, parent: { database_id: STUDENT_DB }, properties: {
+      '예약 코드': { rich_text: [{ plain_text: CODE }] }, '전화번호': { phone_number: SYNTHETIC_STUDENT_PHONE },
+    } }],
     has_more: false, next_cursor: null });
   if (call.method === 'POST' && /^\/v1\/databases\/[^/]+\/query$/.test(call.path)) return emptyList();
   if (call.path === `/v1/pages/${PAGE}` && (call.method === 'GET' || call.method === 'PATCH')) return Response.json(currentPage);
@@ -74,7 +75,7 @@ beforeEach(async () => {
   allowSyntheticStudentApps(database, [STUDENT]);
   env = { GAME_DB: database.db, JWT_SECRET: SECRET, NOTION_TOKEN: 'synthetic-notion-token' };
   teacherToken = await teacherSession(env, 600);
-  studentToken = await signTypedToken(SECRET, 'student', `personal:${CODE}`, 600);
+  studentToken = await syntheticStudentSession(env, STUDENT, SYNTHETIC_STUDENT_PHONE, CODE);
   currentPage = noticePage(); respond = normalResponse;
   // Every fetch is intercepted. No live API or notification relay can be reached.
   vi.stubGlobal('fetch', vi.fn(async (raw, init = {}) => {

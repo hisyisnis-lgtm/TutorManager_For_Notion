@@ -21,6 +21,13 @@ const conflict = () => fail(409, 'handoff_session_conflict', '현재 로그인�
 const grant = `EXISTS(SELECT 1 FROM student_app_access a WHERE a.student_id=?1 AND a.allowed=1 AND a.revision=?2)
   AND NOT EXISTS(SELECT 1 FROM student_app_homework_sync n WHERE n.student_id=?1
     AND (n.state IS NOT 'synced' OR n.verified_allowed IS NOT 1 OR n.result_revision IS NOT ?2))`;
+// Only the exact signed bearer can attest to a preexisting row. Do not revive
+// revoked rows, replace their identity, or extend the original expiration.
+const verifyProofOnConflict = `ON CONFLICT(proof_hash) DO UPDATE SET identity_verified=1
+  WHERE student_legacy_proofs.identity_verified=0 AND student_legacy_proofs.revoked_at IS NULL
+    AND student_legacy_proofs.student_id=excluded.student_id AND student_legacy_proofs.phone_hash=excluded.phone_hash
+    AND student_legacy_proofs.reservation_hash=excluded.reservation_hash AND student_legacy_proofs.access_revision=excluded.access_revision
+    AND student_legacy_proofs.legacy_expires_at=excluded.legacy_expires_at`;
 const liveIntent = `revoked_at IS NULL AND consumed_at IS NULL AND expires_at>?2
   AND EXISTS(SELECT 1 FROM student_app_guest_sessions s WHERE s.id=student_session_transfers.session_id
     AND s.csrf_hash=student_session_transfers.csrf_hash AND s.browser_id=student_session_transfers.browser_id
@@ -57,7 +64,7 @@ export async function legacyStudentProofAllowed(env, raw) {
 
 // Keep the same persisted proof format as transfers. The legacy student Worker
 // also runs stand-alone without website sessions configured.
-export async function studentProofFacts(env, studentId, phone, token, revision, studentCreatedAt) {
+export async function studentProofFacts(env, studentId, phone, token, revision) {
   const normalized = normalizePhone(phone);
   const secret = env.SITE_SESSION_SECRET || env.JWT_SECRET;
   return {
@@ -65,7 +72,6 @@ export async function studentProofFacts(env, studentId, phone, token, revision, 
     phoneHash: await siteAuthHash(secret, 'phone-number', normalized ? `+82${normalized.slice(1)}` : ''),
     reservationHash: await siteAuthHash(secret, 'student-guest-reservation', token),
     revision,
-    studentCreatedAt,
   };
 }
 
@@ -78,18 +84,6 @@ export function studentCredentialIdentityMatches(identity, facts) {
     && identity.revision === facts.revision;
 }
 
-// Existing tokens have an issuance time but did not record the student identity.
-// Only an actual revocation is a cutoff, since initial provisioning may have
-// happened after the OTP that established a student's existing login.
-async function legacyStudentStillEligible(env, claim, { studentId, studentCreatedAt }) {
-  // An established student can log in during the creation second. A token
-  // issued before the page existed cannot have belonged to that student.
-  if (studentCreatedAt !== undefined && !(claim.iat >= Math.floor(Date.parse(studentCreatedAt) / 1000))) return false;
-  const latest = await env.GAME_DB.prepare(`SELECT created_at FROM student_app_access_events
-    WHERE student_id=?1 AND allowed=0 ORDER BY revision DESC LIMIT 1`).bind(studentId).first();
-  return !latest || claim.iat > Math.floor(Date.parse(latest.created_at) / 1000);
-}
-
 async function getStudentProof(env, proofHash) {
   return env.GAME_DB.prepare('SELECT * FROM student_legacy_proofs WHERE proof_hash=?1').bind(proofHash).first();
 }
@@ -97,10 +91,8 @@ async function getStudentProof(env, proofHash) {
 async function validateStudentProof(env, raw, claim, facts) {
   const proofHash = await studentLegacyProofHash(env, raw);
   const previous = await getStudentProof(env, proofHash);
-  if ((previous && (!sameProof(previous, facts) || previous.legacy_expires_at !== claim.exp))
-    || (Object.hasOwn(claim, 'studentIdentity')
-      ? !studentCredentialIdentityMatches(claim.studentIdentity, facts)
-      : !await legacyStudentStillEligible(env, claim, facts))) {
+  if (!studentCredentialIdentityMatches(claim.studentIdentity, facts)
+    || previous && (!sameProof(previous, facts) || previous.legacy_expires_at !== claim.exp)) {
     if (previous) await revokeStudentLegacyProof(env, proofHash);
     return null;
   }
@@ -110,19 +102,19 @@ async function validateStudentProof(env, raw, claim, facts) {
 export async function registerStudentBearerProof(env, raw, claim, facts) {
   const accepted = await validateStudentProof(env, raw, claim, facts);
   if (!accepted) return false;
-  if (accepted.previous) return true;
+  if (accepted.previous?.identity_verified === 1) return true;
 
   // A concurrent sign-out, transfer, or first use never changes a saved
   // identity, extends its original expiration, or clears revocation.
   await env.GAME_DB.prepare(`INSERT INTO student_legacy_proofs
-    (proof_hash,student_id,phone_hash,reservation_hash,access_revision,legacy_expires_at,created_at)
-    SELECT ?3,?1,?4,?5,?2,?6,?7 WHERE EXISTS(SELECT 1 FROM student_app_access
+    (proof_hash,student_id,phone_hash,reservation_hash,access_revision,legacy_expires_at,created_at,identity_verified)
+    SELECT ?3,?1,?4,?5,?2,?6,?7,1 WHERE EXISTS(SELECT 1 FROM student_app_access
       WHERE student_id=?1 AND allowed=1 AND revision=?2)
-    ON CONFLICT(proof_hash) DO NOTHING`)
+    ${verifyProofOnConflict}`)
     .bind(facts.studentId, facts.revision, accepted.proofHash, facts.phoneHash, facts.reservationHash,
       claim.exp, new Date().toISOString()).run();
   const current = await getStudentProof(env, accepted.proofHash);
-  return sameProof(current, facts) && current.legacy_expires_at === claim.exp;
+  return current?.identity_verified === 1 && sameProof(current, facts) && current.legacy_expires_at === claim.exp;
 }
 export async function revokeStudentTransferBrowser(env, browserId, { revokeProofs = true } = {}) {
   if (!await installed(env)) return;
@@ -140,8 +132,12 @@ export async function legacyGuestEvidenceAllowed(env, row) {
   if (row.auth_source !== 'legacy-session') return true;
   if (!row.legacy_proof_hash) return false;
   const proof = await env.GAME_DB.prepare('SELECT * FROM student_legacy_proofs WHERE proof_hash=?1').bind(row.legacy_proof_hash).first();
-  return !!proof && proof.revoked_at === null && proof.legacy_expires_at > now() && row.expires_at <= proof.legacy_expires_at
+  // Only the original signed bearer may recover an unconfirmed proof.
+  if (proof?.identity_verified !== 1) return false;
+  const accepted = proof.revoked_at === null && proof.legacy_expires_at > now() && row.expires_at <= proof.legacy_expires_at
     && proof.student_id === row.student_id && proof.phone_hash === row.phone_hash && proof.reservation_hash === row.reservation_hash && proof.access_revision === row.access_revision;
+  if (!accepted && proof.revoked_at === null) await revokeStudentLegacyProof(env, proof.proof_hash);
+  return accepted;
 }
 async function input(request, schema) {
   if (!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type') || '') || !request.body) return fail(400, 'invalid_input', '이전 요청을 확인해주세요.');
@@ -165,7 +161,7 @@ async function snapshot(env, page, token) {
   if (!StudentTokenSchema.safeParse(current).success || current !== token || !phone) return null;
   const studentId = normalizeStudentAppId(page.id), provision = await readStudentAppProvision(env, studentId, { page });
   if (!provision.access.allowed || !provision.sync.ready || !provision.sync.homeworkEnabled) return null;
-  const facts = await studentProofFacts(env, studentId, phone, token, provision.access.revision, page.created_time);
+  const facts = await studentProofFacts(env, studentId, phone, token, provision.access.revision);
   return { ...facts, phone };
 }
 async function legacySnapshot(env, token) {
@@ -176,7 +172,7 @@ async function legacySnapshot(env, token) {
 const sameProof = (row, facts) => row && row.revoked_at === null && row.student_id === facts.studentId && row.phone_hash === facts.phoneHash
   && row.reservation_hash === facts.reservationHash && row.access_revision === facts.revision;
 async function currentProof(env, proof) {
-  if (!proof || proof.revoked_at !== null || proof.legacy_expires_at <= now()) return null;
+  if (proof?.identity_verified !== 1 || proof.revoked_at !== null || proof.legacy_expires_at <= now()) return null;
   const page = await siteNotionOnce(env, 'GET', `/pages/${proof.student_id}`);
   const token = (page?.properties?.['예약 코드']?.rich_text || []).map(part => part.plain_text ?? part.text?.content ?? '').join('');
   const facts = await snapshot(env, page, token);
@@ -223,6 +219,7 @@ export async function handleStudentTransferCanonical(request, env, { readSession
       || !await siteAuthCheckHash(env.SITE_SESSION_SECRET, 'student-transfer-ticket', body.ticket, row.ticket_hash)
       || base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body.verifier)))) !== row.pkce_challenge) return invalid();
     const proof = await env.GAME_DB.prepare('SELECT * FROM student_legacy_proofs WHERE proof_hash=?1').bind(row.proof_hash).first();
+    if (proof?.identity_verified !== 1) return invalid();
     const facts = await currentProof(env, proof); if (!facts) return denied();
     if (proof.legacy_expires_at <= now() || row.authorized_expires_at <= now()) return invalid();
     const session = await createSession(env, { ...facts, browserId: access.session.browser_id, expiresAt: proof.legacy_expires_at,
@@ -231,7 +228,7 @@ export async function handleStudentTransferCanonical(request, env, { readSession
     await env.GAME_DB.batch([
       env.GAME_DB.prepare(`INSERT INTO student_app_guest_sessions(id,token_hash,csrf_hash,browser_id,student_id,phone_e164,phone_hash,reservation_hash,access_revision,expires_at,created_at,auth_source,legacy_proof_hash)
         SELECT ?5,?6,?7,?8,?1,?9,?10,?11,?2,?12,?13,'legacy-session',?14 WHERE ${grant}
-        AND EXISTS(SELECT 1 FROM student_legacy_proofs p WHERE p.proof_hash=?14 AND p.revoked_at IS NULL AND p.legacy_expires_at>=?12 AND p.legacy_expires_at>?4
+        AND EXISTS(SELECT 1 FROM student_legacy_proofs p WHERE p.proof_hash=?14 AND p.identity_verified=1 AND p.revoked_at IS NULL AND p.legacy_expires_at>=?12 AND p.legacy_expires_at>?4
           AND p.student_id=?1 AND p.phone_hash=?10 AND p.reservation_hash=?11 AND p.access_revision=?2)
         AND EXISTS(SELECT 1 FROM student_session_transfers t JOIN student_app_guest_sessions s ON s.id=t.session_id
           WHERE t.id=?3 AND t.session_id=?15 AND t.csrf_hash=?16 AND t.ticket_hash=?17 AND t.proof_hash=?14 AND t.browser_id=?8
@@ -267,7 +264,7 @@ export async function handleStudentTransferAuthorize(request, env) {
     const body = await input(request, z.object({ requestId: z.string().uuid() }).strict()); if (body instanceof Response) return cors(body);
     const raw = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, ''), claim = await verifyTypedToken(env.JWT_SECRET, raw, 'student');
     const token = claim?.sub?.slice('personal:'.length);
-    if (!claim || !StudentTokenSchema.safeParse(token).success || !await legacyStudentProofAllowed(env, raw)) return cors(invalid());
+    if (!claim?.studentIdentity || !StudentTokenSchema.safeParse(token).success || !await legacyStudentProofAllowed(env, raw)) return cors(invalid());
     const limited = await enforceSiteAuthRate(env, [[`student-transfer-authorize:${request.headers.get('CF-Connecting-IP') || 'unknown'}`, 20, 300]]); if (limited) return cors(limited);
     const intent = await env.GAME_DB.prepare(`SELECT * FROM student_session_transfers WHERE id=?1 AND ${liveIntent} AND proof_hash IS NULL`).bind(body.requestId, now()).first();
     if (!intent) return cors(invalid());
@@ -279,15 +276,16 @@ export async function handleStudentTransferAuthorize(request, env) {
     const expires = Math.min(now() + 60, claim.exp, intent.expires_at), at = now();
     if (expires <= at) return cors(invalid());
     await env.GAME_DB.batch([
-      env.GAME_DB.prepare(`INSERT OR IGNORE INTO student_legacy_proofs(proof_hash,student_id,phone_hash,reservation_hash,access_revision,legacy_expires_at,created_at)
-        SELECT ?3,?1,?4,?5,?2,?6,?7 WHERE ${grant}
+      env.GAME_DB.prepare(`INSERT INTO student_legacy_proofs(proof_hash,student_id,phone_hash,reservation_hash,access_revision,legacy_expires_at,created_at,identity_verified)
+        SELECT ?3,?1,?4,?5,?2,?6,?7,1 WHERE ${grant}
         AND EXISTS(SELECT 1 FROM student_session_transfers t JOIN student_app_guest_sessions s ON s.id=t.session_id WHERE t.id=?8
-          AND t.revoked_at IS NULL AND t.consumed_at IS NULL AND t.proof_hash IS NULL AND t.expires_at>?9 AND s.revoked_at IS NULL AND s.expires_at>?9 AND s.student_id IS NULL)`)
+          AND t.revoked_at IS NULL AND t.consumed_at IS NULL AND t.proof_hash IS NULL AND t.expires_at>?9 AND s.revoked_at IS NULL AND s.expires_at>?9 AND s.student_id IS NULL)
+        ${verifyProofOnConflict}`)
         .bind(facts.studentId, facts.revision, proofHash, facts.phoneHash, facts.reservationHash, claim.exp, new Date().toISOString(), intent.id, at),
       env.GAME_DB.prepare(`UPDATE student_session_transfers SET proof_hash=?3,ticket_hash=?4,authorized_expires_at=?5
         WHERE id=?6 AND proof_hash IS NULL AND revoked_at IS NULL AND consumed_at IS NULL AND expires_at>?7 AND ${grant}
         AND EXISTS(SELECT 1 FROM student_app_guest_sessions s WHERE s.id=session_id AND s.csrf_hash=student_session_transfers.csrf_hash AND s.revoked_at IS NULL AND s.expires_at>?7 AND s.student_id IS NULL)
-        AND EXISTS(SELECT 1 FROM student_legacy_proofs p WHERE p.proof_hash=?3 AND p.revoked_at IS NULL AND p.student_id=?1 AND p.access_revision=?2
+        AND EXISTS(SELECT 1 FROM student_legacy_proofs p WHERE p.proof_hash=?3 AND p.identity_verified=1 AND p.revoked_at IS NULL AND p.student_id=?1 AND p.access_revision=?2
           AND p.phone_hash=?8 AND p.reservation_hash=?9 AND p.legacy_expires_at=?10 AND p.legacy_expires_at>?7)`)
         .bind(facts.studentId, facts.revision, proofHash, ticketHash, expires, intent.id, at, facts.phoneHash, facts.reservationHash, claim.exp),
     ]);

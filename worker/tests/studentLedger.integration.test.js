@@ -1,7 +1,7 @@
 import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import worker from '../src/index.js';
-import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
+import { allowSyntheticStudentApps, SYNTHETIC_STUDENT_PHONE, syntheticStudentSession } from './helpers/studentAppFixture.js';
 import { signTypedToken } from '../lib/auth.js';
 import { localD1 } from './helpers/localD1.js';
 
@@ -16,7 +16,7 @@ const send = (auth = token, code = CODE) => worker.fetch(new Request(`https://au
 beforeEach(async () => {
   database = localD1(); allowSyntheticStudentApps(database, [STUDENT]); calls = []; invalid = false;
   env = { GAME_DB: database.db, JWT_SECRET: SECRET, NOTION_TOKEN: 'fixture-only' };
-  token = await signTypedToken(SECRET, 'student', `personal:${CODE}`, 600);
+  token = await syntheticStudentSession(env, STUDENT, SYNTHETIC_STUDENT_PHONE, CODE);
   payments = [{ id: 'payment', properties: { '시간 회차': { number: 3 }, '유효 시간 회차': { formula: { number: 3 } },
     '결제 상태': { formula: { string: '🟢완료' } }, '결제일': { date: { start: '2026-01-01' } }, '메모': { rich_text: [{ plain_text: 'private-note' }] } } }];
   classes = [

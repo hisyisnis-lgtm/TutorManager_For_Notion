@@ -2,7 +2,7 @@ import { teacherSession } from './helpers/teacherSessionFixture.js';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
-import { allowSyntheticStudentApps } from './helpers/studentAppFixture.js';
+import { allowSyntheticStudentApps, SYNTHETIC_STUDENT_PHONE, syntheticStudentSession } from './helpers/studentAppFixture.js';
 import { signTypedToken } from '../lib/auth.js';
 import { sanitizePath } from '../lib/security.js';
 import { localD1 } from './helpers/localD1.js';
@@ -25,14 +25,14 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url, init) => {
     expect(url).toBe(`https://api.notion.com/v1/databases/${studentDb}/query`);
     expect(init.method).toBe('POST');
-    return Response.json({ results: [{ id: studentId }], has_more: false });
+    return Response.json({ results: [{ id: studentId, properties: { '전화번호': { phone_number: SYNTHETIC_STUDENT_PHONE } } }], has_more: false });
   }));
 });
 afterEach(() => { local.close(); vi.unstubAllGlobals(); });
 
 describe('동의서 원문의 인증 경계', () => {
   it('본인 학생 세션과 강사 JWT만 원문을 받으며 캐시하지 않는다', async () => {
-    const student = await signTypedToken(secret, 'student', `personal:${studentCode}`, 600);
+    const student = await syntheticStudentSession(env, studentId, SYNTHETIC_STUDENT_PHONE, studentCode);
     const teacher = await teacherSession(env, 600);
     for (const [path, token] of [[`/booking/consent/${studentCode}`, student], [`/booking/consent/${studentCode}`, teacher], ['/booking/consent', teacher]]) {
       const response = await call(path, token);
@@ -55,7 +55,7 @@ describe('동의서 원문의 인증 경계', () => {
       expect(response.status).toBe(401);
       expect(await response.text()).not.toMatch(/70,000|할인|환불|forms\.gle/);
     }
-    const ownStudent = await signTypedToken(secret, 'student', `personal:${studentCode}`, 600);
+    const ownStudent = await syntheticStudentSession(env, studentId, SYNTHETIC_STUDENT_PHONE, studentCode);
     expect((await call('/booking/consent', ownStudent)).status).toBe(401);
     expect((await call(`/booking/consent/${studentCode}`, ownStudent, { env: {} })).status).toBe(401);
     expect(fetch).not.toHaveBeenCalled();

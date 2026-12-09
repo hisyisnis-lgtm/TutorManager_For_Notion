@@ -64,7 +64,7 @@ const memberPhoto = (account, method = 'GET', body) => handleSiteMemberAvatarRou
 beforeEach(async () => {
   local = siteD1({ signupPhoneAuth: true });
   await allowSyntheticStudentApps(local, [STUDENT, OTHER], { bearerProofs: false });
-  for (const name of ['0035_site_member_avatars.sql', '0037_student_app_guest_auth.sql', '0041_student_session_transfer.sql']) {
+  for (const name of ['0035_site_member_avatars.sql', '0037_student_app_guest_auth.sql', '0041_student_session_transfer.sql', '0045_student_legacy_proof_identity.sql']) {
     local.sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   }
   env = { GAME_DB: local.db, SITE_SESSION_SECRET: 'synthetic-guest-avatar-session-secret-32', SITE_PHONE_ENABLED: 'true',
@@ -166,8 +166,8 @@ describe('student-owned avatar without website membership', () => {
     replacement[offset + 5]++;
     if (kind === 'legacy-proof') {
       const row = local.sqlite.prepare('SELECT * FROM student_app_guest_sessions WHERE student_id=?').get(STUDENT);
-      local.sqlite.prepare(`INSERT INTO student_legacy_proofs(proof_hash,student_id,phone_hash,reservation_hash,access_revision,legacy_expires_at,created_at)
-        VALUES('fixture-proof',?,?,?,?,?,'fixture')`).run(STUDENT, row.phone_hash, row.reservation_hash, row.access_revision, row.expires_at);
+      local.sqlite.prepare(`INSERT INTO student_legacy_proofs(proof_hash,student_id,phone_hash,reservation_hash,access_revision,legacy_expires_at,created_at,identity_verified)
+        VALUES('fixture-proof',?,?,?,?,?,'fixture',1)`).run(STUDENT, row.phone_hash, row.reservation_hash, row.access_revision, row.expires_at);
       local.sqlite.prepare("UPDATE student_app_guest_sessions SET auth_source='legacy-session',legacy_proof_hash='fixture-proof' WHERE id=?").run(row.id);
     }
     let beginUpload, writer;

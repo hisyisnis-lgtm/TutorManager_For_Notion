@@ -481,7 +481,7 @@ async function findStudentForAuth(n, token) {
   const page = q.results[0];
   if (!page) return null;
   const p = page.properties || {};
-  return { id: page.id, phone: p['전화번호']?.phone_number || null, createdAt: page.created_time };
+  return { id: page.id, phone: p['전화번호']?.phone_number || null };
 }
 
 // 학생 세션은 별도 purpose와 서명 문맥을 사용하고 대상 예약코드까지 검증한다.
@@ -519,11 +519,12 @@ async function enforceStudentSession(request, env, corsHeaders, token, routeTag)
   }
   const claim = auth && env.JWT_SECRET ? await verifyTypedToken(env.JWT_SECRET, auth, 'student') : null;
   if (!claim || claim.sub !== studentSessionSub(token)) return errRes(corsHeaders, 401, '로그인 후 학생앱을 이용해주세요.');
+  if (!claim.studentIdentity) return errRes(corsHeaders, 401, '로그인 상태가 변경되었어요. 휴대폰 인증으로 다시 로그인해주세요.');
   try {
     const student = await findStudentForAuth(makeNotion(env.NOTION_TOKEN, { strict: true }), token);
     if (!student) return errRes(corsHeaders, 403, '학생앱 이용 대상이 아닙니다. 선생님에게 문의해주세요.');
     const access = await requireStudentAppAccess(env, student.id);
-    const facts = await studentProofFacts(env, access.studentId, student.phone, token, access.revision, student.createdAt);
+    const facts = await studentProofFacts(env, access.studentId, student.phone, token, access.revision);
     if (!await registerStudentBearerProof(env, auth, claim, facts)) {
       return errRes(corsHeaders, 401, '로그인 상태가 변경되었어요. 휴대폰 인증으로 다시 로그인해주세요.');
     }

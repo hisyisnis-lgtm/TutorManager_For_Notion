@@ -19,9 +19,11 @@ describe('legacy student session transfer in actual workerd and D1', () => {
     const output = await build({ stdin: { sourcefile: 'student-transfer-runtime-fixture.js', resolveDir: fileURLToPath(new URL('../', import.meta.url)), contents: `
       import worker from './src/index.js';
       import {signTypedToken,base64url} from './lib/auth.js';
+      import {studentCredentialIdentity,studentProofFacts} from './lib/studentSessionTransfer.js';
       export default {async fetch(_request,env,ctx){
         const old='https://tiantian-chinese.pages.dev',origin='https://tiantianchinese.com';let cookies={},csrf;
-        const raw=await signTypedToken(env.JWT_SECRET,'student','personal:ABCDEF123456',3600);
+        const facts=await studentProofFacts(env,'11111111111141118111111111111111','01012345678','ABCDEF123456',1);
+        const raw=await signTypedToken(env.JWT_SECRET,'student','personal:ABCDEF123456',3600,{studentIdentity:studentCredentialIdentity(facts)});
         const send=async(path,body,{legacy=false,original=false}={})=>{
           const response=await worker.fetch(new Request((legacy?old:origin)+(legacy?'/personal/auth/handoff/authorize':'/api/site/student-app'+path),{
             method:body?'POST':'GET',headers:{Origin:legacy?old:origin,'CF-Connecting-IP':'198.51.100.219',...(legacy?{Authorization:'Bearer '+raw}:{'X-Student-App-Auth':'student-otp',Cookie:Object.entries(cookies).map(([key,value])=>key+'='+value).join('; '),...(csrf?{'X-CSRF-Token':csrf}:{})}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})}),env,ctx);
@@ -63,7 +65,7 @@ describe('legacy student session transfer in actual workerd and D1', () => {
       const db = await runtime.getD1Database('GAME_DB');
       for (const name of ['0001_game_users.sql','0002_security_state.sql','0007_reviews.sql','0008_site_auth.sql','0009_site_commerce.sql','0010_site_payment_metadata.sql','0011_student_app_access.sql',
         '0025_site_student_members.sql','0026_site_member_identities.sql','0027_student_app_homework_sync.sql','0028_site_phone_auth.sql','0032_site_signup_phone_auth.sql',
-        '0037_student_app_guest_auth.sql','0038_site_member_gender.sql','0041_student_session_transfer.sql']) {
+        '0037_student_app_guest_auth.sql','0038_site_member_gender.sql','0041_student_session_transfer.sql','0045_student_legacy_proof_identity.sql']) {
         await db.batch(statements(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8')).map(sql => db.prepare(sql)));
       }
       await db.prepare(`INSERT INTO student_app_access(student_id,allowed,revision,granted_at,granted_by,last_operation_id)

@@ -132,7 +132,7 @@ async function currentGuestIdentity(env, context) {
     AND revoked_at IS NULL AND expires_at>?3`).bind(context.sessionId, context.sessionCsrfHash, now()).first();
   if (!row?.student_id || row.student_id !== context.studentId || row.access_revision !== context.revision) return expired();
   const stale = async response => { if (row.auth_source === 'legacy-session') await revokeStudentLegacyProof(env, row.legacy_proof_hash); return response; };
-  if (!await legacyGuestEvidenceAllowed(env, row)) return stale(expired());
+  if (!await legacyGuestEvidenceAllowed(env, row)) return expired();
   const page = await siteNotionOnce(env, 'GET', `/pages/${row.student_id}`);
   if (normalizeSitePhone(page?.properties?.['전화번호']?.phone_number) !== row.phone_e164) return stale(expired());
   const student = await verifiedStudentPage(env, page, row.phone_e164);
@@ -140,7 +140,7 @@ async function currentGuestIdentity(env, context) {
   if (student.revision !== context.revision || !await matches(env, 'student-guest-reservation', student.token, row.reservation_hash)
     || !await matches(env, 'phone-number', row.phone_e164, row.phone_hash)) return stale(expired());
   const evidence = row.auth_source === 'legacy-session' ? `AND auth_source='legacy-session' AND legacy_proof_hash=?5
-    AND EXISTS(SELECT 1 FROM student_legacy_proofs p WHERE p.proof_hash=?5 AND p.revoked_at IS NULL AND p.legacy_expires_at>=student_app_guest_sessions.expires_at
+    AND EXISTS(SELECT 1 FROM student_legacy_proofs p WHERE p.proof_hash=?5 AND p.identity_verified=1 AND p.revoked_at IS NULL AND p.legacy_expires_at>=student_app_guest_sessions.expires_at
       AND p.legacy_expires_at>?4 AND p.student_id=student_app_guest_sessions.student_id AND p.phone_hash=student_app_guest_sessions.phone_hash
       AND p.reservation_hash=student_app_guest_sessions.reservation_hash AND p.access_revision=student_app_guest_sessions.access_revision)` : '';
   const live = await env.GAME_DB.prepare(`SELECT 1 ok FROM student_app_guest_sessions WHERE id=?3 AND revoked_at IS NULL AND expires_at>?4 AND ${GRANT} ${evidence}`)
