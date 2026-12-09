@@ -60,7 +60,7 @@ async function websiteMember(session = jar(), status = 'active') {
   return { session, id };
 }
 beforeEach(() => {
-  local = siteD1({ signupPhoneAuth: true }); allowSyntheticStudentApps(local, [STUDENT]);
+  local = siteD1({ signupPhoneAuth: true }); allowSyntheticStudentApps(local, [STUDENT], { bearerProofs: false });
   local.sqlite.exec(readFileSync(new URL('../migrations/0037_student_app_guest_auth.sql', import.meta.url), 'utf8'));
   env = { GAME_DB: local.db, SITE_SESSION_SECRET: 'synthetic-student-phone-session-secret-32', SITE_PHONE_ENABLED: 'true',
     SOLAPI_API_KEY: 'synthetic-key', SOLAPI_API_SECRET: 'synthetic-secret', SOLAPI_SENDER: '01000000000', NOTION_TOKEN: 'synthetic-notion-token', JWT_SECRET: 'synthetic-student-api-rate-secret-32' };

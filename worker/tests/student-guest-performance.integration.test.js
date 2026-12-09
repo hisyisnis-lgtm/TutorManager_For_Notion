@@ -36,7 +36,7 @@ function revoke() {
   local.sqlite.exec("UPDATE student_app_access SET allowed=0,revision=revision+1,revoked_at='fixture',revoked_by='fixture'");
 }
 beforeEach(async () => {
-  local = siteD1(); allowSyntheticStudentApps(local, [STUDENT, OTHER]);
+  local = siteD1(); allowSyntheticStudentApps(local, [STUDENT, OTHER], { bearerProofs: false });
   local.sqlite.exec(readFileSync(new URL('../migrations/0037_student_app_guest_auth.sql', import.meta.url), 'utf8'));
   env = { GAME_DB: local.db, SITE_SESSION_SECRET: 'synthetic-student-guest-performance-secret-32',
     JWT_SECRET: 'synthetic-guest-performance-api-secret', NOTION_TOKEN: 'fixture-only' };

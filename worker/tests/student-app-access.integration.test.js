@@ -124,7 +124,8 @@ function seedPaidOrder(memberId) {
 
 beforeEach(async () => {
   local = siteD1({ signupPhoneAuth: true });
-  for (const migration of ['0003_notification_followups.sql', '0005_student_panda.sql', '0006_panda_transition.sql', '0011_student_app_access.sql']) {
+  for (const migration of ['0003_notification_followups.sql', '0005_student_panda.sql', '0006_panda_transition.sql',
+    '0011_student_app_access.sql', '0037_student_app_guest_auth.sql', '0041_student_session_transfer.sql']) {
     local.sqlite.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
   }
   mail = []; calls = []; background = []; notionHook = null;

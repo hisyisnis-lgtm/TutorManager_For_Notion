@@ -50,6 +50,8 @@ beforeAll(async () => {
   ]);
   migration = await readFile(new URL('../migrations/0002_security_state.sql', import.meta.url), 'utf8')
     + '\n' + await readFile(new URL('../migrations/0011_student_app_access.sql', import.meta.url), 'utf8')
+    + '\n' + await readFile(new URL('../migrations/0037_student_app_guest_auth.sql', import.meta.url), 'utf8')
+    + '\n' + await readFile(new URL('../migrations/0041_student_session_transfer.sql', import.meta.url), 'utf8')
     + '\n' + await readFile(new URL('../migrations/0042_teacher_sessions.sql', import.meta.url), 'utf8');
   tokens = {
     student: await signTypedToken(SECRET, 'student', `personal:${CODE}`, 600),

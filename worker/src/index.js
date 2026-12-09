@@ -34,7 +34,8 @@ import { runSiteRecoveryJobs } from '../lib/siteRecoveryJobs.js';
 import { handleSitePublicReviewRoutes } from '../lib/sitePublicReviews.js';
 import { handleSiteStudentAppRoutes, revalidateSiteStudentAppAccess } from '../lib/siteStudentApp.js';
 import { cleanupStudentGuestAuthState } from '../lib/siteStudentGuestAuth.js';
-import { handleStudentTransferAuthorize, legacyStudentProofAllowed, STUDENT_TRANSFER_AUTHORIZE_PATH } from '../lib/studentSessionTransfer.js';
+import { handleStudentTransferAuthorize, registerStudentBearerProof, studentCredentialIdentity, studentCredentialIdentityMatches,
+  studentProofFacts, STUDENT_TRANSFER_AUTHORIZE_PATH } from '../lib/studentSessionTransfer.js';
 import { handleSiteStudentMemberRoutes } from '../lib/siteStudentMembers.js';
 import { handleSiteMemberLifecycleRoutes, runSiteMemberMaintenance } from '../lib/siteMemberLifecycle.js';
 import { requireStudentAppAccess, StudentAppAccessError, normalizeStudentAppId } from '../lib/studentAppAccess.js';
@@ -416,12 +417,6 @@ async function verifyGameToken(token, secret) {
   return verifyTypedToken(secret, token, 'game');
 }
 
-// ===== 학생앱 휴대폰 인증(step-up) — OTP 저장 + 학생 조회 =====
-// 게임 OTP(전화번호 키)와 별도 네임스페이스(예약코드 키)로 분리. 강사 우회코드도 같은 store에 더 긴 TTL로 저장.
-async function putStudentOtp(env, token, code, ttl = 180) {
-  await putChallenge(env, 'student-otp', token, code, { verified: true }, ttl);
-}
-
 // 학생의 결제·잔여 시간 회차 — 학생 DB의 '잔여 시간 회차' formula를 쓰지 않고 직접 합산한다.
 // 그 formula가 의존하는 '결제 시간 회차 합계' rollup은 결제 행이 연결된 시점의 값에 고정되고
 // 이후 환불을 반영하지 않는다(2026-08-25 검증: 4회차 결제 → 2회차 환불 후에도 rollup 4).
@@ -485,20 +480,11 @@ async function findStudentForAuth(n, token) {
   const page = q.results[0];
   if (!page) return null;
   const p = page.properties || {};
-  return { id: page.id, phone: p['전화번호']?.phone_number || null };
+  return { id: page.id, phone: p['전화번호']?.phone_number || null, createdAt: page.created_time };
 }
 
 // 학생 세션은 별도 purpose와 서명 문맥을 사용하고 대상 예약코드까지 검증한다.
 function studentSessionSub(token) { return `personal:${token}`; }
-
-// 학생 세션(JWT) 유효성 — Authorization: Bearer <session>의 sub가 해당 토큰과 일치하면 true.
-async function studentSessionValid(request, env, token) {
-  const auth = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-  if (!auth || !env.JWT_SECRET) return false;
-  const claim = await verifyTypedToken(env.JWT_SECRET, auth, 'student');
-  if (!claim || claim.sub !== studentSessionSub(token)) return false;
-  try { return await legacyStudentProofAllowed(env, auth); } catch { return false; }
-}
 
 // 학생 데이터 라우트 세션 게이트.
 //  - 유효한 학생 세션 OR 강사 JWT(미리보기·공유) → 통과(null).
@@ -530,11 +516,16 @@ async function enforceStudentSession(request, env, corsHeaders, token, routeTag)
       throw error;
     }
   }
-  if (!await studentSessionValid(request, env, token)) return errRes(corsHeaders, 401, '로그인 후 학생앱을 이용해주세요.');
+  const claim = auth && env.JWT_SECRET ? await verifyTypedToken(env.JWT_SECRET, auth, 'student') : null;
+  if (!claim || claim.sub !== studentSessionSub(token)) return errRes(corsHeaders, 401, '로그인 후 학생앱을 이용해주세요.');
   try {
     const student = await findStudentForAuth(makeNotion(env.NOTION_TOKEN, { strict: true }), token);
     if (!student) return errRes(corsHeaders, 403, '학생앱 이용 대상이 아닙니다. 선생님에게 문의해주세요.');
     const access = await requireStudentAppAccess(env, student.id);
+    const facts = await studentProofFacts(env, access.studentId, student.phone, token, access.revision, student.createdAt);
+    if (!await registerStudentBearerProof(env, auth, claim, facts)) {
+      return errRes(corsHeaders, 401, '로그인 상태가 변경되었어요. 휴대폰 인증으로 다시 로그인해주세요.');
+    }
     authorizedStudentContexts.set(request, { studentId: access.studentId, token, revision: access.revision });
     return null;
   } catch (error) {
@@ -1076,16 +1067,16 @@ async function handleStudentAuthRoutes(request, env, corsHeaders, url) {
     }
     const student = await findStudentForAuth(n, token);
     if (!student) return errRes(corsHeaders, 404, '학생 연결을 확인해주세요. 선생님에게 문의해주세요.');
-    const grantDenied = await studentAppGrantDenial(env, corsHeaders, student.id);
-    if (grantDenied) return grantDenied;
-    if (!student.phone) {
-      // 전화 미등록 → 강사 우회코드 경로로 안내 (락아웃 방지)
+    const access = await requireStudentAppAccess(env, student.id);
+    if (!normalizePhone(student.phone)) {
+      // 등록된 휴대폰 인증 번호를 확인할 수 없으면 선생님 문의로 안내한다.
       return new Response(JSON.stringify({ ok: false, reason: 'no_phone' }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
     const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000)); // 6자리 (CSPRNG)
     // 유효 5분 — 알림톡 배송이 수 분 지연될 수 있어 여유를 둠(도착 시 이미 만료되는 사고 방지).
     // brute-force는 verify rate limit(전화·IP당 5회/180s)로 별도 차단되므로 창을 늘려도 안전.
-    await putStudentOtp(env, token, code, 300);
+    const facts = await studentProofFacts(env, access.studentId, student.phone, token, access.revision);
+    await putChallenge(env, 'student-otp', token, code, studentCredentialIdentity(facts), 300);
     // OTP는 즉시·안정 도착이 생명이라 SMS로 발송(알림톡 전달 지연 회피). 승인된 SOLAPI_SENDER 발신번호 필요.
     // 발신번호 미설정 시에만 알림톡 선택. 응답 불명 뒤 자동 재전송은 하지 않는다.
     let delivery;
@@ -1099,6 +1090,7 @@ async function handleStudentAuthRoutes(request, env, corsHeaders, url) {
       });
     }
     if (!delivery.ok) {
+      if (delivery.state === 'failed') await consumeChallenge(env, 'student-otp', token, code);
       return new Response(JSON.stringify({ ok: false, sent: false, delivery: delivery.state, reason: delivery.reason,
         error: delivery.state === 'unknown'
           ? '인증번호 발송 접수 여부를 확인할 수 없습니다. 잠시 기다려 문자를 확인한 뒤 다시 시도해주세요.'
@@ -1120,12 +1112,20 @@ async function handleStudentAuthRoutes(request, env, corsHeaders, url) {
     }
     const student = await findStudentForAuth(n, token);
     if (!student) return errRes(corsHeaders, 403, '학생앱 이용 대상이 아닙니다. 선생님에게 문의해주세요.');
-    const grantDenied = await studentAppGrantDenial(env, corsHeaders, student.id);
-    if (grantDenied) return grantDenied;
+    const access = await requireStudentAppAccess(env, student.id);
+    const facts = await studentProofFacts(env, access.studentId, student.phone, token, access.revision);
     const saved = await consumeChallenge(env, 'student-otp', token, code);
-    if (!saved) return errRes(corsHeaders, 401, '인증번호가 일치하지 않거나 만료되었습니다.');
-    const session = await signTypedToken(env.JWT_SECRET, 'student', studentSessionSub(token), STUDENT_SESSION_TTL);
-    return new Response(JSON.stringify({ ok: true, session }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    if (!normalizePhone(student.phone) || !studentCredentialIdentityMatches(saved, facts)) {
+      return errRes(corsHeaders, 401, '인증번호가 일치하지 않거나 만료되었습니다. 인증번호를 다시 요청해주세요.');
+    }
+    const current = await requireStudentAppAccess(env, student.id);
+    if (current.revision !== access.revision) return errRes(corsHeaders, 401, '학생앱 이용 상태가 변경되었습니다. 인증번호를 다시 요청해주세요.');
+    const session = await signTypedToken(env.JWT_SECRET, 'student', studentSessionSub(token), STUDENT_SESSION_TTL, {
+      studentIdentity: studentCredentialIdentity(facts), sid: crypto.randomUUID(),
+    });
+    return new Response(JSON.stringify({ ok: true, session }), {
+      headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
+    });
   }
 
   return errRes(corsHeaders, 404, 'Not Found');

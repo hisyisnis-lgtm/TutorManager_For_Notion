@@ -6,7 +6,8 @@ import { handleSiteStudentAppRoutes } from '../lib/siteStudentApp.js';
 import { handleSiteAuthRoutes } from '../lib/siteAuth.js';
 import { base64url, signTypedToken, verifyTypedToken } from '../lib/auth.js';
 import { SITE_LEDGER_DATABASES } from '../lib/siteNotionSync.js';
-import { legacyStudentProofAllowed, studentTransferOldOrigin, STUDENT_TRANSFER_AUTHORIZE_PATH } from '../lib/studentSessionTransfer.js';
+import { legacyStudentProofAllowed, studentCredentialIdentity, studentProofFacts, studentTransferOldOrigin,
+  STUDENT_TRANSFER_AUTHORIZE_PATH } from '../lib/studentSessionTransfer.js';
 import worker from '../src/index.js';
 
 const ORIGIN = 'https://tiantianchinese.com', OLD = 'https://tiantian-chinese.pages.dev';
@@ -57,7 +58,7 @@ async function imported() {
 }
 const authenticatedCount = () => local.sqlite.prepare('SELECT COUNT(*) n FROM student_app_guest_sessions WHERE student_id IS NOT NULL').get().n;
 beforeEach(async () => {
-  local = siteD1({ signupPhoneAuth: true }); allowSyntheticStudentApps(local, [STUDENT]);
+  local = siteD1({ signupPhoneAuth: true }); allowSyntheticStudentApps(local, [STUDENT], { bearerProofs: false });
   for (const name of ['0037_student_app_guest_auth.sql', '0041_student_session_transfer.sql']) local.sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   env = { GAME_DB: local.db, SITE_SESSION_SECRET: 'synthetic-transfer-site-session-secret-32', JWT_SECRET: 'synthetic-transfer-student-jwt-secret-32', NOTION_TOKEN: 'synthetic-notion' };
   pages = [page()]; queryResult = null; notionHook = null;
@@ -94,6 +95,24 @@ describe('legacy student proof is exchanged without a new OTP', () => {
     for (const privateValue of [legacy, TOKEN, '01012345678', flow.ticket, flow.verifier]) expect(JSON.stringify(proof)).not.toContain(privateValue);
     for (const table of ['site_members', 'site_member_identities', 'site_student_links']) expect(local.sqlite.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n).toBe(0);
     expect(fetch.mock.calls.every(([url]) => new URL(url).origin === 'https://api.notion.com')).toBe(true);
+  });
+  it('transfers a newly bound bearer without extending the proof and revokes that bearer on guest logout', async () => {
+    const studentIdentity = studentCredentialIdentity(await studentProofFacts(env, STUDENT, '01012345678', TOKEN, 1));
+    const raw = await signTypedToken(env.JWT_SECRET, 'student', `personal:${TOKEN}`, 3600, { studentIdentity, sid: crypto.randomUUID() });
+    const direct = () => worker.fetch(new Request(`${OLD}/booking/consent/${TOKEN}`, {
+      headers: { Origin: OLD, Authorization: `Bearer ${raw}` },
+    }), env, { waitUntil() {} });
+    expect((await direct()).status).toBe(200);
+    const before = local.sqlite.prepare('SELECT * FROM student_legacy_proofs').get();
+    const flow = await start();
+    const response = await authorize(flow, { raw });
+    expect(response.status).toBe(200);
+    expect((await complete({ ...flow, ...(await response.json()) })).status).toBe(200);
+    expect(local.sqlite.prepare('SELECT * FROM student_legacy_proofs').get()).toEqual(before);
+    const bootstrap = await send('/session', { session: flow.session }); flow.session.csrf = (await bootstrap.json()).csrfToken;
+    expect((await send('/logout', { session: flow.session, body: {} })).status).toBe(200);
+    expect((await direct()).status).toBe(401);
+    expect(await legacyStudentProofAllowed(env, raw)).toBe(false);
   });
   it('consumes a ticket once even with simultaneous completion', async () => {
     const flow = await authorized(); const results = await Promise.all([complete(flow), complete(flow)]);

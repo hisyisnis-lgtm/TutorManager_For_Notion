@@ -63,7 +63,7 @@ const memberPhoto = (account, method = 'GET', body) => handleSiteMemberAvatarRou
 
 beforeEach(async () => {
   local = siteD1({ signupPhoneAuth: true });
-  await allowSyntheticStudentApps(local, [STUDENT, OTHER]);
+  await allowSyntheticStudentApps(local, [STUDENT, OTHER], { bearerProofs: false });
   for (const name of ['0035_site_member_avatars.sql', '0037_student_app_guest_auth.sql', '0041_student_session_transfer.sql']) {
     local.sqlite.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   }

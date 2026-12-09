@@ -4,6 +4,7 @@ import { checkSiteOrigin, siteOrigin, siteJson, siteAuthHash, siteAuthCheckHash,
 import { normalizeSitePhone } from './sitePhoneAuth.js';
 import { StudentTokenSchema } from './schemas.js';
 import { normalizeStudentAppId } from './studentAppAccess.js';
+import { normalizePhone } from './string.js';
 import { readStudentAppProvision } from './studentAppProvision.js';
 import { siteNotionOnce, SITE_LEDGER_DATABASES } from './siteNotionSync.js';
 
@@ -49,12 +50,79 @@ export async function studentLegacyProofHash(env, raw) { return siteAuthHash(env
 async function installed(env) {
   return !!await env.GAME_DB.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='student_legacy_proofs'").first();
 }
-// Old releases remain readable before this additive migration; a present store
-// is authoritative, and a storage error must never make a revoked proof valid.
 export async function legacyStudentProofAllowed(env, raw) {
-  if (!await installed(env)) return true;
   const row = await env.GAME_DB.prepare('SELECT revoked_at FROM student_legacy_proofs WHERE proof_hash=?1').bind(await studentLegacyProofHash(env, raw)).first();
   return !row || row.revoked_at === null;
+}
+
+// Keep the same persisted proof format as transfers. The legacy student Worker
+// also runs stand-alone without website sessions configured.
+export async function studentProofFacts(env, studentId, phone, token, revision, studentCreatedAt) {
+  const normalized = normalizePhone(phone);
+  const secret = env.SITE_SESSION_SECRET || env.JWT_SECRET;
+  return {
+    studentId: normalizeStudentAppId(studentId),
+    phoneHash: await siteAuthHash(secret, 'phone-number', normalized ? `+82${normalized.slice(1)}` : ''),
+    reservationHash: await siteAuthHash(secret, 'student-guest-reservation', token),
+    revision,
+    studentCreatedAt,
+  };
+}
+
+export function studentCredentialIdentity(facts) {
+  return { studentId: facts.studentId, phoneHash: facts.phoneHash, revision: facts.revision };
+}
+
+export function studentCredentialIdentityMatches(identity, facts) {
+  return identity?.studentId === facts.studentId && identity.phoneHash === facts.phoneHash
+    && identity.revision === facts.revision;
+}
+
+// Existing tokens have an issuance time but did not record the student identity.
+// Only an actual revocation is a cutoff, since initial provisioning may have
+// happened after the OTP that established a student's existing login.
+async function legacyStudentStillEligible(env, claim, { studentId, studentCreatedAt }) {
+  // An established student can log in during the creation second. A token
+  // issued before the page existed cannot have belonged to that student.
+  if (studentCreatedAt !== undefined && !(claim.iat >= Math.floor(Date.parse(studentCreatedAt) / 1000))) return false;
+  const latest = await env.GAME_DB.prepare(`SELECT created_at FROM student_app_access_events
+    WHERE student_id=?1 AND allowed=0 ORDER BY revision DESC LIMIT 1`).bind(studentId).first();
+  return !latest || claim.iat > Math.floor(Date.parse(latest.created_at) / 1000);
+}
+
+async function getStudentProof(env, proofHash) {
+  return env.GAME_DB.prepare('SELECT * FROM student_legacy_proofs WHERE proof_hash=?1').bind(proofHash).first();
+}
+
+async function validateStudentProof(env, raw, claim, facts) {
+  const proofHash = await studentLegacyProofHash(env, raw);
+  const previous = await getStudentProof(env, proofHash);
+  if ((previous && (!sameProof(previous, facts) || previous.legacy_expires_at !== claim.exp))
+    || (Object.hasOwn(claim, 'studentIdentity')
+      ? !studentCredentialIdentityMatches(claim.studentIdentity, facts)
+      : !await legacyStudentStillEligible(env, claim, facts))) {
+    if (previous) await revokeStudentLegacyProof(env, proofHash);
+    return null;
+  }
+  return { proofHash, previous };
+}
+
+export async function registerStudentBearerProof(env, raw, claim, facts) {
+  const accepted = await validateStudentProof(env, raw, claim, facts);
+  if (!accepted) return false;
+  if (accepted.previous) return true;
+
+  // A concurrent sign-out, transfer, or first use never changes a saved
+  // identity, extends its original expiration, or clears revocation.
+  await env.GAME_DB.prepare(`INSERT INTO student_legacy_proofs
+    (proof_hash,student_id,phone_hash,reservation_hash,access_revision,legacy_expires_at,created_at)
+    SELECT ?3,?1,?4,?5,?2,?6,?7 WHERE EXISTS(SELECT 1 FROM student_app_access
+      WHERE student_id=?1 AND allowed=1 AND revision=?2)
+    ON CONFLICT(proof_hash) DO NOTHING`)
+    .bind(facts.studentId, facts.revision, accepted.proofHash, facts.phoneHash, facts.reservationHash,
+      claim.exp, new Date().toISOString()).run();
+  const current = await getStudentProof(env, accepted.proofHash);
+  return sameProof(current, facts) && current.legacy_expires_at === claim.exp;
 }
 export async function revokeStudentTransferBrowser(env, browserId, { revokeProofs = true } = {}) {
   if (!await installed(env)) return;
@@ -97,7 +165,8 @@ async function snapshot(env, page, token) {
   if (!StudentTokenSchema.safeParse(current).success || current !== token || !phone) return null;
   const studentId = normalizeStudentAppId(page.id), provision = await readStudentAppProvision(env, studentId, { page });
   if (!provision.access.allowed || !provision.sync.ready || !provision.sync.homeworkEnabled) return null;
-  return { studentId, phone, phoneHash: await digest(env, 'phone-number', phone), reservationHash: await digest(env, 'student-guest-reservation', token), revision: provision.access.revision };
+  const facts = await studentProofFacts(env, studentId, phone, token, provision.access.revision, page.created_time);
+  return { ...facts, phone };
 }
 async function legacySnapshot(env, token) {
   const result = await siteNotionOnce(env, 'POST', `/databases/${SITE_LEDGER_DATABASES.student}/query`, { filter: { property: '예약 코드', rich_text: { equals: token } }, page_size: 2 });
@@ -203,8 +272,9 @@ export async function handleStudentTransferAuthorize(request, env) {
     const intent = await env.GAME_DB.prepare(`SELECT * FROM student_session_transfers WHERE id=?1 AND ${liveIntent} AND proof_hash IS NULL`).bind(body.requestId, now()).first();
     if (!intent) return cors(invalid());
     const facts = await legacySnapshot(env, token); if (!facts) return cors(denied());
-    const proofHash = await studentLegacyProofHash(env, raw), previous = await env.GAME_DB.prepare('SELECT * FROM student_legacy_proofs WHERE proof_hash=?1').bind(proofHash).first();
-    if (previous && (!sameProof(previous, facts) || previous.legacy_expires_at !== claim.exp)) { await revokeStudentLegacyProof(env, proofHash); return cors(denied()); }
+    const proof = await validateStudentProof(env, raw, claim, facts);
+    if (!proof) return cors(denied());
+    const { proofHash } = proof;
     const ticket = base64url(crypto.getRandomValues(new Uint8Array(32))), ticketHash = await digest(env, 'student-transfer-ticket', ticket);
     const expires = Math.min(now() + 60, claim.exp, intent.expires_at), at = now();
     if (expires <= at) return cors(invalid());
