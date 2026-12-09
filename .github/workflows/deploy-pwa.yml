@@ -4,23 +4,51 @@ on:
   push:
     tags:
       - 'v*.*.*'
-  workflow_dispatch:
 
-permissions:
-  contents: read
-  deployments: write
+permissions: {}
 
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
+  authorize:
+    name: 보호 태그 및 main CI 확인
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+
+      - name: 운영에 배포할 커밋·태그 및 CI 검증
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node 02_devtools/release-pwa-source.mjs
+
+  build-and-deploy:
+    needs: authorize
+    runs-on: ubuntu-latest
+    environment: pwa-production
+    permissions:
+      contents: read
+      deployments: write
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -32,10 +60,6 @@ jobs:
         with:
           path: pwa/node_modules
           key: ${{ runner.os }}-node24-${{ hashFiles('pwa/package-lock.json') }}
-
-      - name: 버전 동기화 (git 태그 → package.json)
-        if: startsWith(github.ref, 'refs/tags/')
-        run: node 02_devtools/release-guard.mjs sync-version
 
       - name: 의존성 설치
         if: steps.npm-cache.outputs.cache-hit != 'true'

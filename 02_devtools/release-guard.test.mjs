@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { assertRelease, assertWorkerSourceHistory, checkRelease, deployWorker, inventory, publicOrigin, recordPath, releaseVersion, runCommand, safeFile, sha256, smokeWorker, sourceHash } from './release-guard.mjs';
 import { assertPages, checkContent, finishPages, pagesApi, preparePages, retainPreviousAssets, smokeInstalledStudentProxy, smokePages } from './pages-release.mjs';
+import { assertPwaReleaseSource } from './release-pwa-source.mjs';
 
 const roots = [];
 afterEach(async () => {
@@ -91,6 +92,72 @@ test('태그 오류를 숨기지 않으며 공개 origin에 비밀값/경로를 
   for (const tag of ['v2.3', 'v01.2.3', 'v1.2.3;echo bad', 'main']) assert.throws(() => releaseVersion(tag));
   assert.equal(publicOrigin('https://worker.example/'), 'https://worker.example');
   for (const url of ['https://secret@worker.example', 'https://worker.example/?token=secret', 'https://worker.example/path']) assert.throws(() => publicOrigin(url));
+});
+
+async function pwaSourceFixture() {
+  const root = await fixture();
+  const sha = 'a'.repeat(40);
+  const ref = 'refs/tags/v1.2.3';
+  const event = { ref, created: true, deleted: false };
+  const env = {
+    GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: await put(root, 'release-event.json', JSON.stringify(event)),
+    GITHUB_REF_NAME: 'v1.2.3', GITHUB_REF: ref, GITHUB_REF_TYPE: 'tag', GITHUB_REF_PROTECTED: 'true',
+    GITHUB_SHA: sha, GITHUB_REPOSITORY: 'example/pwa', GITHUB_TOKEN: 'read-only-fixture',
+  };
+  await put(root, 'pwa/package-lock.json', JSON.stringify({ version: '1.2.3', packages: { '': { version: '1.2.3' } } }));
+  const ci = { id: 101, head_branch: 'main', head_sha: sha, event: 'push', status: 'completed', conclusion: 'success' };
+  const requests = [];
+  const options = { root, env, git: args => args[0] === 'rev-parse' ? sha : '' };
+  const fetchFixture = ({ rules = [{ type: 'deletion' }, { type: 'non_fast_forward' }], runs = [ci] } = {}) => async value => {
+    const url = new URL(value);
+    requests.push(url);
+    assert.equal(url.origin, 'https://api.github.com');
+    return Response.json(url.pathname.endsWith('/rules/branches/main') ? rules : { workflow_runs: runs });
+  };
+  options.fetchImpl = fetchFixture();
+  return { options, fetchFixture, event, ci, requests, sha, ref };
+}
+
+test('운영 PWA는 보호된 태그와 main 계보 및 정확한 main CI만 승인한다', async () => {
+  const { options, requests, sha, ref } = await pwaSourceFixture();
+  const initialGit = options.git;
+  const commands = [];
+  options.git = args => { commands.push(args); return initialGit(args); };
+  assert.deepEqual(await assertPwaReleaseSource(options), { ref, sha, ciRunId: 101 });
+  assert.deepEqual(commands, [['rev-parse', 'HEAD'], ['rev-parse', '--verify', `${ref}^{commit}`],
+    ['merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main']]);
+  assert.equal(requests[1].pathname, '/repos/example/pwa/actions/workflows/ci-pwa-build.yml/runs');
+  assert.equal(requests[1].searchParams.get('head_sha'), sha);
+  assert.equal(requests[1].searchParams.get('branch'), 'main');
+});
+
+test('임의 실행·보호 없는 태그·잘못된 SHA·main 밖 소스는 Cloudflare 접근 전에 거부한다', async () => {
+  const { options, requests, event } = await pwaSourceFixture();
+  for (const env of [
+    { GITHUB_EVENT_NAME: 'workflow_dispatch' },
+    { GITHUB_REF_PROTECTED: 'false' },
+    { GITHUB_REF: 'refs/heads/main' },
+    { GITHUB_SHA: 'b'.repeat(40) },
+  ]) await assert.rejects(assertPwaReleaseSource({ ...options, env: { ...options.env, ...env } }));
+  const git = args => {
+    if (args[0] === 'merge-base') throw new Error('not an ancestor');
+    return options.git(args);
+  };
+  await assert.rejects(assertPwaReleaseSource({ ...options, git }), /origin\/main/);
+  await writeFile(options.env.GITHUB_EVENT_PATH, JSON.stringify({ ...event, created: false }));
+  await assert.rejects(assertPwaReleaseSource(options), /새 릴리스 태그/);
+  await writeFile(options.env.GITHUB_EVENT_PATH, JSON.stringify(event));
+  await put(options.root, 'pwa/package-lock.json', '{"version":"1.2.4"}');
+  await assert.rejects(assertPwaReleaseSource(options), /버전이 일치/);
+  assert.deepEqual(requests, []);
+});
+
+test('main 보호가 없거나 다른 소스·실행·실패 CI만 있으면 운영 PWA 배포를 막는다', async () => {
+  const { options, fetchFixture, ci } = await pwaSourceFixture();
+  await assert.rejects(assertPwaReleaseSource({ ...options, fetchImpl: fetchFixture({ rules: [{ type: 'deletion' }] }) }), /main 삭제 및 강제 푸시/);
+  for (const change of [{ head_sha: 'b'.repeat(40) }, { head_branch: 'feature' }, { event: 'pull_request' }, { conclusion: 'failure' }, { status: 'in_progress' }]) {
+    await assert.rejects(assertPwaReleaseSource({ ...options, fetchImpl: fetchFixture({ runs: [{ ...ci, ...change }] }) }), /같은 커밋의 main/);
+  }
 });
 
 test('Worker 공유 analytics 소스도 검사 지문에 포함한다', async () => {
