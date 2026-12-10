@@ -23,8 +23,8 @@ export default function PandaAdultArm({ side, id, skinId, outline, fill, greetin
     const bend = createPandaArmBend(outline, joint, PANDA_ADULT_ELBOW, PANDA_ADULT_WRIST);
     let frame, previousElbow, previousWrist;
     const draw = () => {
-      const elbowRotation = getComputedStyle(elbow).transform;
-      const wristRotation = getComputedStyle(wrist).transform;
+      const elbowRotation = window.getComputedStyle(elbow).transform;
+      const wristRotation = window.getComputedStyle(wrist).transform;
       if (elbowRotation !== previousElbow || wristRotation !== previousWrist) {
         previousElbow = elbowRotation;
         previousWrist = wristRotation;
