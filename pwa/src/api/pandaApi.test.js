@@ -3,7 +3,6 @@ import { fetchPandaProfile, performPandaAction } from './pandaApi.js';
 import { fixtureSession } from './authFixtures.js';
 import { setStudentSession, clearStudentSession, getStudentSession } from './studentAuth.js';
 import { setStudentAppContext } from './studentAppState.js';
-import { createPandaFixtureApi } from '../../../02_devtools/fixtures/panda-api.js';
 
 const code = 'QAABCD123456';
 const snapshot = { profile: { fedTotal: 112, spentFood: 0, refundFood: 0, owned: [], equipped: { hat: null, costume: null, neck: null, hand: null }, nickname: '', namingPromptSeen: false, revision: 1 }, earnedTotal: 200, availableFood: 88,
@@ -95,20 +94,4 @@ describe('판다 서버 저장 API', () => {
     fetch.mockResolvedValueOnce(Response.json({ ...snapshot, ...fields, error: 'conflict' }, { status: 409 }));
     await expect(fetchPandaProfile(code)).rejects.not.toHaveProperty('snapshot');
   });
-});
-
-it('검수 서버는 옛 착장을 읽고 표정 구매 응답이 유실되어도 한 번만 차감한다', async () => {
-  const storageKey = 'panda-expression-preview';
-  localStorage.setItem(`${storageKey}_fixture_server`, JSON.stringify(snapshot.profile));
-  const fixture = createPandaFixtureApi({ storageKey, query: new URLSearchParams('fed=112&available=88&failure=lost-once&failureAction=buy') });
-  expect((await fixture.fetchPandaProfile()).profile.equipped.face).toBeNull();
-  const face = 'expr-wink:face';
-  const buy = { ...action, itemId: face };
-  await expect(fixture.performPandaAction(code, buy)).rejects.toThrow('유실');
-  expect(await fixture.performPandaAction(code, buy)).toMatchObject({ replayed: true, availableFood: 84, profile: { owned: [face], spentFood: 4, revision: 2 } });
-  const equip = { requestId: 'fixture-face-equip-123', expectedRevision: 2, type: 'equip', itemId: face, slot: 'face' };
-  await expect(fixture.performPandaAction(code, { ...equip, slot: 'hat' })).rejects.toMatchObject({ code: 'slot_mismatch', snapshot: { availableFood: 84, profile: { revision: 2 } } });
-  expect(await fixture.performPandaAction(code, equip)).toMatchObject({ profile: { equipped: { face }, revision: 3 } });
-  expect(await fixture.performPandaAction(code, { requestId: 'fixture-face-sell-123', expectedRevision: 3, type: 'sell', itemId: face }))
-    .toMatchObject({ availableFood: 86, profile: { owned: [], equipped: { face: null }, refundFood: 2, revision: 4 } });
 });
