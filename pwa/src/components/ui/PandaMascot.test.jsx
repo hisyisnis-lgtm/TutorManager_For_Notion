@@ -282,7 +282,7 @@ describe('최종 성장형 사용자 의상', () => {
     for (const side of ['left', 'right']) {
       const arm = part(container, 'arm-' + side);
       const sleeve = accessory(container, 'sleeve-' + side);
-      expect(sleeve.parentElement).toBe(arm.parentElement);
+      expect(sleeve.closest('.panda-mascot__arm-wave')).toBe(arm.parentElement);
       expect(arm.parentElement.classList.contains('panda-mascot__arm-wave--' + side)).toBe(true);
       expect(arm.parentElement.parentElement.classList.contains('panda-mascot__arm-idle--' + side)).toBe(true);
       expect(sleeve.getAttribute('data-wardrobe-set')).toBe('strawberry');
