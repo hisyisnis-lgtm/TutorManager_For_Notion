@@ -1,7 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef } from 'react';
 import { cn } from '@/lib/utils';
-import { PANDA_MOTION_DURATION, PANDA_STAGE_LABELS } from '../../constants/pandaMascot.js';
-import { createPandaArmMorph } from '../../constants/pandaArmMorph.js';
+import { PANDA_ADULT_ARM_JOINTS, PANDA_MOTION_DURATION, PANDA_STAGE_LABELS } from '../../constants/pandaMascot.js';
 import usePandaAmbientMotion from '../../hooks/usePandaAmbientMotion.js';
 import PandaGrowthArtwork from './PandaGrowthArtwork.jsx';
 import { normalizePandaWardrobe } from './PandaWardrobeArtwork.jsx';
@@ -11,24 +10,12 @@ import './PandaAmbientMotion.css';
 
 // User artwork shares a canvas but has different crown heights.
 const HAND_OFFSET_Y = [130, 230, 215, 210, 90, 0];
-// The shoulder stays inside the original arm/torso overlap. Bind angles are
-// measured from that joint to the original rounded palm, not the SVG bbox.
+// Keep the authored idle pivots for the growing panda.
 const GREETING_JOINTS = {
   1: { x: 715, y: 868, bind: -32.1099 },
   3: { x: 735, y: 891, bind: -28.0255 },
   4: { x: 752, y: 854, bind: -26.8892 },
-  5: { x: 730, y: 760, bind: -26.7316 },
-  left: { x: 520, y: 760, bind: 26.7625 },
 };
-// Anchor clothed arms where the sleeve meets the bodice, above the bare-arm pivot.
-const FITTED_GREETING_JOINTS = {
-  right: { x: 738, y: 716, bind: -24 },
-  left: { x: 512, y: 716, bind: 24 },
-};
-const GREETING_DURATION = 1800;
-const smoothStep = value => { const t = Math.max(0, Math.min(1, value)); return t * t * (3 - 2 * t); };
-// Both shape turns happen while the arm travels, never after it reaches idle.
-const greetingShapeProgress = elapsed => smoothStep((elapsed - 116) / 200) * (1 - smoothStep((elapsed - 1466) / 200));
 
 /** 사용자 SVG의 도형·겹침 순서를 보존하고 별도 그룹에만 동작을 적용한다. */
 export default function PandaMascot({
@@ -43,13 +30,10 @@ export default function PandaMascot({
   const activeWardrobe = stageIndex === 5 ? normalizePandaWardrobe(wardrobe) : null;
   const scheduledAmbientMotion = usePandaAmbientMotion(ambient && stageIndex > 0 && activeMotion === 'idle', stageIndex, activeWardrobe?.hand);
   const ambientMotion = scheduledAmbientMotion === 'greeting' && stageIndex !== 5 ? null : scheduledAmbientMotion;
-  const greeting = ambientMotion === 'greeting';
   // The bottle uses both arms. Other growing stages hold their prop on the left;
   // adult hand accessories use the right arm, so wave with its free left arm.
   const waveSide = stageIndex === 2 ? 'none' : activeWardrobe?.hand ? 'left' : 'right';
-  const fittedWave = Boolean(activeWardrobe?.costume);
-  const waveJoint = fittedWave ? FITTED_GREETING_JOINTS[waveSide]
-    : waveSide === 'left' ? GREETING_JOINTS.left : GREETING_JOINTS[stageIndex];
+  const waveJoint = stageIndex === 5 ? PANDA_ADULT_ARM_JOINTS[waveSide] : GREETING_JOINTS[stageIndex];
 
   useLayoutEffect(() => {
     // The greeting arm uses its fixed shoulder for idle as well. Keep the other
@@ -62,34 +46,6 @@ export default function PandaMascot({
       arm.style.transformOrigin = `${box.x + box.width / 2}px ${box.y + box.height * .12}px`;
     }
   }, [stageIndex]);
-
-  useLayoutEffect(() => {
-    // Only bare arms change silhouette. A fitted sleeve and the arm rotate as one.
-    if (!greeting || !waveJoint || fittedWave) return undefined;
-    const wave = svgRef.current?.querySelector('.panda-mascot__arm-wave--' + waveSide);
-    if (!wave) return undefined;
-    const options = { shoulder: { x: waveJoint.x, y: waveJoint.y }, normalizeAngle: -waveJoint.bind };
-    const curves = [...wave.querySelectorAll('[data-part="arm-' + waveSide + '"] path')].map(node => {
-      const original = node.getAttribute('d');
-      return { node, original, morph: createPandaArmMorph(original, options) };
-    });
-    let frame;
-    const started = performance.now();
-    const draw = () => {
-      const animation = wave.getAnimations?.().find(item => item.animationName === 'panda-mascot-wave');
-      const elapsed = animation?.currentTime ?? performance.now() - started;
-      const progress = greetingShapeProgress(elapsed);
-      for (const { node, original, morph } of curves) node.setAttribute('d', progress === 0 ? original : morph.interpolate(progress));
-      wave.dataset.morphProgress = progress.toFixed(3);
-      if (elapsed < GREETING_DURATION) frame = requestAnimationFrame(draw);
-    };
-    draw();
-    return () => {
-      cancelAnimationFrame(frame);
-      curves.forEach(({ node, original }) => node.setAttribute('d', original));
-      delete wave.dataset.morphProgress;
-    };
-  }, [greeting, waveSide, waveJoint, fittedWave]);
 
   useLayoutEffect(() => {
     // Equipping a separated rear hat / hand prop during idle must join the body's
@@ -149,13 +105,12 @@ export default function PandaMascot({
       height={size}
       className={cn('panda-mascot', className)}
       style={{ '--panda-eating-duration': PANDA_MOTION_DURATION.eating + 'ms', '--panda-petting-duration': PANDA_MOTION_DURATION.petting + 'ms',
-        ...(waveJoint ? { '--panda-wave-shoulder': `${waveJoint.x}px ${waveJoint.y}px`, '--panda-arm-bind': waveJoint.bind + 'deg', '--panda-arm-normalize': -waveJoint.bind + 'deg' } : {}), ...style }}
+        ...(waveJoint ? { '--panda-wave-shoulder': `${waveJoint.x}px ${waveJoint.y}px`, '--panda-arm-bind': waveJoint.bind + 'deg' } : {}), ...style }}
       data-stage={stageIndex}
       data-motion={activeMotion}
       data-action-id={actionId}
       data-ambient={ambientMotion || undefined}
       data-wave-side={waveSide}
-      data-wave-mode={fittedWave ? 'rotate' : undefined}
       role={decorative ? undefined : 'img'}
       aria-hidden={decorative ? true : undefined}
       aria-labelledby={decorative ? undefined : prefix + '-title'}

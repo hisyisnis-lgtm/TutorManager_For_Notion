@@ -29,6 +29,12 @@ export const PANDA_PALETTE = Object.freeze({
 
 export const PANDA_MOTION_DURATION = Object.freeze({ eating: 1200, petting: 1100 });
 
+export const PANDA_ADULT_ARM_JOINTS = {
+  right: { x: 738, y: 716, bind: -20.6 },
+  left: { x: 512, y: 716, bind: 20.6 },
+};
+export const PANDA_ADULT_ELBOW = 151;
+
 export const PANDA_STAGE_LABELS = [
   '알',
   '알에서 깨어나는 판다',

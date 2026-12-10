@@ -224,26 +224,23 @@ button.panda-game-panda:active:not(:disabled) > .panda-figure { scale: .96; }
 /* A quiet, occasional greeting is opt-in for the main scene only. Original
    arms keep their sleeves; hand props stay on the non-waving arm. */
 .panda-mascot {
-  --panda-wave-lift: -118deg;
-  --panda-wave-tip: -138deg;
+  --panda-wave-lift: -96deg;
+  --panda-wave-tip: -101deg;
+  --panda-elbow-bend: -20deg;
+  --panda-elbow-open: 2deg;
   --panda-greeting-lean: -2.4deg;
   --panda-greeting-head: -6deg;
 }
 .panda-mascot[data-wave-side='left'] {
-  --panda-wave-lift: 118deg;
-  --panda-wave-tip: 138deg;
+  --panda-wave-lift: 96deg;
+  --panda-wave-tip: 101deg;
+  --panda-elbow-bend: 20deg;
+  --panda-elbow-open: -2deg;
   --panda-greeting-lean: 2.4deg;
   --panda-greeting-head: 6deg;
 }
 .panda-mascot[data-wave-side='none'] { --panda-greeting-head: -1.5deg; }
-.panda-mascot[data-wave-mode='rotate'][data-wave-side='right'] {
-  --panda-wave-lift: -98deg;
-  --panda-wave-tip: -112deg;
-}
-.panda-mascot[data-wave-mode='rotate'][data-wave-side='left'] {
-  --panda-wave-lift: 98deg;
-  --panda-wave-tip: 112deg;
-}
+.panda-mascot__forearm { transform-box: view-box; }
 .panda-mascot[data-stage='4'] .panda-mascot__body-action {
   transform-box: view-box;
   transform-origin: 632.677124px 1123.128052px;
@@ -262,6 +259,10 @@ button.panda-game-panda:active:not(:disabled) > .panda-figure { scale: .96; }
     transform-origin: var(--panda-wave-shoulder);
     animation: panda-mascot-wave 1800ms ease-in-out both;
   }
+  .panda-mascot[data-ambient='greeting'][data-wave-side='right'] .panda-mascot__forearm--right,
+  .panda-mascot[data-ambient='greeting'][data-wave-side='left'] .panda-mascot__forearm--left {
+    animation: panda-mascot-wave-elbow 1800ms ease-in-out both;
+  }
   .panda-mascot[data-ambient='greeting']:is([data-stage='4'], [data-stage='5']) .panda-mascot__body-action {
     animation: panda-mascot-greeting-lean 1800ms ease-in-out both;
   }
@@ -271,11 +272,15 @@ button.panda-game-panda:active:not(:disabled) > .panda-figure { scale: .96; }
   }
 }
 @keyframes panda-mascot-wave {
-  /* The inner action returns to identity while its outer idle keeps flowing.
-     Reflection is a curve morph in the bind frame, never a zero-width scale. */
+  /* The shoulder lifts the upper arm; the elbow provides most of the wave. */
   0%, 100% { transform: rotate(0deg); }
   24%, 44%, 64% { transform: rotate(calc(var(--panda-wave-lift) - var(--panda-arm-bind))); }
   34%, 54%, 74% { transform: rotate(calc(var(--panda-wave-tip) - var(--panda-arm-bind))); }
+}
+@keyframes panda-mascot-wave-elbow {
+  0%, 14%, 100% { transform: rotate(0deg); }
+  24%, 44%, 64% { transform: rotate(var(--panda-elbow-bend)); }
+  34%, 54%, 74% { transform: rotate(var(--panda-elbow-open)); }
 }
 @keyframes panda-mascot-greeting-head {
   0%, 100% { transform: rotate(0); }
