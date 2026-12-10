@@ -1,4 +1,4 @@
-import { applyPandaAction, newPandaProfile, pandaAvailable, pandaError, parsePandaProfile } from './pandaRules.js';
+import { applyPandaAction, newPandaProfile, pandaAvailable, pandaError, parsePandaProfile, serializePandaProfile } from './pandaRules.js';
 
 const TRANSITION_VERSION = 1;
 
@@ -47,7 +47,7 @@ export async function getPandaProfile(db, studentId, earnedTotal) {
       transition_notice_seen = CASE WHEN transition_version = 0 THEN 0 ELSE transition_notice_seen END,
       transition_version = excluded.transition_version
     WHERE transition_version IN (0, ?)`)
-    .bind(studentId, JSON.stringify(newPandaProfile()), earnedTotal, now, now,
+    .bind(studentId, serializePandaProfile(newPandaProfile()), earnedTotal, now, now,
       TRANSITION_VERSION, now, earnedTotal, TRANSITION_VERSION).run();
   return parseRow(await readRow(db, studentId));
 }
@@ -86,7 +86,7 @@ export async function performPandaAction(db, studentId, earnedTotal, action) {
       transition_notice_seen = MAX(transition_notice_seen, ?), last_request_id = ?, updated_at = ?
       WHERE student_id = ? AND revision = ? AND transition_version = ?
       AND NOT EXISTS (SELECT 1 FROM student_panda_actions WHERE student_id = ? AND request_id = ?)`)
-      .bind(JSON.stringify(next), action.type === 'dismiss-transition' ? 1 : 0, action.requestId, now,
+      .bind(serializePandaProfile(next), action.type === 'dismiss-transition' ? 1 : 0, action.requestId, now,
         studentId, revision, TRANSITION_VERSION, studentId, action.requestId),
     db.prepare(`INSERT INTO student_panda_actions (student_id, request_id, action_json, profile, revision, earned_total, created_at, transition_version)
       SELECT student_id, ?, ?, profile, revision, earned_total, ?, transition_version FROM student_panda_profiles

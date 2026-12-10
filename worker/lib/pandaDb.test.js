@@ -15,9 +15,10 @@ afterEach(() => local.close());
 
 describe('판다 서버 원장과 원자적 요청', () => {
   it('클라이언트·서버는 같은 상품·가격·슬롯·성장 경계 계약을 해석한다', () => {
-    expect(PANDA_ITEMS).toHaveLength(12);
-    expect(PANDA_PRICES).toEqual({ neck: 4, hat: 6, hand: 6, costume: 8 });
-    expect(Object.values(PANDA_PRICES).reduce((sum, price) => sum + price, 0)).toBe(24);
+    expect(PANDA_ITEMS).toHaveLength(catalog.sets.length * 4 + catalog.expressions.length);
+    expect(PANDA_PRICES).toEqual({ neck: 4, hat: 6, hand: 6, costume: 8, face: 4 });
+    expect(PANDA_PRICES.hat + PANDA_PRICES.costume + PANDA_PRICES.neck + PANDA_PRICES.hand).toBe(24);
+    expect(PANDA_ITEMS.filter(id => id.endsWith(':face'))).toEqual(catalog.expressions.map(({ id }) => `${id}:face`));
     expect([...PANDA_ITEMS].sort()).toEqual(PANDA_WARDROBE_ITEMS.map(item => item.id).sort());
     expect(PANDA_SLOTS).toEqual(catalog.slots.map(slot => slot.id));
     for (const id of PANDA_ITEMS) {
@@ -27,7 +28,7 @@ describe('판다 서버 원장과 원자적 요청', () => {
       expect(pandaLevel(item.minFed)).toBe(item.level);
       expect(pandaLevel(item.minFed - 1)).toBe(item.level - 1);
     }
-    const boundaries = [...catalog.growth.thresholds, ...catalog.sets.map(set => set.minFed)];
+    const boundaries = [...catalog.growth.thresholds, ...[...catalog.sets, ...catalog.expressions].map(set => set.minFed)];
     for (const boundary of boundaries) for (const offset of [-1, 0, 1, catalog.growth.foodPerAdultLevel]) {
       const fed = Math.max(0, boundary + offset);
       expect(pandaLevel(fed)).toBe(getPandaLevelInfo(fed).level);
@@ -62,6 +63,56 @@ describe('판다 서버 원장과 원자적 요청', () => {
     await expect(send(command('equip', { slot: 'neck', itemId: 'gardener:hat' }, 2), 118)).rejects.toMatchObject({ code: 'slot_mismatch' });
     await expect(send(command('feed', { count: 1 }, 2), 118)).rejects.toMatchObject({ code: 'insufficient_food' });
     await expect(send(command('buy', { itemId: 'gardener:hat' }, 2), 118)).rejects.toMatchObject({ code: 'already_owned' });
+  });
+
+  it('잘 자요 코스튬은 Lv.9부터 구매하고 착용할 수 있다', async () => {
+    await feedTo(231, 240);
+    await expect(send(command('buy', { itemId: 'sleepy:costume' }, 1), 240)).rejects.toMatchObject({ code: 'level_locked' });
+    await send(command('feed', { count: 1 }, 1), 240);
+    const bought = await send(command('buy', { itemId: 'sleepy:costume' }, 2), 240);
+    expect(bought).toMatchObject({ availableFood: 0, profile: { fedTotal: 232, spentFood: 8, owned: ['sleepy:costume'] } });
+    const equipped = await send(command('equip', { slot: 'costume', itemId: 'sleepy:costume' }, 3), 240);
+    expect(equipped.profile.equipped.costume).toBe('sleepy:costume');
+  });
+
+  it('기본 거래는 기존 네 슬롯 저장 형식을 유지하고 읽기 응답에서만 기본 표정을 복원한다', async () => {
+    const read = () => JSON.parse(local.sqlite.prepare('SELECT profile FROM student_panda_profiles WHERE student_id = ?').get(student).profile);
+    const first = await getPandaProfile(local.db, student, 200);
+    expect(first.profile.equipped).toEqual({ hat: null, costume: null, neck: null, hand: null, face: null });
+    expect(read().equipped).toEqual({ hat: null, costume: null, neck: null, hand: null });
+    await feedTo();
+    await send(command('buy', { itemId: 'gardener:hat' }, 1));
+    await send(command('equip', { slot: 'hat', itemId: 'gardener:hat' }, 2));
+    const legacy = read();
+    expect(legacy.equipped).toEqual({ hat: 'gardener:hat', costume: null, neck: null, hand: null });
+
+    const snapshot = await getPandaProfile(local.db, student, 200);
+    expect(snapshot.profile).toEqual({ ...legacy, equipped: { ...legacy.equipped, face: null }, revision: 3 });
+    expect(read()).toEqual(legacy);
+    await send(command('feed', { count: 1 }, 3));
+    expect(read()).toEqual({ ...legacy, fedTotal: 113 });
+  });
+
+  it('표정은 성체에서만 4개로 구매하고 표정 슬롯에 장착하며 판매 시 2개를 반환한다', async () => {
+    const itemId = 'expr-wink:face';
+    expect(PandaActionSchema.safeParse(command('buy', { itemId: 'gardener:face' })).success).toBe(false);
+    expect(PandaActionSchema.safeParse(command('buy', { itemId: 'expr-wink:hat' })).success).toBe(false);
+    await feedTo(111, 116);
+    await expect(send(command('buy', { itemId }, 1), 116)).rejects.toMatchObject({ code: 'level_locked' });
+    await send(command('feed', { count: 1 }, 1), 116);
+    await expect(send(command('equip', { slot: 'face', itemId }, 2), 116)).rejects.toMatchObject({ code: 'not_owned' });
+    expect(await send(command('buy', { itemId }, 2), 116)).toMatchObject({
+      availableFood: 0, profile: { owned: [itemId], purchasePrices: { [itemId]: 4 } },
+    });
+    const stored = () => JSON.parse(local.sqlite.prepare('SELECT profile FROM student_panda_profiles WHERE student_id = ?').get(student).profile);
+    expect(stored().equipped).toHaveProperty('face', null);
+    await expect(send(command('equip', { slot: 'hat', itemId }, 3), 116)).rejects.toMatchObject({ code: 'slot_mismatch' });
+    await send(command('equip', { slot: 'face', itemId }, 3), 116);
+    expect((await getPandaProfile(local.db, student, 116)).profile.equipped.face).toBe(itemId);
+    expect(await send(command('sell', { itemId }, 4), 116)).toMatchObject({
+      availableFood: 2, profile: { owned: [], purchasePrices: {}, equipped: { face: null }, refundFood: 2, revision: 5 },
+    });
+    expect(stored().equipped).not.toHaveProperty('face');
   });
 
   it('같은 요청은 나중에 재전송해도 재차 차감하지 않고 최신 상태를 반환한다', async () => {

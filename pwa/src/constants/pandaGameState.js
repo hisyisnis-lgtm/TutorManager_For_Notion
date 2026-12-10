@@ -21,6 +21,8 @@ export function isValidPandaGameProfile(value, { requireVersion = true } = {}) {
   const slots = PANDA_WARDROBE_SLOTS.map(slot => slot.id);
   if (Object.keys(value.equipped).some(slot => !slots.includes(slot))) return false;
   for (const slot of slots) {
+    // 저장된 v2 기록과 이전 Worker 응답은 표정 부위가 없을 수 있다.
+    if (slot === 'face' && !Object.hasOwn(value.equipped, slot)) continue;
     const id = value.equipped[slot], item = getPandaItem(id);
     if (id !== null && (!item || !value.owned.includes(id) || item.slot !== slot || value.fedTotal < item.minFed)) return false;
   }

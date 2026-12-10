@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import PandaPage from './PandaPage.jsx';
+import { PANDA_WARDROBE_NOTICE_VERSION, pandaUpdateNoticeKey } from '../utils/pandaUpdateNotice.js';
 
 const fixture = vi.hoisted(() => ({ token: 'STUDENTAAAA1', navigate: vi.fn(), fetchStudent: vi.fn() }));
 vi.mock('react-router-dom', () => ({ useParams: () => ({ studentToken: fixture.token }), useNavigate: () => fixture.navigate }));
@@ -14,10 +15,28 @@ vi.mock('../components/ui/PandaMascot.jsx', () => ({ default: () => <span /> }))
 beforeEach(() => {
   fixture.token = 'STUDENTAAAA1'; fixture.fetchStudent.mockReset(); fixture.navigate.mockReset();
   vi.stubGlobal('matchMedia', vi.fn(query => ({ media: query, matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  localStorage.setItem(pandaUpdateNoticeKey(undefined, PANDA_WARDROBE_NOTICE_VERSION), '1');
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 describe('랴오랴오 페이지의 학생 조회', () => {
+  it('꾸미기 공지를 첫 진입에서만 표시하고 학생 정보 없이 확인 여부를 저장한다', async () => {
+    const key = pandaUpdateNoticeKey(undefined, PANDA_WARDROBE_NOTICE_VERSION);
+    localStorage.removeItem(key);
+    fixture.fetchStudent.mockResolvedValue({ sharedAt: '2026-09-01', completedMinutes: 30 });
+    const first = render(<PandaPage />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const notice = await screen.findByRole('dialog', { name: '랴오랴오 옷장에 새 옷이 왔어요!' });
+    expect(notice).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '알겠어요', exact: true }));
+    expect(localStorage.getItem(key)).toBe('1');
+    expect(localStorage.getItem(pandaUpdateNoticeKey(fixture.token))).toBeNull();
+    first.unmount();
+    render(<PandaPage />);
+    await screen.findByTestId('game');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('이전 학생의 늦은 응답이 현재 학생과 먹이를 덮어쓰지 않는다', async () => {
     let resolveFirst;
     fixture.fetchStudent.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
@@ -35,6 +54,7 @@ describe('랴오랴오 페이지의 학생 조회', () => {
     vi.spyOn(window.Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('storage blocked'); });
     render(<PandaPage />);
     await waitFor(() => expect(screen.getByTestId('game')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '알겠어요', exact: true }));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '도움말' }));

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1254" height="1254">
+  <defs>
+    <linearGradient id="chef-tie" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#CB685B"/>
+      <stop offset="1" stop-color="#A84943"/>
+    </linearGradient>
+  </defs>
+  <g id="ll-neck">
+    <path fill="#AC4D47" d="M462 719c49-18 112 19 163 18 62 0 111-32 162-15 13 4 15 20 6 31-35 42-104 53-168 53-63 0-130-13-168-53-9-10-8-28 5-34Z"/>
+    <path fill="url(#chef-tie)" d="M614 776c-42-4-76 28-83 59-3 12 1 23 13 23 35 0 67-26 86-56Z"/>
+    <path fill="url(#chef-tie)" d="M636 776c42-4 76 28 83 59 3 12-1 23-13 23-35 0-67-26-86-56Z"/>
+    <ellipse fill="#CD6A5D" cx="625" cy="782" rx="42" ry="34"/>
+  </g>
+</svg>

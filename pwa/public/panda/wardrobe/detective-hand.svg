@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1254" height="1254">
+  <defs>
+    <linearGradient id="detective-brass" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#E4C07A"/>
+      <stop offset="1" stop-color="#AF7F3F"/>
+    </linearGradient>
+    <linearGradient id="detective-glass" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#E1F2F7"/>
+      <stop offset="1" stop-color="#91BDD1"/>
+    </linearGradient>
+  </defs>
+  <g id="ll-hand">
+    <g transform="translate(-18 0)">
+      <path fill="#776147" d="m888 891 27 18-53 83c-7 12-21 15-32 8-10-7-13-21-6-31Z"/>
+      <path fill="#AE8143" d="m874 907 25 17-11 16-26-17Z"/>
+      <circle fill="url(#detective-brass)" cx="938" cy="855" r="72"/>
+      <circle fill="url(#detective-glass)" cx="938" cy="855" r="54"/>
+      <path fill="#EDF8FB" d="M903 842c5-16 16-25 29-28 9-2 13 1 13 6 0 5-5 9-10 11-10 4-15 8-19 16-5 8-17 6-13-5Z"/>
+    </g>
+  </g>
+</svg>

@@ -2,9 +2,17 @@ import { z } from 'zod';
 import catalog from '../../03_data/panda/wardrobe.json' with { type: 'json' };
 
 export const PANDA_PRICES = Object.freeze(Object.fromEntries(catalog.slots.map(({ id, price }) => [id, price])));
-export const PANDA_SET_LEVELS = Object.freeze(Object.fromEntries(catalog.sets.map(({ id, level }) => [id, level])));
+const expressions = catalog.expressions ?? [];
+export const PANDA_SET_LEVELS = Object.freeze(Object.fromEntries([...catalog.sets, ...expressions].map(({ id, level }) => [id, level])));
 export const PANDA_SLOTS = Object.freeze(catalog.slots.map(({ id }) => id));
-export const PANDA_ITEMS = Object.freeze(Object.keys(PANDA_SET_LEVELS).flatMap(set => PANDA_SLOTS.map(slot => `${set}:${slot}`)));
+const costumeSlots = PANDA_SLOTS.filter(slot => slot !== 'face');
+export const PANDA_ITEMS = Object.freeze([
+  ...catalog.sets.flatMap(({ id }) => costumeSlots.map(slot => `${id}:${slot}`)),
+  ...expressions.map(({ id }) => `${id}:face`),
+]);
+const legacySlots = ['hat', 'costume', 'neck', 'hand'];
+const legacyItems = new Set(['gardener', 'strawberry', 'reader']
+  .flatMap(set => legacySlots.map(slot => `${set}:${slot}`)));
 const adultFed = catalog.growth.thresholds[catalog.growth.adultLevel - 1];
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const itemId = z.enum(PANDA_ITEMS);
@@ -14,7 +22,9 @@ const nickname = z.string().refine(value => !/[\u0000-\u001f\u007f-\u009f]/u.tes
 const profileSchema = z.object({
   fedTotal: count, spentFood: count, refundFood: count,
   owned: z.array(itemId).max(PANDA_ITEMS.length),
-  equipped: z.object(Object.fromEntries(PANDA_SLOTS.map(key => [key, itemId.nullable()]))).strict(),
+  // Saved profiles from before expressions have the four original slots.
+  equipped: z.object(Object.fromEntries(PANDA_SLOTS.map(key =>
+    [key, key === 'face' ? itemId.nullable().default(null) : itemId.nullable()]))).strict(),
   purchasePrices: z.partialRecord(itemId, count).optional(),
   nickname, namingPromptSeen: z.boolean(),
 }).strict();
@@ -36,6 +46,22 @@ export function pandaLevel(fedTotal) {
 export function newPandaProfile() {
   return { fedTotal: 0, spentFood: 0, refundFood: 0, owned: [],
     equipped: Object.fromEntries(PANDA_SLOTS.map(key => [key, null])), purchasePrices: {}, nickname: '', namingPromptSeen: false };
+}
+
+export function legacyPandaProfile(profile) {
+  const owned = profile.owned.filter(id => legacyItems.has(id));
+  const equipped = Object.fromEntries(legacySlots.map(slot => {
+    const id = profile.equipped[slot];
+    return [slot, legacyItems.has(id) ? id : null];
+  }));
+  const purchasePrices = Object.fromEntries(owned.map(id => [id, profile.purchasePrices[id]]));
+  return { ...profile, owned, equipped, purchasePrices };
+}
+
+export function serializePandaProfile(profile) {
+  // Keep profiles with only original items readable by the previous Worker.
+  const useLegacyShape = profile.equipped.face === null && profile.owned.every(id => legacyItems.has(id));
+  return JSON.stringify(useLegacyShape ? legacyPandaProfile(profile) : profile);
 }
 
 export function parsePandaProfile(input) {

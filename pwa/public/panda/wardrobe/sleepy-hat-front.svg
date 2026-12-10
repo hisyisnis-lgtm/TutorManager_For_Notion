@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1254" height="1254">
+  <defs>
+    <linearGradient id="cap-fabric" gradientUnits="userSpaceOnUse" x1="536" y1="156" x2="936" y2="386">
+      <stop offset="0" stop-color="#AB9ECD"/>
+      <stop offset=".59" stop-color="#9587BB"/>
+      <stop offset="1" stop-color="#8072AA"/>
+    </linearGradient>
+    <linearGradient id="cap-band" x1=".35" y1="0" x2=".55" y2="1">
+      <stop offset="0" stop-color="#F1EDF8"/>
+      <stop offset="1" stop-color="#DFD5EE"/>
+    </linearGradient>
+    <radialGradient id="cap-pom" cx=".35" cy=".26" r=".82">
+      <stop offset="0" stop-color="#FFF8EC"/>
+      <stop offset="1" stop-color="#E2CFB1"/>
+    </radialGradient>
+  </defs>
+  <g id="ll-hat-front">
+    <circle cx="962" cy="413" r="33" fill="url(#cap-pom)"/>
+    <path fill="url(#cap-fabric)"
+      d="M415 349 C428 273 468 204 529 173 C577 149 641 145 695 159 C775 180 860 199 922 255 C965 288 975 342 977 377 C985 394 974 407 955 405 C933 403 917 393 904 382 C884 366 861 355 838 350 C789 322 712 302 625 301 C538 300 461 320 415 349 Z"/>
+    <path fill="url(#cap-band)"
+      d="M414 347 C437 310 522 269 625 269 C722 269 811 307 837 347 C851 357 861 372 854 382 C849 389 842 389 836 384 C790 347 707 326 625 326 C540 326 460 349 414 385 C408 390 400 388 396 382 C390 371 400 357 414 347 Z"/>
+  </g>
+</svg>

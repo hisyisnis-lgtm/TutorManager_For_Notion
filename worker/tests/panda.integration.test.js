@@ -12,9 +12,10 @@ const STUDENT_DB = '314838fa-f2a6-8143-a6c7-e59c50f3bbdb', CLASS_DB = '314838fa-
 const SECRET = 'isolated-panda-test-secret';
 let local, env, token, calls, classes, props, upstream, sequence, sameStudentForOtherCode, studentQueries;
 const ctx = { waitUntil: promise => promise.catch(() => {}) };
-const send = ({ code = CODE, auth = token, action, method = action ? 'POST' : 'GET', rawBody } = {}) => {
+const send = ({ code = CODE, auth = token, action, method = action ? 'POST' : 'GET', rawBody, wardrobeVersion } = {}) => {
   studentQueries = 0;
-  return worker.fetch(new Request(`https://worker.fixture.invalid/personal/student/${code}/panda${action || rawBody ? '/action' : ''}`, {
+  const query = wardrobeVersion ? `?wardrobeVersion=${encodeURIComponent(wardrobeVersion)}` : '';
+  return worker.fetch(new Request(`https://worker.fixture.invalid/personal/student/${code}/panda${action || rawBody ? '/action' : ''}${query}`, {
   method, headers: { Origin: 'http://localhost:5173', ...(auth ? { Authorization: `Bearer ${auth}` } : {}), ...(action || rawBody ? { 'Content-Type': 'application/json' } : {}) },
   ...(action || rawBody ? { body: rawBody || JSON.stringify(action) } : {}),
 }), env, ctx);
@@ -250,6 +251,56 @@ describe('학생 판다 API 인증과 서버 원장', () => {
       expect(await (await send({ action: buy })).json()).toEqual(purchased);
     }
     expect(await (await send()).json()).toMatchObject({ availableFood: 64, profile: { spentFood: 24, revision: 5 } });
+  });
+
+  it('신규 표정·코스튬 거래와 기존 운영 앱의 세 세트 응답이 같은 원장을 공유한다', async () => {
+    classes = [classRow('class-1', '2026-01-02', 12000)];
+    const full = fields => send({ ...fields, wardrobeVersion: 2 });
+    const otherDevice = await syntheticStudentSession(env, STUDENT_ID, SYNTHETIC_STUDENT_PHONE, CODE);
+    const face = 'expr-wink:face', hat = 'raincoat:hat', hand = 'sleepy:hand', costume = 'gardener:costume';
+    const buyFace = action('buy', { itemId: face }, 3);
+    for (const change of [
+      action('feed', { count: 272 }),
+      action('buy', { itemId: costume }, 1),
+      action('equip', { slot: 'costume', itemId: costume }, 2),
+      buyFace,
+      action('equip', { slot: 'face', itemId: face }, 4),
+      action('buy', { itemId: hat }, 5),
+      action('equip', { slot: 'hat', itemId: hat }, 6),
+      action('buy', { itemId: hand }, 7),
+      action('equip', { slot: 'hand', itemId: hand }, 8),
+    ]) {
+      expect((await full({ action: change })).status).toBe(200);
+    }
+
+    const current = await (await full({ auth: otherDevice })).json();
+    expect(current).toMatchObject({ earnedTotal: 400, availableFood: 104,
+      profile: { revision: 9, spentFood: 24, purchasePrices: { [face]: 4, [hat]: 6, [hand]: 6, [costume]: 8 },
+        equipped: { face, hat, hand, costume } } });
+    expect(await (await send()).json()).toEqual({
+      ...current,
+      profile: { ...current.profile, owned: [costume], purchasePrices: { [costume]: 8 },
+        equipped: { hat: null, costume, neck: null, hand: null } },
+    });
+
+    const conflict = await send({ action: action('feed', { count: 1 }, 8) });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toMatchObject({ code: 'revision_conflict', availableFood: 104, profile: {
+      revision: 9, owned: [costume], equipped: { hat: null, costume, neck: null, hand: null },
+    } });
+    expect((await send({ action: action('feed', { count: 1 }, 9) })).status).toBe(200);
+    expect(await (await full({ action: buyFace })).json()).toMatchObject({ availableFood: 103, profile: {
+      revision: 10, spentFood: 24, equipped: { face, hat, hand, costume },
+    } });
+
+    const sold = await full({ action: action('sell', { itemId: face }, 10), auth: otherDevice });
+    expect(sold.status).toBe(200);
+    const soldSnapshot = await sold.json();
+    expect(soldSnapshot).toMatchObject({ availableFood: 105, profile: {
+      revision: 11, refundFood: 2, equipped: { face: null, hat, hand, costume },
+    } });
+    expect(soldSnapshot.profile.owned).not.toContain(face);
+    expect(soldSnapshot.profile.purchasePrices).not.toHaveProperty(face);
   });
 
   it('최종 성장 전의 이름 변경과 안내 확인은 직접 API 요청도 저장하지 않는다', async () => {

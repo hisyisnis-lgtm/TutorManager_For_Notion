@@ -20,7 +20,7 @@ export function isValidPandaSnapshot(data) {
 export function readPandaServerCache(storageKey) {
   try {
     const cached = JSON.parse(getStudentAppStorage(storageKey).getItem(getPandaServerCacheKey(storageKey)));
-    return isValidPandaSnapshot(cached) ? cached : null;
+    return isValidPandaSnapshot(cached) ? { ...cached, profile: normalizePandaGameProfile(cached.profile) } : null;
   } catch { return null; }
 }
 

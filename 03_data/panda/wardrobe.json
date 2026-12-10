@@ -44,6 +44,177 @@
       "minFed": 192,
       "rarity": "common",
       "sourceFile": "랴오랴오_포근한독서.ai"
+    },
+    {
+      "id": "sleepy",
+      "planId": "S04",
+      "name": "잘 자요",
+      "level": 9,
+      "minFed": 232,
+      "rarity": "common",
+      "sourceFile": "liaoliao-sleepy-nano-banana.png"
+    },
+    {
+      "id": "raincoat",
+      "planId": "S05",
+      "name": "노란 빗방울",
+      "level": 10,
+      "minFed": 272,
+      "rarity": "common",
+      "sourceFile": "S05.png"
+    },
+    {
+      "id": "baker",
+      "planId": "S06",
+      "name": "아침 베이커리",
+      "level": 11,
+      "minFed": 312,
+      "rarity": "common",
+      "sourceFile": "S06.png"
+    },
+    {
+      "id": "painter",
+      "planId": "S07",
+      "name": "숲속 화가",
+      "level": 12,
+      "minFed": 352,
+      "rarity": "uncommon",
+      "sourceFile": "S07.png"
+    },
+    {
+      "id": "detective",
+      "planId": "S08",
+      "name": "꼬마 탐정",
+      "level": 14,
+      "minFed": 432,
+      "rarity": "uncommon",
+      "sourceFile": "S08.png"
+    },
+    {
+      "id": "chef",
+      "planId": "S09",
+      "name": "별 셰프",
+      "level": 16,
+      "minFed": 512,
+      "rarity": "uncommon",
+      "sourceFile": "S09.png"
+    },
+    {
+      "id": "postman",
+      "planId": "S10",
+      "name": "마음 우체부",
+      "level": 18,
+      "minFed": 592,
+      "rarity": "uncommon",
+      "sourceFile": "S10.png"
+    },
+    {
+      "id": "musician",
+      "planId": "S11",
+      "name": "거리의 음악가",
+      "level": 20,
+      "minFed": 672,
+      "rarity": "uncommon",
+      "sourceFile": "S11.png"
+    },
+    {
+      "id": "railway",
+      "planId": "S12",
+      "name": "기차 여행가",
+      "level": 22,
+      "minFed": 752,
+      "rarity": "uncommon",
+      "sourceFile": "S12.png"
+    },
+    {
+      "id": "explorer",
+      "planId": "S13",
+      "name": "숲의 탐험대",
+      "level": 24,
+      "minFed": 832,
+      "rarity": "rare",
+      "sourceFile": "S13.png"
+    },
+    {
+      "id": "captain",
+      "planId": "S14",
+      "name": "푸른 바다 선장",
+      "level": 26,
+      "minFed": 912,
+      "rarity": "rare",
+      "sourceFile": "S14.png"
+    }
+  ],
+  "expressions": [
+    {
+      "id": "expr-wink",
+      "name": "윙크",
+      "level": 6,
+      "minFed": 112,
+      "rarity": "common"
+    },
+    {
+      "id": "expr-focused",
+      "name": "집중",
+      "level": 6,
+      "minFed": 112,
+      "rarity": "common"
+    },
+    {
+      "id": "expr-sleepy",
+      "name": "졸린 눈",
+      "level": 6,
+      "minFed": 112,
+      "rarity": "common"
+    },
+    {
+      "id": "expr-laugh",
+      "name": "활짝 웃음",
+      "level": 6,
+      "minFed": 112,
+      "rarity": "common"
+    },
+    {
+      "id": "expr-lick",
+      "name": "냠냠",
+      "level": 6,
+      "minFed": 112,
+      "rarity": "common"
+    },
+    {
+      "id": "expr-side-eye",
+      "name": "곁눈질",
+      "level": 6,
+      "minFed": 112,
+      "rarity": "common"
+    },
+    {
+      "id": "expr-proud",
+      "name": "뿌듯",
+      "level": 6,
+      "minFed": 112,
+      "rarity": "common"
+    },
+    {
+      "id": "expr-hearts",
+      "name": "하트 눈",
+      "level": 6,
+      "minFed": 112,
+      "rarity": "common"
+    },
+    {
+      "id": "expr-singing",
+      "name": "노래",
+      "level": 6,
+      "minFed": 112,
+      "rarity": "common"
+    },
+    {
+      "id": "expr-stars",
+      "name": "별빛 눈",
+      "level": 6,
+      "minFed": 112,
+      "rarity": "common"
     }
   ],
   "slots": [
@@ -81,6 +252,14 @@
       "price": 6,
       "layers": [
         "hand"
+      ]
+    },
+    {
+      "id": "face",
+      "name": "표정",
+      "price": 4,
+      "layers": [
+        "face"
       ]
     }
   ],
@@ -143,6 +322,7 @@
       "hat-back",
       "costume",
       "neck",
+      "face",
       "hat-front",
       "hand",
       "sleeve-left",
@@ -220,6 +400,330 @@
         829,
         179,
         198
+      ],
+      "sleepy:hat": [
+        394,
+        150,
+        601,
+        296
+      ],
+      "sleepy:neck": [
+        464,
+        729,
+        322,
+        141
+      ],
+      "sleepy:costume": [
+        396,
+        680,
+        458,
+        355
+      ],
+      "sleepy:hand": [
+        796,
+        845,
+        187,
+        181
+      ],
+      "raincoat:hat": [
+        348,
+        150,
+        554,
+        290
+      ],
+      "raincoat:costume": [
+        396,
+        680,
+        458,
+        357
+      ],
+      "raincoat:neck": [
+        463,
+        710,
+        325,
+        169
+      ],
+      "raincoat:hand": [
+        816,
+        818,
+        156,
+        232
+      ],
+      "baker:hat": [
+        419,
+        166,
+        417,
+        219
+      ],
+      "baker:costume": [
+        396,
+        680,
+        458,
+        356
+      ],
+      "baker:neck": [
+        464,
+        714,
+        322,
+        125
+      ],
+      "baker:hand": [
+        806,
+        818,
+        157,
+        220
+      ],
+      "painter:hat": [
+        420,
+        149,
+        424,
+        234
+      ],
+      "painter:costume": [
+        396,
+        680,
+        458,
+        356
+      ],
+      "painter:neck": [
+        465,
+        713,
+        359,
+        136
+      ],
+      "painter:hand": [
+        803,
+        813,
+        215,
+        237
+      ],
+      "detective:hat": [
+        399,
+        151,
+        452,
+        248
+      ],
+      "detective:costume": [
+        396,
+        680,
+        458,
+        355
+      ],
+      "detective:neck": [
+        459,
+        714,
+        333,
+        148
+      ],
+      "detective:hand": [
+        802,
+        783,
+        190,
+        221
+      ],
+      "chef:hat": [
+        394,
+        152,
+        459,
+        247
+      ],
+      "chef:costume": [
+        396,
+        680,
+        458,
+        355
+      ],
+      "chef:neck": [
+        451,
+        714,
+        348,
+        144
+      ],
+      "chef:hand": [
+        780,
+        810,
+        212,
+        200
+      ],
+      "postman:hat": [
+        393,
+        169,
+        464,
+        226
+      ],
+      "postman:costume": [
+        396,
+        680,
+        458,
+        355
+      ],
+      "postman:neck": [
+        464,
+        714,
+        324,
+        150
+      ],
+      "postman:hand": [
+        805,
+        857,
+        184,
+        138
+      ],
+      "musician:hat": [
+        402,
+        182,
+        461,
+        224
+      ],
+      "musician:costume": [
+        396,
+        680,
+        458,
+        357
+      ],
+      "musician:neck": [
+        525,
+        762,
+        200,
+        69
+      ],
+      "musician:hand": [
+        774,
+        802,
+        186,
+        216
+      ],
+      "railway:hat": [
+        403,
+        152,
+        447,
+        240
+      ],
+      "railway:costume": [
+        396,
+        680,
+        458,
+        357
+      ],
+      "railway:neck": [
+        468,
+        731,
+        364,
+        144
+      ],
+      "railway:hand": [
+        812,
+        822,
+        218,
+        226
+      ],
+      "explorer:hat": [
+        355,
+        155,
+        537,
+        278
+      ],
+      "explorer:costume": [
+        396,
+        680,
+        458,
+        358
+      ],
+      "explorer:neck": [
+        477,
+        733,
+        295,
+        168
+      ],
+      "explorer:hand": [
+        769,
+        841,
+        239,
+        183
+      ],
+      "captain:hat": [
+        385,
+        141,
+        480,
+        271
+      ],
+      "captain:costume": [
+        396,
+        680,
+        458,
+        357
+      ],
+      "captain:neck": [
+        472,
+        733,
+        306,
+        150
+      ],
+      "captain:hand": [
+        816,
+        826,
+        165,
+        183
+      ],
+      "expr-wink:face": [
+        405,
+        466,
+        437,
+        237
+      ],
+      "expr-focused:face": [
+        405,
+        440,
+        437,
+        235
+      ],
+      "expr-sleepy:face": [
+        405,
+        466,
+        437,
+        209
+      ],
+      "expr-laugh:face": [
+        405,
+        466,
+        437,
+        257
+      ],
+      "expr-lick:face": [
+        405,
+        466,
+        437,
+        232
+      ],
+      "expr-side-eye:face": [
+        405,
+        466,
+        437,
+        234
+      ],
+      "expr-proud:face": [
+        405,
+        466,
+        437,
+        209
+      ],
+      "expr-hearts:face": [
+        405,
+        466,
+        437,
+        238
+      ],
+      "expr-singing:face": [
+        405,
+        466,
+        437,
+        230
+      ],
+      "expr-stars:face": [
+        405,
+        466,
+        437,
+        236
       ]
     },
     "sticker": {

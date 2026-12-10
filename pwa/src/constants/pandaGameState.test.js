@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyPandaGameAction, commitPandaGameAction, getPandaFoodBalance, getPandaGameStorageKey, getPandaSalePrice, normalizePandaGameProfile, persistPandaGameProfile, readPandaGameProfile } from './pandaGameState.js';
-import { PANDA_WARDROBE_ITEMS, pandaWardrobeForSet, savePandaWardrobe } from './pandaWardrobe.js';
+import { PANDA_WARDROBE_EXPRESSIONS, PANDA_WARDROBE_ITEMS, PANDA_WARDROBE_SETS, pandaWardrobeForSet, savePandaWardrobe } from './pandaWardrobe.js';
 
 beforeEach(() => localStorage.clear());
 afterEach(() => localStorage.clear());
@@ -8,11 +8,12 @@ const adult = () => normalizePandaGameProfile({ fedTotal: 192 });
 const act = (state, type, fields = {}, earned = 236) => applyPandaGameAction(state, { type, ...fields }, earned);
 
 describe('판다 먹이 경제와 소유권', () => {
-  it('확정된 12상품 가격과 해금 레벨을 사용한다', () => {
-    expect(PANDA_WARDROBE_ITEMS).toHaveLength(12);
+  it('세트마다 네 상품을 제공하고 확정 가격과 해금 레벨을 사용한다', () => {
+    const levels = Object.fromEntries([...PANDA_WARDROBE_SETS, ...PANDA_WARDROBE_EXPRESSIONS].map(({ id, level }) => [id, level]));
+    expect(PANDA_WARDROBE_ITEMS).toHaveLength(PANDA_WARDROBE_SETS.length * 4 + PANDA_WARDROBE_EXPRESSIONS.length);
     for (const item of PANDA_WARDROBE_ITEMS) {
-      expect(item.price).toBe({ hat: 6, costume: 8, neck: 4, hand: 6 }[item.slot]);
-      expect(item.level).toBe({ gardener: 6, strawberry: 7, reader: 8 }[item.setId]);
+      expect(item.price).toBe({ hat: 6, costume: 8, neck: 4, hand: 6, face: 4 }[item.slot]);
+      expect(item.level).toBe(levels[item.setId]);
     }
   });
   it('구매·판매는 경험치를 바꾸지 않고 판매는 절반을 돌려주며 착용을 해제한다', () => {
@@ -23,6 +24,26 @@ describe('판다 먹이 경제와 소유권', () => {
     const sold = act(equipped, 'sell', { itemId: 'reader:costume' });
     expect(sold).toMatchObject({ fedTotal: 192, spentFood: 8, refundFood: 4, owned: [], equipped: { costume: null } });
     expect(getPandaFoodBalance(sold, 236)).toBe(40);
+  });
+  it('표정 부위가 없던 v2 기록을 이어서 사고 끼우고 판매해도 다른 파츠는 유지한다', async () => {
+    const original = normalizePandaGameProfile({ fedTotal: 192, owned: ['gardener:hat'], equipped: { hat: 'gardener:hat' } });
+    delete original.equipped.face;
+    const key = getPandaGameStorageKey('old-profile');
+    const packed = JSON.stringify(original);
+    localStorage.setItem(key, packed);
+    const previous = readPandaGameProfile('old-profile', { strict: true });
+    expect(previous.equipped).toMatchObject({ face: null, hat: 'gardener:hat' });
+    expect(localStorage.getItem(key)).toBe(packed);
+    const id = 'expr-wink:face';
+    expect(() => act(normalizePandaGameProfile({ fedTotal: 111 }), 'buy', { itemId: id })).toThrow('Lv.6');
+    const bought = await commitPandaGameAction('old-profile', previous, { type: 'buy', itemId: id }, 236);
+    expect(bought).toMatchObject({ fedTotal: 192, spentFood: 4, purchasePrices: { [id]: 4 }, equipped: { face: null } });
+    expect(() => act(bought, 'equip', { itemId: id, slot: 'hat' })).toThrow('가지고');
+    const dressed = act(bought, 'equip', { itemId: id, slot: 'face' });
+    expect(dressed.equipped).toMatchObject({ face: id, hat: 'gardener:hat' });
+    const sold = act(dressed, 'sell', { itemId: id });
+    expect(sold).toMatchObject({ refundFood: 2, owned: ['gardener:hat'], equipped: { face: null, hat: 'gardener:hat' } });
+    expect(sold.purchasePrices).not.toHaveProperty(id);
   });
   it('중복 구매·중복 판매는 잔액이나 원본 상태를 바꾸지 않는다', () => {
     const purchased = act(adult(), 'buy', { itemId: 'gardener:hat' });
@@ -35,6 +56,9 @@ describe('판다 먹이 경제와 소유권', () => {
   it('구매 잠금·부족·다른 부위 및 미소유 착용을 거부한다', () => {
     expect(() => act(normalizePandaGameProfile({ fedTotal: 111 }), 'buy', { itemId: 'gardener:hat' })).toThrow('Lv.6');
     expect(() => act(normalizePandaGameProfile({ fedTotal: 151 }), 'buy', { itemId: 'strawberry:hat' })).toThrow('Lv.7');
+    expect(() => act(normalizePandaGameProfile({ fedTotal: 231 }), 'buy', { itemId: 'sleepy:costume' }, 240)).toThrow('Lv.9');
+    const sleepy = act(normalizePandaGameProfile({ fedTotal: 232 }), 'buy', { itemId: 'sleepy:costume' }, 240);
+    expect(sleepy).toMatchObject({ fedTotal: 232, spentFood: 8, owned: ['sleepy:costume'] });
     expect(() => act(adult(), 'buy', { itemId: 'reader:hat' }, 197)).toThrow('1개');
     expect(() => act(adult(), 'equip', { itemId: 'reader:hat', slot: 'hat' })).toThrow('가지고');
     const purchased = act(adult(), 'buy', { itemId: 'reader:hat' });

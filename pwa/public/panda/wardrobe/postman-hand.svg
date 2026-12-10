@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1254" height="1254">
+  <defs>
+    <linearGradient id="postman-envelope" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#F8EDCF"/>
+      <stop offset="1" stop-color="#DDC9A2"/>
+    </linearGradient>
+  </defs>
+  <g id="ll-hand">
+    <g transform="rotate(-11 890 929)">
+      <rect fill="url(#postman-envelope)" x="812" y="871" width="171" height="112" rx="16"/>
+      <path fill="#D7C5A1" d="m815 890 78 49 87-49v8l-78 53c-5 4-13 4-19 0l-68-52Z"/>
+      <path fill="#F2E3BF" d="M828 874h138c5 0 10 2 13 6l-76 54c-6 4-14 4-20 0l-67-52c3-5 7-8 12-8Z"/>
+      <path fill="#CD665F" d="M893 919c12-13 31-7 32 8 1 12-13 25-30 34-16-7-31-18-32-30-1-16 20-23 30-12Z"/>
+    </g>
+  </g>
+</svg>

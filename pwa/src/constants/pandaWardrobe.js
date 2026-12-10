@@ -4,6 +4,7 @@ import catalog from '../../../03_data/panda/wardrobe.json';
 // Only authored sets are enabled. The 30-set concept collection is not the app catalog.
 export const PANDA_WARDROBE_SETS = catalog.sets;
 export const PANDA_WARDROBE_SLOTS = catalog.slots;
+export const PANDA_WARDROBE_EXPRESSIONS = catalog.expressions ?? [];
 export const EMPTY_PANDA_WARDROBE = Object.freeze(Object.fromEntries(catalog.slots.map(({ id }) => [id, null])));
 export const PANDA_PART_PRICES = Object.freeze(Object.fromEntries(catalog.slots.map(({ id, price }) => [id, price])));
 export const PANDA_PART_LAYERS = Object.freeze(Object.fromEntries(catalog.slots.map(({ id, layers }) => [id, layers])));
@@ -15,13 +16,19 @@ export const PANDA_PART_RARITIES = catalog.rarities;
 export const PANDA_ADULT_LEVEL = catalog.growth.adultLevel;
 export const PANDA_ADULT_FED = catalog.growth.thresholds[PANDA_ADULT_LEVEL - 1];
 export const PANDA_ADULT_LEVEL_FOOD = catalog.growth.foodPerAdultLevel;
-export const PANDA_WARDROBE_ITEMS = PANDA_WARDROBE_SETS.flatMap(set => PANDA_WARDROBE_SLOTS.map(slot => ({
+const outfitSlots = PANDA_WARDROBE_SLOTS.filter(({ id }) => id !== 'face');
+const expressionSlot = PANDA_WARDROBE_SLOTS.find(({ id }) => id === 'face');
+const wardrobeItem = (set, slot, name) => ({
   id: `${set.id}:${slot.id}`, setId: set.id, slot: slot.id,
-  name: `${set.name} ${slot.name}`, setName: set.name, slotName: slot.name,
+  name, setName: set.name, slotName: slot.name,
   level: set.level, minFed: set.minFed, price: PANDA_PART_PRICES[slot.id], rarity: set.rarity,
   thumbnailBackground: PANDA_PART_RARITIES[set.rarity].background,
   thumbnailBackgroundCenter: PANDA_PART_RARITIES[set.rarity].backgroundCenter,
-})));
+});
+export const PANDA_WARDROBE_ITEMS = [
+  ...PANDA_WARDROBE_SETS.flatMap(set => outfitSlots.map(slot => wardrobeItem(set, slot, `${set.name} ${slot.name}`))),
+  ...PANDA_WARDROBE_EXPRESSIONS.map(expression => wardrobeItem(expression, expressionSlot, expression.name)),
+];
 
 export function getPandaItem(itemId) {
   return PANDA_WARDROBE_ITEMS.find(item => item.id === itemId) || null;
@@ -53,20 +60,21 @@ export function getPandaWardrobeStorageKey(feedStorageKey) {
 }
 
 export function sanitizePandaWardrobe(value) {
-  return Object.fromEntries(PANDA_WARDROBE_SLOTS.map(({ id }) => [
-    id, PANDA_WARDROBE_SETS.some(set => set.id === value?.[id]) ? value[id] : null,
-  ]));
+  return Object.fromEntries(PANDA_WARDROBE_SLOTS.map(({ id: slot }) => {
+    const id = value?.[slot];
+    return [slot, typeof id === 'string' && getPandaItem(`${id}:${slot}`) ? id : null];
+  }));
 }
 
 export function getWearablePandaWardrobe(value, fedTotal) {
   const wardrobe = sanitizePandaWardrobe(value);
   return Object.fromEntries(Object.entries(wardrobe).map(([slot, id]) => [
-    slot, PANDA_WARDROBE_SETS.some(set => set.id === id && fedTotal >= set.minFed) ? id : null,
+    slot, id && fedTotal >= getPandaItem(`${id}:${slot}`).minFed ? id : null,
   ]));
 }
 
 export function pandaWardrobeForSet(id) {
-  return sanitizePandaWardrobe(Object.fromEntries(PANDA_WARDROBE_SLOTS.map(slot => [slot.id, id])));
+  return sanitizePandaWardrobe(Object.fromEntries(outfitSlots.map(slot => [slot.id, id])));
 }
 
 export function readPandaWardrobe(feedStorageKey) {

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1254" height="1254">
+  <defs>
+    <linearGradient id="detective-muffler" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#E0B870"/>
+      <stop offset="1" stop-color="#BD8A49"/>
+    </linearGradient>
+  </defs>
+  <g id="ll-neck">
+    <path fill="#B88749" d="M680 742c22-11 43-11 63 0l27 88c4 12-2 21-14 23l-40 8c-10 2-20-4-24-14Z"/>
+    <path fill="#F0E1C5" d="m707 816 53-15 10 29c4 12-2 21-14 23l-40 8Z"/>
+    <path fill="url(#detective-muffler)" d="M474 719C512 705 566 727 625 728c56 1 113-18 151-7 21 6 18 37 5 49-34 31-94 44-156 44-56 0-121-13-154-44-14-13-17-44 3-51Z"/>
+    <path fill="#EEE1C5" d="M528 726c11 1 25 4 39 6l-10 74c-15-3-27-7-38-11Z"/>
+    <path fill="#F2E5CD" d="M612 734c12 0 27-1 41-2l8 79c-14 2-30 3-46 3Z"/>
+    <path fill="#EEDFC4" d="M705 729c13-3 27-6 39-7l12 65c-11 6-26 12-39 16Z"/>
+  </g>
+</svg>

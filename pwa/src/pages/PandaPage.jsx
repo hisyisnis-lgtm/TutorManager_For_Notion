@@ -4,6 +4,7 @@ import { studentPagePath } from '../utils/studentAppPaths.js';
 import { Content as DialogSurface } from '@radix-ui/react-dialog';
 import PandaWidget, { PANDA_FEED_KEY, getPandaStorageKey } from '../components/ui/PandaWidget.jsx';
 import PandaFigure from '../components/ui/PandaFigure.jsx';
+import PandaUpdateNotice from '../components/ui/PandaUpdateNotice.jsx';
 import LoadingSpinner from '../components/ui/LoadingSpinner.jsx';
 import { Button } from '../components/shadcn/button.jsx';
 import { Dialog, DialogDescription, DialogOverlay, DialogPortal, DialogTitle } from '../components/shadcn/dialog.jsx';
@@ -11,7 +12,9 @@ import { fetchStudentByToken } from '../api/bookingApi.js';
 import { useStudentAppContext } from '../context/StudentAppContext.jsx';
 import { PANDA_GAME_VARS } from '../constants/pandaGameTheme.js';
 import usePandaDialogFocus from '../hooks/usePandaDialogFocus.js';
+import usePandaUpdateNotice from '../hooks/usePandaUpdateNotice.js';
 import { usePrefersReducedMotion } from '../hooks/usePrefersReducedMotion.js';
+import { PANDA_WARDROBE_NOTICE_VERSION } from '../utils/pandaUpdateNotice.js';
 import '../components/ui/PandaGameView.css';
 import '../components/ui/PandaUiMotion.css';
 import './PandaPage.css';
@@ -25,6 +28,8 @@ export default function PandaPage() {
   const [retry, setRetry] = useState(0);
   const [showHelp, setShowHelp] = useState(false);
   const [showExit, setShowExit] = useState(false);
+  const wardrobeNotice = usePandaUpdateNotice(studentToken, PANDA_WARDROBE_NOTICE_VERSION);
+  const showWardrobeNotice = Boolean(student) && !error && wardrobeNotice.pending;
   const reducedMotion = usePrefersReducedMotion();
   const helpTriggerRef = useRef(null), exitTriggerRef = useRef(null);
   const { titleRef: helpTitleRef, ...helpFocus } = usePandaDialogFocus(helpTriggerRef);
@@ -76,10 +81,11 @@ export default function PandaPage() {
               <Button className="panda-game-button panda-game-button--primary" onClick={() => setRetry(value => value + 1)}>다시 시도</Button>
             </div>
           ) : !student ? <div className="panda-page__status"><LoadingSpinner /></div> : (
-            <PandaWidget key={studentToken} foodSources={foodSources} storageKey={getPandaStorageKey(studentToken)} studentToken={studentToken} onOpenHelp={() => changeHelp(true)} speechPaused={showHelp || showExit} fullscreen />
+            <PandaWidget key={studentToken} foodSources={foodSources} storageKey={getPandaStorageKey(studentToken)} studentToken={studentToken} onOpenHelp={() => changeHelp(true)} speechPaused={showHelp || showExit || showWardrobeNotice} fullscreen />
           )}
         </main>
       </div>
+      <PandaUpdateNotice open={showWardrobeNotice} variant="wardrobe" onDismiss={wardrobeNotice.dismiss} returnFocusRef={helpTriggerRef} />
       <Dialog open={showHelp} onOpenChange={changeHelp}>
         {(showHelp || !reducedMotion) && <DialogPortal>
           <DialogOverlay className="panda-page__overlay panda-ui-overlay" style={PANDA_GAME_VARS} />

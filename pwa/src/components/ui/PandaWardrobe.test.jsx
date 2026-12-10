@@ -58,7 +58,10 @@ describe('Figma wardrobe flows', () => {
     expect(screen.getByRole('status').textContent).toContain('Lv.7');
     expect(base.onAction).not.toHaveBeenCalled();
     await click('표정');
-    expect(screen.getByText('구매할 아이템이 없어요')).toBeTruthy();
+    await click('윙크 미리보기');
+    expect(JSON.parse(screen.getByTestId('preview').dataset.wardrobe).face).toBe('expr-wink');
+    expect(screen.getByRole('button', { name: '표정: 기본' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '윙크 구매' })).toBeTruthy();
   });
   it('starts owned profiles in inventory and keeps actual clothing on shop tab changes', async () => {
     render(<PandaWardrobe {...base} profile={profile({ owned: ['gardener:hat'], equipped: { hat: 'gardener:hat' } })} />);

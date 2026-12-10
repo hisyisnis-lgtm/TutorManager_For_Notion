@@ -236,6 +236,14 @@ button.panda-game-panda:active:not(:disabled) > .panda-figure { scale: .96; }
   --panda-greeting-head: 6deg;
 }
 .panda-mascot[data-wave-side='none'] { --panda-greeting-head: -1.5deg; }
+.panda-mascot[data-wave-mode='rotate'][data-wave-side='right'] {
+  --panda-wave-lift: -98deg;
+  --panda-wave-tip: -112deg;
+}
+.panda-mascot[data-wave-mode='rotate'][data-wave-side='left'] {
+  --panda-wave-lift: 98deg;
+  --panda-wave-tip: 112deg;
+}
 .panda-mascot[data-stage='4'] .panda-mascot__body-action {
   transform-box: view-box;
   transform-origin: 632.677124px 1123.128052px;

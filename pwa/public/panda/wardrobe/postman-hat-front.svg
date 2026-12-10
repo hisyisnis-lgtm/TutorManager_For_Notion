@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1254" height="1254">
+  <defs>
+    <linearGradient id="postman-cap" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#678E78"/>
+      <stop offset="1" stop-color="#456856"/>
+    </linearGradient>
+    <linearGradient id="postman-band" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#E8BE6C"/>
+      <stop offset="1" stop-color="#BA9148"/>
+    </linearGradient>
+    <linearGradient id="postman-visor" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#517461"/>
+      <stop offset="1" stop-color="#3E634F"/>
+    </linearGradient>
+  </defs>
+  <g id="ll-hat-front">
+    <path fill="url(#postman-cap)" d="M394 333 C399 287 429 242 475 212 C520 184 574 169 625 169 C676 169 730 184 775 212 C821 242 851 287 856 333 C859 349 852 360 839 363 C782 339 706 326 625 326 C544 326 468 339 411 363 C398 360 391 349 394 333 Z"/>
+    <path fill="#6C907B" d="M447 252c47-40 110-65 178-65 61 0 127 22 174 62-58-29-120-43-174-43-62 0-120 15-178 46Z"/>
+    <path fill="url(#postman-band)" d="M395 327 C440 292 521 270 625 270 C729 270 810 292 855 327 C857 336 855 345 851 350 C802 323 722 309 625 309 C528 309 448 323 399 350 C395 345 393 336 395 327 Z"/>
+    <path fill="url(#postman-visor)" d="M416 350 C465 323 540 307 625 307 C710 307 785 323 834 350 C847 357 850 371 841 378 C833 386 821 383 805 376 C759 358 695 349 625 349 C555 349 491 358 445 376 C429 383 417 386 409 378 C400 371 403 357 416 350 Z"/>
+    <rect fill="#F1EBCF" x="580" y="246" width="90" height="61" rx="15"/>
+    <path fill="#A2AD88" d="M585 260l40 25 40-25v10l-34 24c-4 3-8 3-12 0l-34-24Z"/>
+  </g>
+</svg>

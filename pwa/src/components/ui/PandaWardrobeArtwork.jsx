@@ -1,9 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { PANDA_ART_VIEWBOX, PANDA_PART_LAYERS, PANDA_WARDROBE_SETS, PANDA_WARDROBE_SLOTS } from '../../constants/pandaWardrobe.js';
+import { getPandaItem, PANDA_ART_VIEWBOX, PANDA_PART_LAYERS, sanitizePandaWardrobe } from '../../constants/pandaWardrobe.js';
 import './PandaWardrobeArtwork.css';
 
-const SETS = new Set(PANDA_WARDROBE_SETS.map(({ id }) => id));
-const SLOTS = PANDA_WARDROBE_SLOTS.map(({ id }) => id);
 const PART_SLOT = Object.fromEntries(Object.entries(PANDA_PART_LAYERS).flatMap(([slot, layers]) => layers.map(layer => [layer, slot])));
 const EQUIP_FLASH_DURATION = 300;
 // Costume and sleeves live in separate motion groups. Their load barrier belongs
@@ -62,16 +60,29 @@ function registerFlash(svg, logicalSlot, set, layer, notify, loaded) {
 // Persisted wardrobe values cannot choose arbitrary asset paths or hide the default scarf.
 export function normalizePandaWardrobe(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const wardrobe = Object.fromEntries(SLOTS.map(slot => [slot, SETS.has(value[slot]) ? value[slot] : null]));
-  return SLOTS.some(slot => wardrobe[slot]) ? wardrobe : null;
+  const wardrobe = sanitizePandaWardrobe(value);
+  return Object.values(wardrobe).some(Boolean) ? wardrobe : null;
+}
+
+export function PandaFacialFeatures({ wardrobe, motion, children, ...props }) {
+  const [loaded, setLoaded] = useState(false);
+  const showExpression = Boolean(wardrobe?.face) && motion === 'idle';
+  return <>
+    <g {...props} display={showExpression && loaded ? 'none' : undefined}>{children}</g>
+    {wardrobe?.face && <g display={showExpression ? undefined : 'none'}>
+      <PandaWardrobeArtwork wardrobe={wardrobe} slot="face" onArtworkLoad={() => setLoaded(true)} onArtworkError={() => setLoaded(false)} />
+    </g>}
+  </>;
 }
 
 /** Each exported SVG retains the user's full Illustrator canvas and its own paint definitions. */
-export default function PandaWardrobeArtwork({ wardrobe, slot, motion }) {
-  const candidate = wardrobe?.[PART_SLOT[slot]];
-  const set = SETS.has(candidate) ? candidate : null;
+export default function PandaWardrobeArtwork({ wardrobe, slot, motion, armPathId, onArtworkLoad, onArtworkError }) {
+  const logicalSlot = PART_SLOT[slot];
+  const candidate = wardrobe?.[logicalSlot];
+  const set = typeof candidate === 'string' ? getPandaItem(candidate + ':' + logicalSlot)?.setId : null;
   const href = set ? '/panda/wardrobe/' + set + '-' + slot + '.svg' : null;
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
+  const canFlash = slot !== 'face' && !reducedMotion;
   const imageRef = useRef(null);
   const flashImageRef = useRef(null);
   const previousSetRef = useRef(set);
@@ -81,28 +92,31 @@ export default function PandaWardrobeArtwork({ wardrobe, slot, motion }) {
   const [flash, setFlash] = useState(null);
   // Guard the very first render of an incoming item, before any layout effect or
   // image load: only its opaque white silhouette may be painted until reveal.
-  const incoming = set && previousSetRef.current !== set && !reducedMotion;
-  const visibleFlash = !reducedMotion && (flash?.set === set ? flash : incoming ? { set, phase: 'waiting' } : null);
+  const incoming = set && previousSetRef.current !== set && canFlash;
+  const visibleFlash = canFlash && (flash?.set === set ? flash : incoming ? { set, phase: 'waiting' } : null);
 
   useLayoutEffect(() => {
     const changed = previousSetRef.current !== set;
     previousSetRef.current = set;
     const svg = imageRef.current?.ownerSVGElement;
-    if (!changed || !set || !svg || reducedMotion) { setFlash(null); return undefined; }
+    if (!changed || !set || !svg || !canFlash) { setFlash(null); return undefined; }
     setFlash({ set, phase: 'waiting' });
     const loaded = loadedImageRef.current === imageRef.current && loadedFlashImageRef.current === flashImageRef.current;
-    const registration = registerFlash(svg, PART_SLOT[slot], set, slot, setFlash, loaded);
+    const registration = registerFlash(svg, logicalSlot, set, slot, setFlash, loaded);
     registrationRef.current = registration;
     return () => {
       if (registrationRef.current === registration) registrationRef.current = null;
       registration.release();
     };
-  }, [set, slot, href, reducedMotion]);
+  }, [set, slot, logicalSlot, href, canFlash]);
 
   if (!set) return null;
   const loaded = (event, white) => {
     if (white) loadedFlashImageRef.current = event.currentTarget;
-    else loadedImageRef.current = event.currentTarget;
+    else {
+      loadedImageRef.current = event.currentTarget;
+      onArtworkLoad?.();
+    }
     if (flashImageRef.current && loadedImageRef.current === imageRef.current && loadedFlashImageRef.current === flashImageRef.current) {
       registrationRef.current?.loaded();
     }
@@ -119,7 +133,7 @@ export default function PandaWardrobeArtwork({ wardrobe, slot, motion }) {
       aria-hidden="true"
       pointerEvents="none"
       onLoad={event => loaded(event, false)}
-      onError={() => registrationRef.current?.failed()}
+      onError={() => { registrationRef.current?.failed(); onArtworkError?.(); }}
     />{visibleFlash && <image
       key={'flash-' + href}
       ref={flashImageRef}
@@ -147,6 +161,13 @@ export default function PandaWardrobeArtwork({ wardrobe, slot, motion }) {
     return <g className="panda-mascot__arm-idle panda-mascot__arm-idle--right" data-motion-part="hand-prop">
       {artwork}
     </g>;
+  }
+  if (armPathId) {
+    const clipId = armPathId + '-sleeve';
+    return <>
+      <defs><clipPath id={clipId}><use href={'#' + armPathId} /></clipPath></defs>
+      <g clipPath={'url(#' + clipId + ')'}>{artwork}</g>
+    </>;
   }
   return artwork;
 }

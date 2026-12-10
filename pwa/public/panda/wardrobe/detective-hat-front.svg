@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1254" height="1254">
+  <defs>
+    <linearGradient id="detective-cap" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#A99475"/>
+      <stop offset="1" stop-color="#79664D"/>
+    </linearGradient>
+    <linearGradient id="detective-ear-flap" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#DFCCAA"/>
+      <stop offset="1" stop-color="#AE9773"/>
+    </linearGradient>
+    <linearGradient id="detective-visor" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#9D896D"/>
+      <stop offset="1" stop-color="#77654D"/>
+    </linearGradient>
+  </defs>
+  <g id="ll-hat-front">
+    <ellipse fill="#8A775A" cx="618" cy="166" rx="24" ry="15"/>
+    <path fill="url(#detective-cap)" d="M423 351C427 282 459 228 507 193c32-23 69-30 117-30 61 0 112 22 148 67 28 35 46 77 55 128-54-25-127-38-202-38-80 0-143 16-202 31Z"/>
+    <path fill="#AD9B7D" d="M514 193C548 174 586 166 619 167c-34 32-52 81-56 157l-39 6c-6-48 5-99 27-128-16 5-31 14-47 24Z"/>
+    <path fill="url(#detective-ear-flap)" d="M495 209C468 229 447 260 432 293c-13 28-23 57-29 84-4 19 4 24 15 17 22-15 41-49 55-83 13-29 28-63 51-87 14-14-11-24-29-15Z"/>
+    <path fill="url(#detective-ear-flap)" d="M755 209c27 20 48 51 63 84 13 28 23 57 29 84 4 19-4 24-15 17-22-15-41-49-55-83-13-29-28-63-51-87-14-14 11-24 29-15Z"/>
+    <path fill="url(#detective-visor)" d="M420 356C458 317 526 299 625 299c99 0 167 18 205 57 13 13 10 30 1 35-8 5-15 2-23-2-45-29-110-44-183-44-73 0-138 15-183 44-8 4-15 7-23 2-9-5-12-22 1-35Z"/>
+    <path fill="#A08C6E" d="M445 350c49-29 116-40 180-40 76 0 137 16 174 35-49-15-102-24-174-24-66 0-130 12-180 29Z"/>
+  </g>
+</svg>

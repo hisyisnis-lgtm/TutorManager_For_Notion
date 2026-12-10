@@ -7,9 +7,10 @@ import { getAuthRevision } from './authState.js';
 import { isValidPandaSnapshot } from '../constants/pandaServerState.js';
 
 async function pandaRequest(studentCode, action, signal) {
+  const path = `/panda${action ? '/action' : ''}?wardrobeVersion=2`;
   if (isStudentAppScope(studentCode)) {
     let data;
-    try { data = await studentAppJson(action ? '/panda/action' : '/panda', { scope: studentCode, method: action ? 'POST' : 'GET', body: action || undefined, signal }); }
+    try { data = await studentAppJson(path, { scope: studentCode, method: action ? 'POST' : 'GET', body: action || undefined, signal }); }
     catch (error) {
       if (isValidPandaSnapshot(error.data)) {
         error.snapshot = { profile: error.data.profile, earnedTotal: error.data.earnedTotal, availableFood: error.data.availableFood, transition: error.data.transition };
@@ -24,7 +25,7 @@ async function pandaRequest(studentCode, action, signal) {
   const authRevision = getAuthRevision();
   const bearer = studentBearer(studentCode);
   if (!bearer) throw Object.assign(new Error('학생 로그인이 필요합니다.'), { status: 401 });
-  const response = await fetchWithTimeout(`${WORKER_URL}/personal/student/${encodeURIComponent(studentCode)}/panda${action ? '/action' : ''}`, {
+  const response = await fetchWithTimeout(`${WORKER_URL}/personal/student/${encodeURIComponent(studentCode)}${path}`, {
     method: action ? 'POST' : 'GET', cache: 'no-store', signal,
     headers: { Authorization: `Bearer ${bearer}`, ...(action ? { 'Content-Type': 'application/json' } : {}) },
     ...(action ? { body: JSON.stringify(action) } : {}),

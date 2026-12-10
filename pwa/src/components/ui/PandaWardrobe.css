@@ -39,10 +39,10 @@ button.panda-wardrobe-slot .panda-wardrobe-part { width: 40px; height: 34px; }
 /* Figma shadows include the 4px outside stroke; CSS outline does not cast a shadow. */
 .panda-wardrobe-card.is-selected { outline: 4px solid var(--pw-selected); box-shadow: 0 10px 10px 4px rgba(0, 0, 0, .06), 0 4px 0 4px var(--pw-selected-edge); }
 .panda-wardrobe-preview { position: absolute; inset: 0; width: 100%; border-radius: inherit; background: transparent; }
-.panda-wardrobe-part { display: block; overflow: visible; }
+.panda-wardrobe-part { display: block; overflow: visible; pointer-events: none; }
 /* Shop and inventory share a 12px thumbnail inset and a 4px label gap. Artwork remains 70x56. */
 .panda-wardrobe-card-thumbnail { position: absolute; top: 12px; left: 12px; right: 12px; height: 83px; overflow: hidden; border-radius: 12px; background: var(--pw-thumbnail); pointer-events: none; }
-.panda-wardrobe-card-part { position: absolute; top: 13.5px; left: 50%; width: 70px; height: 56px; transform: translateX(-50%); pointer-events: none; }
+.panda-wardrobe-card-part { position: absolute; top: 13.5px; left: 50%; width: 70px; height: 56px; transform: translateX(-50%); }
 .panda-wardrobe-card .panda-wardrobe-item-name { position: absolute; top: 99px; left: 12px; right: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; font-size: 14px; }
 .panda-wardrobe-item-level { position: absolute; top: 17px; right: 19px; padding: 2px 4px; border-radius: 12px; background: var(--pg-card); color: var(--pg-secondary); font-size: 12px; pointer-events: none; }
 .panda-wardrobe-price { position: absolute; bottom: 16px; left: 17.5px; display: flex; align-items: center; gap: 2px; font: 400 20px/1.4 var(--pg-font-title); pointer-events: none; }

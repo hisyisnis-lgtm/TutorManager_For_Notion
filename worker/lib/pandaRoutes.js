@@ -3,7 +3,7 @@ import { queryStudentTimePages } from './studentLedger.js';
 import { NotionPageIdSchema, StudentTokenSchema } from './schemas.js';
 import { rateLimitCheck } from './securityStore.js';
 import { getPandaProfile, performPandaAction } from './pandaDb.js';
-import { PandaActionSchema, pandaError } from './pandaRules.js';
+import { legacyPandaProfile, PandaActionSchema, pandaError } from './pandaRules.js';
 import { StudentAppAccessError } from './studentAppAccess.js';
 import catalog from '../../03_data/panda/wardrobe.json';
 
@@ -74,7 +74,13 @@ async function loadEarnings(env, token, { studentDbId, classDbId, authorizeIdent
 
 export async function handlePandaRoutes(request, env, corsHeaders, { token, actionRoute, authorizeStudent, studentDbId, classDbId, authorizeIdentity }) {
   const headers = { ...corsHeaders, 'Cache-Control': 'private, no-store' };
-  const reply = (body, status = 200) => Response.json(body, { status, headers });
+  const fullWardrobe = new URL(request.url).searchParams.get('wardrobeVersion') === '2';
+  // Older clients validate every slot and item, so project only the response.
+  // Keep balances and revisions tied to the complete saved profile.
+  const reply = (body, status = 200) => Response.json(
+    !fullWardrobe && body.profile ? { ...body, profile: legacyPandaProfile(body.profile) } : body,
+    { status, headers },
+  );
   if (request.method !== (actionRoute ? 'POST' : 'GET')) return reply({ error: '지원하지 않는 요청입니다.' }, 405);
   if (!StudentTokenSchema.safeParse(token).success) return reply({ error: '학생 코드를 확인해 주세요.' }, 400);
   const denied = await authorizeStudent(request, env, headers, token, 'personal/student/panda');

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1254" height="1254">
+  <defs>
+    <linearGradient id="postman-sage" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#E3EBD4"/>
+      <stop offset="1" stop-color="#AFBF9A"/>
+    </linearGradient>
+    <linearGradient id="postman-clasp" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#F3CB76"/>
+      <stop offset="1" stop-color="#C99A46"/>
+    </linearGradient>
+  </defs>
+  <g id="ll-neck">
+    <path fill="url(#postman-sage)" d="M473 722c37-18 93 1 152 2 59-1 115-20 152-2 16 8 12 29 0 40-30 26-84 42-132 44-17 22-34 47-58 55-10 3-18-4-17-15 1-17 13-35 24-52-49-5-91-16-123-42-9-9-9-22 2-30Z"/>
+    <path fill="#A8B995" d="M633 781c29 17 53 48 55 69 1 9-5 15-14 13-29-8-50-34-64-58Z"/>
+    <circle fill="url(#postman-clasp)" cx="625" cy="782" r="24"/>
+  </g>
+</svg>

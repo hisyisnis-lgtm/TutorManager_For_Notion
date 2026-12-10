@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1254 1254" width="1254" height="1254">
+  <defs>
+    <linearGradient id="chef-pot" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#CD6E5B"/>
+      <stop offset="1" stop-color="#9C483F"/>
+    </linearGradient>
+    <linearGradient id="chef-lid" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#FAF2DF"/>
+      <stop offset="1" stop-color="#DBC6A1"/>
+    </linearGradient>
+    <linearGradient id="chef-star" x1=".19" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#F8D682"/>
+      <stop offset="1" stop-color="#D69B43"/>
+    </linearGradient>
+  </defs>
+  <g id="ll-hand">
+    <g transform="translate(-18 0)">
+      <path fill="#B2594C" d="M855 886c-28-19-51-9-56 12-5 24 12 39 45 41l9-19c-18-1-30-5-29-14 1-8 12-8 26-2Z"/>
+      <path fill="#B2594C" d="M979 890c17-12 29-5 30 10 1 17-8 30-31 37l-5-17c12-3 16-7 15-13-1-5-6-5-13 0Z"/>
+      <path fill="url(#chef-pot)" d="M833 896c8-28 146-26 157 0l-5 60c-2 33-27 54-72 54-45 0-71-21-74-54Z"/>
+      <ellipse fill="#B56E56" cx="912" cy="895" rx="81" ry="23"/>
+      <path fill="url(#chef-lid)" d="M842 890c12-19 40-33 70-33 31 0 64 12 74 34 5 14-25 23-73 23-43 0-77-9-71-24Z"/>
+      <path fill="url(#chef-star)" d="M905 816c3-7 9-7 12 0l9 17 20 3c8 1 9 7 3 12l-14 13 3 19c1 7-4 10-10 6l-17-9-17 9c-7 3-11 0-10-7l3-18-14-14c-5-5-3-10 4-11l20-3Z"/>
+    </g>
+  </g>
+</svg>

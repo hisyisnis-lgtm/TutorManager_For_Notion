@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import usePandaGame from './usePandaGame.js';
 import { fetchPandaProfile, performPandaAction } from '../api/pandaApi.js';
 import { getPandaGameStorageKey, normalizePandaGameProfile, persistPandaGameProfile, readPandaGameProfile } from '../constants/pandaGameState.js';
-import { getPandaServerCacheKey, persistPandaServerCache } from '../constants/pandaServerState.js';
+import { getPandaServerCacheKey } from '../constants/pandaServerState.js';
 
 vi.mock('../api/pandaApi.js', () => ({ fetchPandaProfile: vi.fn(), performPandaAction: vi.fn() }));
 const options = { storageKey: 'student-game', earnedTotal: 200, serverEnabled: false };
@@ -144,12 +144,15 @@ describe('판다 거래 저장과 원격 실패', () => {
   });
 
   it('서버 캐시는 장애 중 표시만 하고 새 서버 응답은 캐시 revision보다 낮아도 받아들인다', async () => {
-    persistPandaServerCache(options.storageKey, snapshot(normalizePandaGameProfile({ fedTotal: 180, revision: 999 }), 20));
+    const legacy = snapshot(normalizePandaGameProfile({ fedTotal: 180, revision: 999 }), 20);
+    delete legacy.profile.equipped.face;
+    localStorage.setItem(getPandaServerCacheKey(options.storageKey), JSON.stringify(legacy));
     fetchPandaProfile.mockRejectedValueOnce(new Error('offline'));
     const { result } = renderHook(() => usePandaGame({ ...options, studentToken: 'TESTSTUDENT1', serverEnabled: true }));
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.hasProfile).toBe(true);
     expect(result.current.profile.fedTotal).toBe(180);
+    expect(result.current.profile.equipped.face).toBeNull();
     expect(result.current.canTransact).toBe(false);
     await act(async () => { await result.current.transact({ type: 'feed', count: 1 }); });
     expect(performPandaAction).not.toHaveBeenCalled();

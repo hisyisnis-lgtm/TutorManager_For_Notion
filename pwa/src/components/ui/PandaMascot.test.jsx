@@ -12,6 +12,24 @@ const names = ['01-egg', '02-hatching', '03-baby', '04-child', '05-teen', '06-ad
 const allStages = () => render(<>{names.map((name, stage) => <PandaMascot key={name} stage={stage} />)}</>);
 const part = (svg, key) => svg.querySelector('[data-part="' + key + '"]');
 
+it('keeps the default face until an expression loads and uses the action face when eating', () => {
+  const wardrobe = { face: 'expr-wink' };
+  const view = render(<PandaMascot stage={5} wardrobe={wardrobe} />);
+  const svg = view.container.querySelector('svg');
+  const features = part(svg, 'facial-features');
+  const expression = part(svg, 'accessory-face');
+  expect(features.getAttribute('display')).toBeNull();
+  expect(expression.getAttribute('href')).toBe('/panda/wardrobe/expr-wink-face.svg');
+  fireEvent.load(expression);
+  expect(features.getAttribute('display')).toBe('none');
+  view.rerender(<PandaMascot stage={5} wardrobe={wardrobe} motion="eating" />);
+  expect(features.getAttribute('display')).toBeNull();
+  expect(expression.parentElement.getAttribute('display')).toBe('none');
+  view.rerender(<PandaMascot stage={5} wardrobe={wardrobe} />);
+  expect(features.getAttribute('display')).toBe('none');
+  expect(expression.parentElement.getAttribute('display')).toBeNull();
+});
+
 describe('사용자 편집 판다 6단계', () => {
   it('별도로 복원 요청한 입을 제외한 사용자 경로와 도형 변환을 보존한다', () => {
     const { container } = allStages();
@@ -480,29 +498,21 @@ describe('메인 장면의 간헐적인 인사', () => {
     expect(arms.length).toBe(3);
   });
 
-  it('팔과 소매를 한 윤곽씩 모핑하고 하강 중 원본 곡선으로 돌아온다', () => {
-    const view = render(<PandaMascot stage={5} ambient wardrobe={{ costume: 'gardener' }} />);
+  it('맨팔 인사는 하강 중 원본 곡선으로 돌아온다', () => {
+    const view = render(<PandaMascot stage={5} ambient />);
     const svg = view.container.querySelector('svg');
     const arm = part(svg, 'arm-right').querySelector('path');
     const original = arm.getAttribute('d');
-    const sleeve = part(svg, 'accessory-sleeve-right');
-    const images = [...svg.querySelectorAll('image')];
     const wave = arm.closest('.panda-mascot__arm-wave');
     const animation = { animationName: 'panda-mascot-wave', currentTime: 0 };
     wave.getAnimations = () => [animation];
     advance(12000);
     expect(arm.getAttribute('d')).toBe(original);
-    expect(sleeve.style.visibility).toBe('hidden');
-    const overlay = wave.querySelector('.panda-mascot__sleeve-morph');
-    const sleeveCurves = [...overlay.querySelectorAll('path')];
-    const originalSleeve = sleeveCurves.map(path => path.getAttribute('d'));
     animation.currentTime = 216;
     advance(16);
     expect(wave.dataset.morphProgress).toBe('0.500');
     expect(arm.getAttribute('d')).not.toBe(original);
-    expect(sleeveCurves.map(path => path.getAttribute('d'))).not.toEqual(originalSleeve);
     expect(part(svg, 'arm-right').querySelectorAll('path').length).toBe(1);
-    expect([...svg.querySelectorAll('image')]).toEqual(images);
     expect(wave.querySelector('use')).toBeNull();
     animation.currentTime = 1566;
     advance(16);
@@ -512,10 +522,33 @@ describe('메인 장면의 간헐적인 인사', () => {
     expect(wave.dataset.morphProgress).toBe('0.000');
     expect(arm.getAttribute('d')).toBe(original);
     advance(1800);
+    expect(arm.getAttribute('d')).toBe(original);
+  });
+
+  it.each([
+    ['gardener', null, 'right', '738px 716px'],
+    ['sleepy', 'sleepy', 'left', '512px 716px'],
+    ['captain', null, 'right', '738px 716px'],
+  ])('%s 인사에서 소매가 팔의 윤곽과 어깨 회전을 공유한다', (costume, hand, side, shoulder) => {
+    const view = render(<PandaMascot stage={5} ambient wardrobe={{ costume, hand }} />);
+    const svg = view.container.querySelector('svg');
+    const arm = part(svg, 'arm-' + side).querySelector('path');
+    const sleeve = part(svg, 'accessory-sleeve-' + side);
+    const wave = arm.closest('.panda-mascot__arm-wave');
+    const original = arm.getAttribute('d');
+    advance(12000);
+    advance(216);
+    expect(svg.getAttribute('data-ambient')).toBe('greeting');
+    expect(svg.getAttribute('data-wave-side')).toBe(side);
+    expect(svg.getAttribute('data-wave-mode')).toBe('rotate');
+    expect(svg.style.getPropertyValue('--panda-wave-shoulder')).toBe(shoulder);
+    expect(arm.getAttribute('d')).toBe(original);
+    expect(wave.contains(sleeve)).toBe(true);
+    const clip = wave.querySelector('clipPath');
+    expect(clip.querySelector('use').getAttribute('href')).toBe('#' + arm.id);
+    expect(sleeve.parentElement.getAttribute('clip-path')).toBe('url(#' + clip.id + ')');
     expect(wave.querySelector('.panda-mascot__sleeve-morph')).toBeNull();
     expect(sleeve.style.visibility).toBe('');
-    expect(arm.getAttribute('d')).toBe(original);
-    expect([...svg.querySelectorAll('image')]).toEqual(images);
   });
 
   it('실제 SVG 좌우 기준으로 팔 반대편에 몸과 고개를 기울이고 든 팔 쪽 발을 든다', () => {
@@ -540,7 +573,7 @@ describe('메인 장면의 간헐적인 인사', () => {
       expect(waveRules[0].style.getPropertyValue('transform-origin')).toBe('var(--panda-wave-shoulder)');
       expect(waveRules[0].selectorText).not.toContain('__arm-idle');
       expect(rules.find(rule => rule.name === 'panda-mascot-wave-flip')).toBeUndefined();
-      for (const [side, wardrobe, sign] of [['right', { costume: 'gardener' }, -1], ['left', { costume: 'gardener', hand: 'gardener' }, 1]]) {
+      for (const [side, wardrobe, sign] of [['right', null, -1], ['left', { hand: 'gardener' }, 1]]) {
         const view = render(<PandaMascot stage={5} ambient wardrobe={wardrobe} />);
         advance(12000);
         const svg = view.container.querySelector('svg');
@@ -578,10 +611,9 @@ describe('메인 장면의 간헐적인 인사', () => {
         expect(waved.length).toBe(1);
         expect(window.getComputedStyle(waved[0].parentElement).transformOrigin).toBe(shoulder.map(value => value + 'px').join(' '));
         expect(waved[0].contains(part(svg, 'arm-' + side))).toBe(true);
-        expect(part(svg, 'accessory-sleeve-' + side).parentElement).toBe(waved[0]);
         expect(waved[0].contains(part(svg, 'arm-' + (side === 'left' ? 'right' : 'left')))).toBe(false);
         expect(waved[0].contains(part(svg, 'head'))).toBe(false);
-        if (wardrobe.hand) expect(waved[0].contains(part(svg, 'accessory-hand'))).toBe(false);
+        if (wardrobe?.hand) expect(waved[0].contains(part(svg, 'accessory-hand'))).toBe(false);
         const feet = [...svg.querySelectorAll('[data-motion-part="leg"]')].filter(node => node.matches(footRules[0].selectorText));
         expect(feet.length).toBe(1);
         expect(feet[0].contains(part(svg, 'leg-' + side))).toBe(true);

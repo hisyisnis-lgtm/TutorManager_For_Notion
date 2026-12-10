@@ -54,7 +54,10 @@ export function createPandaFixtureApi({ storageKey, query = new URLSearchParams(
       const serverProfile = { ...current };
       delete serverProfile.version;
       delete serverProfile.revision;
-      const next = normalizePandaGameProfile({ ...applyPandaAction(serverProfile, action, earnedTotal), revision: current.revision + 1 });
+      let updated;
+      try { updated = applyPandaAction(serverProfile, action, earnedTotal); }
+      catch (error) { throw Object.assign(error, { snapshot: snapshot() }); }
+      const next = normalizePandaGameProfile({ ...updated, revision: current.revision + 1 });
       localStorage.setItem(serverKey, JSON.stringify(next));
       if (action.type === 'dismiss-transition') localStorage.setItem(transitionKey, JSON.stringify({ ...transition(), noticeSeen: true }));
       receipts[action.requestId] = { signature, action: { type: action.type, requestId: action.requestId } };
