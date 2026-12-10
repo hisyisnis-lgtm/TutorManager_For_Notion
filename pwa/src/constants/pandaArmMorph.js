@@ -171,7 +171,7 @@ export function createPandaArmBend(outline, shoulder, elbow, wrist) {
   });
 
   return (elbowRotation, wristRotation) => {
-    const bones = [[wrist, 76, wristRotation], [elbow, 136, elbowRotation]]
+    const bones = [[wrist, 36, wristRotation], [elbow, 136, elbowRotation]]
       .filter(([, , [cosine, sine]]) => Number.isFinite(cosine) && Number.isFinite(sine) && (cosine !== 1 || sine !== 0));
     if (!bones.length) return outline;
     const bend = ({ x, y }, control) => {

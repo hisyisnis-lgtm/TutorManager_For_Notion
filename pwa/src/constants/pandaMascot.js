@@ -34,7 +34,7 @@ export const PANDA_ADULT_ARM_JOINTS = {
   left: { x: 512, y: 716, bind: 20.6 },
 };
 export const PANDA_ADULT_ELBOW = 151;
-export const PANDA_ADULT_WRIST = 211;
+export const PANDA_ADULT_WRIST = 222;
 
 export const PANDA_STAGE_LABELS = [
   '알',
