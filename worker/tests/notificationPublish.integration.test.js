@@ -87,7 +87,7 @@ describe('all ntfy publishing requires credentials', () => {
     const signature = createHmac('sha256', env.NOTION_WEBHOOK_SECRET).update(body).digest('hex');
     const work = [];
     const response = await worker.fetch(new Request('https://worker.test/notion-webhook', {
-      method: 'POST', body, headers: { 'Content-Type': 'application/json', 'X-Notion-Signature': `v0=${signature}` },
+      method: 'POST', body, headers: { 'Content-Type': 'application/json', 'X-Notion-Signature': `sha256=${signature}` },
     }), env, { waitUntil: promise => work.push(promise) });
     expect(response.status).toBe(200);
     await Promise.all(work);

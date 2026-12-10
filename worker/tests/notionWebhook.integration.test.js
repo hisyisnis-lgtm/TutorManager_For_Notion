@@ -50,14 +50,17 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function sendNotion({ id = eventId, attempt = 1 } = {}) {
+function sendNotion({ id = eventId, attempt = 1, prefix = 'sha256=', alterBody = false } = {}) {
   const body = JSON.stringify({
-    id, type: 'page.properties_updated', attempt_number: attempt,
-    data: { parent: { id: classDb } }, entity: { id: classId },
-  });
+    id, type: 'page.properties_updated', api_version: '2025-09-03', attempt_number: attempt,
+    workspace_name: '합성 워크스페이스',
+    data: { parent: { id: classDb, type: 'database', data_source_id: '55555555-5555-4555-8555-555555555555' } },
+    entity: { id: classId, type: 'page' },
+  }, null, 2);
   const signature = createHmac('sha256', sharedSecret).update(body).digest('hex');
   return worker.fetch(new Request('https://fixture.invalid/notion-webhook', {
-    method: 'POST', body, headers: { 'Content-Type': 'application/json', 'X-Notion-Signature': 'v0=' + signature },
+    method: 'POST', body: alterBody ? body + '\n' : body,
+    headers: { 'Content-Type': 'application/json', 'X-Notion-Signature': prefix + signature },
   }), env, { waitUntil: promise => work.push(promise) });
 }
 
@@ -68,9 +71,14 @@ function report(job, runId, action) {
 }
 
 it('records signed retries with one stable identity, and skips an unchanged title on a later event', async () => {
+  const observations = vi.spyOn(console, 'log');
   const responses = await Promise.all([sendNotion(), sendNotion({ attempt: 2 })]);
   expect(responses.map(response => response.status)).toEqual([200, 200]);
   await Promise.all(work);
+  const receipts = observations.mock.calls.filter(([message]) => message === '[webhook] Notion 이벤트 접수');
+  expect(receipts.map(([, receipt]) => receipt.queued).sort()).toEqual([0, 3]);
+  expect(receipts.map(([, receipt]) => receipt.existing).sort()).toEqual([0, 3]);
+  expect(receipts.filter(([, receipt]) => receipt.redelivery)).toHaveLength(1);
   expect(titleWrites).toBe(1);
   expect(dispatches.map(item => item.event_type).sort()).toEqual(['conflict-check', 'session-shortage-check']);
   expect(local.sqlite.prepare('SELECT COUNT(*) AS count FROM notion_webhook_jobs WHERE event_id = ?').get(eventId).count).toBe(3);
@@ -78,6 +86,13 @@ it('records signed retries with one stable identity, and skips an unchanged titl
   await Promise.all(work);
   expect(titleWrites).toBe(1);
   expect(dispatches).toHaveLength(4);
+});
+
+it('rejects the legacy prefix and changes to the original body before enqueueing', async () => {
+  expect((await sendNotion({ prefix: 'v0=' })).status).toBe(401);
+  expect((await sendNotion({ alterBody: true })).status).toBe(401);
+  expect(local.sqlite.prepare('SELECT COUNT(*) AS count FROM notion_webhook_jobs').get().count).toBe(0);
+  expect(work).toHaveLength(0);
 });
 
 it('retries failed GitHub submission from the scheduled drain while completed work stays done', async () => {

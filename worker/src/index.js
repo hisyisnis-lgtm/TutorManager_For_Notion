@@ -289,7 +289,7 @@ async function verifyToken(token, env) {
   return !!(await verifyTeacherSession(env, token));
 }
 
-// HMAC-SHA256 서명 생성 → hex (Notion 웹훅 검증용)
+// Solapi 요청용 HMAC-SHA256 서명 생성.
 async function hmacSha256Hex(secret, message) {
   const key = await crypto.subtle.importKey(
     'raw',
@@ -302,6 +302,16 @@ async function hmacSha256Hex(secret, message) {
   return Array.from(new Uint8Array(sig))
     .map(b => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+async function verifyNotionWebhookSignature(secret, signature, body) {
+  const hex = /^sha256=([0-9a-fA-F]{64})$/.exec(signature)?.[1];
+  if (!hex) return false;
+  const mac = Uint8Array.from(hex.match(/../g), pair => Number.parseInt(pair, 16));
+  const key = await crypto.subtle.importKey(
+    'raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'],
+  );
+  return crypto.subtle.verify('HMAC', key, mac, body);
 }
 
 async function processNotionWebhookJobs(env, inlineEventId) {
@@ -326,11 +336,11 @@ async function processNotionWebhookJobs(env, inlineEventId) {
 
 // Notion에는 이벤트를 D1에 보관한 뒤 응답한다. 워커와 Actions는 각 작업을 별도로 처리한다.
 async function handleNotionWebhook(request, env, ctx) {
-  const body = await request.text();
+  const body = await request.arrayBuffer();
 
   // Notion 구독 인증 챌린지 처리 (verification_token 포함 시 즉시 응답)
   let parsed = null;
-  try { parsed = JSON.parse(body); } catch {}
+  try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)); } catch {}
   if (parsed?.verification_token) {
     return new Response(JSON.stringify({ challenge: parsed.verification_token }), {
       status: 200,
@@ -338,15 +348,14 @@ async function handleNotionWebhook(request, env, ctx) {
     });
   }
 
-  // Notion HMAC-SHA256 서명 검증 (X-Notion-Signature: v0=<hex>)
+  // Verify Notion's sha256= signature over the bytes received, before using the event.
   // 시크릿 미설정 시 fail-closed: 요청을 거부해 인증 없는 접근 차단
   if (!env.NOTION_WEBHOOK_SECRET) {
     console.error('[webhook] NOTION_WEBHOOK_SECRET 미설정. npx wrangler secret put NOTION_WEBHOOK_SECRET 실행 필요.');
     return new Response('Webhook secret not configured', { status: 500 });
   }
-  const sigHeader = request.headers.get('X-Notion-Signature') || '';
-  const expected = 'v0=' + (await hmacSha256Hex(env.NOTION_WEBHOOK_SECRET, body));
-  if (expected !== sigHeader) {
+  const signature = request.headers.get('X-Notion-Signature') || '';
+  if (!await verifyNotionWebhookSignature(env.NOTION_WEBHOOK_SECRET, signature, body)) {
     return new Response('Unauthorized', { status: 401 });
   }
 
@@ -379,13 +388,17 @@ async function handleNotionWebhook(request, env, ctx) {
   }
 
   const key = eventId.toLowerCase();
+  let queued;
   try {
-    await enqueueNotionJobs(env, { eventId: key, tasks });
+    queued = await enqueueNotionJobs(env, { eventId: key, tasks });
   } catch {
     console.error('[webhook] 작업 기록 실패');
     return new Response('Webhook queue unavailable', { status: 503 });
   }
 
+  console.log('[webhook] Notion 이벤트 접수', {
+    queued, existing: tasks.length - queued, redelivery: Number.isInteger(parsed.attempt_number) && parsed.attempt_number > 1,
+  });
   ctx.waitUntil(processNotionWebhookJobs(env, key).catch(() => console.error('[webhook] 작업 실행 연결 실패')));
   return new Response('OK', { status: 200 });
 }

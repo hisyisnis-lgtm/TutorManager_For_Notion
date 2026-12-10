@@ -37,7 +37,7 @@ async function isValidJobTicket(secret, eventId, job, generation, hex) {
 // event keys are kept to suppress redelivery, while the page ID is cleared.
 export async function enqueueNotionJobs(env, { eventId, tasks }) {
   if (!isUuid(eventId) || !Array.isArray(tasks) || tasks.length > 4) throw new Error('invalid_notion_job');
-  if (!tasks.length) return;
+  if (!tasks.length) return 0;
   const db = env.GAME_DB;
   const at = seconds();
   const statements = tasks.map(({ job, pageId }) => {
@@ -50,6 +50,7 @@ export async function enqueueNotionJobs(env, { eventId, tasks }) {
   });
   const results = await db.batch(statements);
   if (results.some(result => !result.success)) throw new Error('notion_job_enqueue_failed');
+  return results.reduce((count, result) => count + result.meta.changes, 0);
 }
 
 function reserve(db, candidate) {
