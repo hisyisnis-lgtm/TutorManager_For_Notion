@@ -728,7 +728,7 @@ function Stage5({ prefix, wardrobe, motion, wavingSide }) {
             <g id={prefix + "-s5-22"} data-part={"arms"}>
               <g className={"panda-mascot__arm-idle panda-mascot__arm-idle--right"} data-motion-part={"arm"}>
                 <g className={"panda-mascot__arm-wave panda-mascot__arm-wave--right"} data-motion-part={"arm-wave"}>
-                  <PandaAdultArm side="right" id={prefix + "-s5-23"} skinId={prefix + "-s5-24"} greeting={wavingSide === "right"} />
+                  <PandaAdultArm side="right" id={prefix + "-s5-23"} skinId={prefix + "-s5-24"} outline={"M732.6,690c-66.4,31.6-13.6,109.1,7.1,155.6,14.3,27.9,22.7,81.2,35.5,102.3,20.6,48.5,97.6,28,106.2-13.6,24.8-62.2-95.4-246-148.8-244.2Z"} fill={"url(#" + prefix + "-s5-2)"} greeting={wavingSide === "right"} />
                   <PandaWardrobeArtwork wardrobe={wardrobe} slot="sleeve-right" armPathId={prefix + "-s5-24"} />
                 </g>
               </g>
@@ -736,7 +736,7 @@ function Stage5({ prefix, wardrobe, motion, wavingSide }) {
             <g id={prefix + "-s5-25"} data-part={"arms"}>
               <g className={"panda-mascot__arm-idle panda-mascot__arm-idle--left"} data-motion-part={"arm"}>
                 <g className={"panda-mascot__arm-wave panda-mascot__arm-wave--left"} data-motion-part={"arm-wave"}>
-                  <PandaAdultArm side="left" id={prefix + "-s5-26"} skinId={prefix + "-s5-27"} greeting={wavingSide === "left"} />
+                  <PandaAdultArm side="left" id={prefix + "-s5-26"} skinId={prefix + "-s5-27"} outline={"M368.5,934.2c8.6,41.7,85.6,62.2,106.2,13.6,12.7-21,21.2-74.4,35.5-102.3,20.6-46.5,73.5-123.9,7.1-155.6-53.4-1.8-173.6,182-148.8,244.2Z"} fill={"url(#" + prefix + "-s5-3)"} greeting={wavingSide === "left"} />
                   <PandaWardrobeArtwork wardrobe={wardrobe} slot="sleeve-left" armPathId={prefix + "-s5-27"} />
                 </g>
               </g>

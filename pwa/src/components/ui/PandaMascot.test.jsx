@@ -11,18 +11,29 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstub
 const names = ['01-egg', '02-hatching', '03-baby', '04-child', '05-teen', '06-adult'];
 const allStages = () => render(<>{names.map((name, stage) => <PandaMascot key={name} stage={stage} />)}</>);
 const part = (svg, key) => svg.querySelector('[data-part="' + key + '"]');
+const readArtwork = name => new DOMParser().parseFromString(
+  readFileSync(new URL('../../../../05_assets/Mascot/student-panda-user-edits/2026-09-17-growth/' + name + '.svg', import.meta.url), 'utf8'),
+  'image/svg+xml',
+);
+const pointValues = values => [...values.matchAll(/-?(?:\d+\.?\d*|\.\d+)/g)].map(([value]) => Number(value));
 
-function expectSmoothArmContour(path) {
+function expectSmoothArmContour(path, sourcePath) {
   const commands = [...path.matchAll(/([MCZ])([^MCZ]*)/g)];
   expect(commands.map(([, command]) => command).join('')).toMatch(/^MC{4,}Z$/);
-  const pointValues = values => [...values.matchAll(/-?(?:\d+\.?\d*|\.\d+)/g)].map(([value]) => Number(value));
   const start = pointValues(commands[0][2]);
   const segments = commands.slice(1, -1).map(([, , values]) => pointValues(values));
-  expect(segments.at(-1).slice(4)).toEqual(start);
-  segments.forEach((segment, index) => {
+  const archivedCurveCount = (pointValues(sourcePath).length - 2) / 6;
+  const subdivisions = 4;
+  expect(segments.length).toBeGreaterThanOrEqual(archivedCurveCount * subdivisions);
+  expect(segments.length % subdivisions).toBe(0);
+  const [lastX, lastY] = segments.at(-1).slice(4);
+  expect(Math.hypot(lastX - start[0], lastY - start[1])).toBeLessThan(1);
+  segments.slice(0, archivedCurveCount * subdivisions).forEach((segment, index) => {
     expect(segment).toHaveLength(6);
+    // 새 분할점에서만 접선을 검사한다. 원화가 갖고 있던 모서리까지 곡선으로 바꾸지 않는다.
+    if ((index + 1) % subdivisions === 0) return;
     const [, , controlX, controlY, endX, endY] = segment;
-    const [nextX, nextY] = segments[(index + 1) % segments.length];
+    const [nextX, nextY] = segments[index + 1];
     const inbound = [endX - controlX, endY - controlY];
     const outbound = [nextX - endX, nextY - endY];
     const scale = Math.hypot(...inbound) * Math.hypot(...outbound);
@@ -50,13 +61,12 @@ it('keeps the default face until an expression loads and uses the action face wh
 });
 
 describe('사용자 편집 판다 6단계', () => {
-  it('별도로 편집한 입과 성체 팔을 제외한 사용자 경로와 도형 변환을 보존한다', () => {
+  it('별도로 복원 요청한 입을 제외한 사용자 경로와 도형 변환을 보존한다', () => {
     const { container } = allStages();
     expect(screen.getAllByRole('img').map(n => n.querySelector('title').textContent)).toEqual(PANDA_STAGE_LABELS);
-    const geometry = (root, adult) => {
+    const geometry = root => {
       return [...root.querySelectorAll('path,ellipse,circle,rect,polygon')].filter(n => (
         !n.closest('[data-part="mouth"], [data-group="mouth"], [data-part="mouth-chew-closed"], [data-part^="eye-squeezed-"], defs')
-        && (!adult || !n.closest('[data-part="arm-left"], [data-part="arm-right"]'))
       )).map(n => {
       const result = {};
       for (const name of ['d','cx','cy','r','rx','ry','x','y','width','height','points','transform']) {
@@ -66,11 +76,10 @@ describe('사용자 편집 판다 6단계', () => {
       });
     };
     names.forEach((name, i) => {
-      const raw = readFileSync(new URL('../../../../05_assets/Mascot/student-panda-user-edits/2026-09-17-growth/' + name + '.svg', import.meta.url), 'utf8');
-      const source = new DOMParser().parseFromString(raw, 'image/svg+xml');
+      const source = readArtwork(name);
       source.querySelectorAll('[data-part="background"],[data-part="ground-shadow"],[data-part="feeding-size"],[data-part="petting-hand-position"],[data-part^="eye-smile-"]').forEach(n => n.remove());
       const actual = part(container.querySelectorAll('svg[data-stage]')[i], 'artwork');
-      expect(geometry(actual, i === 5), name + ' 편집 경로 보존').toEqual(geometry(source, i === 5));
+      expect(geometry(actual), name + ' 편집 경로 보존').toEqual(geometry(source));
     });
   }, 15000);
 
@@ -520,9 +529,9 @@ describe('메인 장면의 간헐적인 인사', () => {
   });
 
   it.each([
-    ['right', null, 24, 'translate(738 716) rotate(-20.6)'],
-    ['left', { hand: 'gardener' }, 27, 'translate(512 716) rotate(20.6)'],
-  ])('성체 %s 팔만 하나의 매끈한 외곽선으로 굽히고 인사를 마치면 기본 곡선으로 복원한다', (side, wardrobe, originalPathId, bindPose) => {
+    ['right', null, 24, '1', 'translate(738 716) rotate(-20.6)'],
+    ['left', { hand: 'gardener' }, 27, '11', 'translate(512 716) rotate(20.6)'],
+  ])('성체 %s 팔은 원화의 모양과 색을 유지하고 인사하는 쪽만 하나의 곡선으로 굽힌다', (side, wardrobe, originalPathId, archiveSuffix, bindPose) => {
     const view = render(<PandaMascot stage={5} ambient wardrobe={wardrobe} />);
     const svg = view.container.querySelector('svg');
     const arm = part(svg, 'arm-' + side);
@@ -536,12 +545,30 @@ describe('메인 장면의 간헐적인 인사', () => {
     expect(skin.id).toMatch(new RegExp('-s5-' + originalPathId + '$'));
     expect([...arm.querySelectorAll('path')]).toEqual([skin]);
     expect(elbow.querySelector('path')).toBeNull();
-    expect(skin.closest('[transform]').getAttribute('transform')).toBe(bindPose);
     expect(elbow.closest('[transform]').getAttribute('transform')).toBe(bindPose);
     expect(elbow.style.transformOrigin).toBe('0px 151px');
     const rest = skin.getAttribute('d');
     const otherRest = otherSkin.getAttribute('d');
-    expectSmoothArmContour(rest);
+    const artwork = readArtwork('06-adult');
+    const sourcePath = artwork.getElementById('panda-06-adult-arm-right-outline-' + archiveSuffix);
+    expect(rest).toBe(sourcePath.getAttribute('d'));
+    expect(skin.getAttribute('transform')).toBe(sourcePath.getAttribute('transform'));
+    const sourceClass = sourcePath.getAttribute('class');
+    const sourcePaintId = artwork.querySelector('style').textContent.match(new RegExp('\\.' + sourceClass + '\\s*\\{\\s*fill:\\s*url\\(#([^)]*)\\)'))?.[1];
+    const actualPaintId = skin.closest('[fill]').getAttribute('fill').match(/^url\(#([^)]*)\)$/)?.[1];
+    const sourcePaint = artwork.getElementById(sourcePaintId);
+    const actualPaint = svg.querySelector(`[id="${actualPaintId}"]`);
+    expect(sourcePaint.localName).toBe('linearGradient');
+    expect(actualPaint.localName).toBe('linearGradient');
+    for (const attribute of ['x1', 'y1', 'x2', 'y2', 'gradientTransform', 'gradientUnits']) {
+      expect(actualPaint.getAttribute(attribute)).toBe(sourcePaint.getAttribute(attribute));
+    }
+    const paintStops = (paint, root) => {
+      const base = paint.getAttribute('href') || paint.getAttribute('xlink:href');
+      const swatch = base ? root.querySelector(`[id="${base.slice(1)}"]`) : paint;
+      return [...swatch.querySelectorAll('stop')].map(stop => [stop.getAttribute('offset'), stop.getAttribute('stop-color')]);
+    };
+    expect(paintStops(actualPaint, svg)).toEqual(paintStops(sourcePaint, artwork));
     const readStyle = window.getComputedStyle.bind(window);
     let bend = 0;
     vi.spyOn(window, 'getComputedStyle').mockImplementation((target, pseudo) => target === elbow
@@ -550,12 +577,13 @@ describe('메인 장면의 간헐적인 인사', () => {
     advance(12000);
     expect(svg.getAttribute('data-ambient')).toBe('greeting');
     expect(svg.getAttribute('data-wave-side')).toBe(side);
+    expect(skin.getAttribute('d')).toBe(rest);
     bend = side === 'right' ? -.5 : .5;
     advance(32);
     expect(part(arm, 'arm-skin')).toBe(skin);
     expect(skin.getAttribute('d')).not.toBe(rest);
     expect(otherSkin.getAttribute('d')).toBe(otherRest);
-    expectSmoothArmContour(skin.getAttribute('d'));
+    expectSmoothArmContour(skin.getAttribute('d'), rest);
     expect(shoulder.querySelector('.panda-mascot__sleeve-morph')).toBeNull();
 
     advance(1768);

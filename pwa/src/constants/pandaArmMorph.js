@@ -154,6 +154,45 @@ export function transformPandaArmPath(d, matrix) {
   }))));
 }
 
+/** Bend the authored contour across the elbow without redrawing its bind pose. */
+export function createPandaArmBend(outline, shoulder, elbow) {
+  const angle = shoulder.bind * Math.PI / 180;
+  const bindCosine = Math.cos(angle), bindSine = Math.sin(angle);
+  const toLocal = point => {
+    const x = point.x - shoulder.x, y = point.y - shoulder.y;
+    return { x: x * bindCosine + y * bindSine, y: -x * bindSine + y * bindCosine };
+  };
+  const toCanvas = (x, y) => ({ x: x * bindCosine - y * bindSine + shoulder.x,
+    y: x * bindSine + y * bindCosine + shoulder.y });
+  const blendStart = elbow - 68, blendLength = 136;
+  const curves = parseContour(outline).flatMap(curve => {
+    const local = curve.map(toLocal);
+    // Subdivision is exact and gives the transition more points to bend.
+    return [0, .25, .5, .75].map(start => curvePart(local, start, start + .25));
+  });
+
+  return (cosine, sine) => {
+    if (!Number.isFinite(cosine) || !Number.isFinite(sine) || (cosine === 1 && sine === 0)) return outline;
+    const bend = ({ x, y }, control) => {
+      const tx = control.x - x, ty = control.y - y;
+      const t = Math.min(1, Math.max(0, (y - blendStart) / blendLength));
+      const weight = t * t * (3 - 2 * t);
+      const tangentWeight = 6 * t * (1 - t) * ty / blendLength;
+      const deltaX = (cosine - 1) * x - sine * (y - elbow);
+      const deltaY = sine * x + (cosine - 1) * (y - elbow);
+      const bentX = x + weight * deltaX, bentY = y + weight * deltaY;
+      // Transform the tangent at the endpoint with the same bend.
+      const bentTx = tx + weight * ((cosine - 1) * tx - sine * ty) + tangentWeight * deltaX;
+      const bentTy = ty + weight * (sine * tx + (cosine - 1) * ty) + tangentWeight * deltaY;
+      return [toCanvas(bentX, bentY), toCanvas(bentX + bentTx, bentY + bentTy)];
+    };
+    return serialize(curves.map(([start, first, last, end]) => {
+      const [p0, p1] = bend(start, first), [p3, p2] = bend(end, last);
+      return [p0, p1, p2, p3];
+    }));
+  };
+}
+
 /** Mirror an untextured closed outline around its authored shoulder-to-hand axis. */
 export function createPandaArmMorph(d, { shoulder, normalizeAngle }) {
   if (!Number.isFinite(shoulder?.x) || !Number.isFinite(shoulder?.y) || !Number.isFinite(normalizeAngle)) {
