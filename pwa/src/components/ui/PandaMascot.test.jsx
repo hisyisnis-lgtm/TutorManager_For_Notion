@@ -648,7 +648,7 @@ describe('메인 장면의 간헐적인 인사', () => {
     expect(sleeve.style.visibility).toBe('');
   });
 
-  it('인사 중 몸의 대기 자세와 든 팔을 고정하고 손목만 두 번 흔든다', () => {
+  it('인사 중 몸과 낮춘 어깨 축을 유지하며 팔꿈치와 손목이 함께 두 번 움직인다', () => {
     const style = document.createElement('style');
     style.textContent = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'PandaMascot.css'), 'utf8');
     document.head.append(style);
@@ -678,15 +678,18 @@ describe('메인 장면의 간헐적인 인사', () => {
         expect(rotations.some(rotation => !isRest(rotation))).toBe(true);
         for (const rotation of rotations) expect(rotation).toMatch(/^rotate\(/);
       }
+      const liftedKeys = [26, 81];
+      const turningKeys = [[34, 38, 56, 60], [45, 49, 67, 71]];
+      const activeFrames = frames => [...frames.cssRules].filter(frame => !isRest(rotationOf(frame)));
+      expect(activeFrames(waveFrames).map(percentageKeys)).toEqual([liftedKeys]);
+      const elbowPoses = activeFrames(elbowFrames);
+      expect(elbowPoses.map(percentageKeys)).toEqual([liftedKeys, ...turningKeys]);
       for (const frames of [waveFrames, elbowFrames]) {
-        const heldFrames = [...frames.cssRules].filter(frame => !isRest(rotationOf(frame)));
-        expect(new Set(heldFrames.map(rotationOf)).size).toBe(1);
-        expect(heldFrames.flatMap(percentageKeys)).toEqual([26, 81]);
         const restKeys = [...frames.cssRules].filter(frame => isRest(rotationOf(frame))).flatMap(percentageKeys);
-        expect(restKeys.every(percentage => percentage < 26 || percentage > 81)).toBe(true);
+        expect(restKeys.every(percentage => percentage < liftedKeys[0] || percentage > liftedKeys[1])).toBe(true);
       }
-      const wristExtremes = [...wristFrames.cssRules].filter(frame => !isRest(rotationOf(frame)));
-      expect(wristExtremes.map(percentageKeys)).toEqual([[34, 38, 56, 60], [45, 49, 67, 71]]);
+      const wristExtremes = activeFrames(wristFrames);
+      expect(wristExtremes.map(percentageKeys)).toEqual(turningKeys);
       const [inward, outward] = wristExtremes.map(rotationOf);
       expect(inward).not.toBe(outward);
       expect(waveRules[0].style.getPropertyValue('transform-origin')).toBe('var(--panda-wave-shoulder)');
@@ -714,7 +717,11 @@ describe('메인 장면의 간헐적인 인사', () => {
         };
         expect(Math.sign(angle(inward))).toBe(sign);
         expect(Math.sign(angle(outward))).toBe(-sign);
-        expect(shoulder).toEqual(side === 'right' ? [738, 716] : [512, 716]);
+        const [elbowLift, elbowInward, elbowOutward] = elbowPoses.map(frame => sign * angle(rotationOf(frame)));
+        expect(elbowOutward).toBeGreaterThan(0);
+        expect(elbowLift).toBeGreaterThan(elbowOutward);
+        expect(elbowInward).toBeGreaterThan(elbowLift);
+        expect(shoulder).toEqual(side === 'right' ? [738, 732] : [512, 732]);
         const waved = [...svg.querySelectorAll('.panda-mascot__arm-wave')].filter(node => node.matches(waveRules[0].selectorText));
         expect(waved.length).toBe(1);
         expect(waved[0].contains(part(svg, 'arm-' + side))).toBe(true);

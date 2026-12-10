@@ -224,16 +224,20 @@ button.panda-game-panda:active:not(:disabled) > .panda-figure { scale: .96; }
 /* A quiet, occasional greeting is opt-in for the main scene only. Original
    arms keep their sleeves; hand props stay on the non-waving arm. */
 .panda-mascot {
-  --panda-wave-lift: -97deg;
-  --panda-elbow-bend: -30deg;
-  --panda-wrist-in: -28deg;
-  --panda-wrist-out: 24deg;
+  --panda-wave-lift: -94deg;
+  --panda-elbow-bend: -24deg;
+  --panda-elbow-in: -33deg;
+  --panda-elbow-out: -15deg;
+  --panda-wrist-in: -14deg;
+  --panda-wrist-out: 13deg;
 }
 .panda-mascot[data-wave-side='left'] {
-  --panda-wave-lift: 97deg;
-  --panda-elbow-bend: 30deg;
-  --panda-wrist-in: 28deg;
-  --panda-wrist-out: -24deg;
+  --panda-wave-lift: 94deg;
+  --panda-elbow-bend: 24deg;
+  --panda-elbow-in: 33deg;
+  --panda-elbow-out: 15deg;
+  --panda-wrist-in: 14deg;
+  --panda-wrist-out: -13deg;
 }
 .panda-mascot__forearm, .panda-mascot__wrist { transform-box: view-box; }
 .panda-mascot[data-stage='4'] .panda-mascot__body-action {
@@ -270,6 +274,8 @@ button.panda-game-panda:active:not(:disabled) > .panda-figure { scale: .96; }
 @keyframes panda-mascot-wave-elbow {
   0%, 10%, 98%, 100% { transform: rotate(0deg); }
   26%, 81% { transform: rotate(var(--panda-elbow-bend)); }
+  34%, 38%, 56%, 60% { transform: rotate(var(--panda-elbow-in)); }
+  45%, 49%, 67%, 71% { transform: rotate(var(--panda-elbow-out)); }
 }
 @keyframes panda-mascot-wave-wrist {
   0%, 25%, 80%, 100% { transform: rotate(0deg); }

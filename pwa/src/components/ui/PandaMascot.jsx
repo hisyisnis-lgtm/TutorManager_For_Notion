@@ -10,6 +10,8 @@ import './PandaAmbientMotion.css';
 
 // User artwork shares a canvas but has different crown heights.
 const HAND_OFFSET_Y = [130, 230, 215, 210, 90, 0];
+// Keep the raised sleeve a little lower against the bodice without shifting the bind pose.
+const ADULT_WAVE_SHOULDER_DROP = 16;
 // Keep the authored idle pivots for the growing panda.
 const GREETING_JOINTS = {
   1: { x: 715, y: 868, bind: -32.1099 },
@@ -34,6 +36,7 @@ export default function PandaMascot({
   // adult hand accessories use the right arm, so wave with its free left arm.
   const waveSide = stageIndex === 2 ? 'none' : activeWardrobe?.hand ? 'left' : 'right';
   const waveJoint = stageIndex === 5 ? PANDA_ADULT_ARM_JOINTS[waveSide] : GREETING_JOINTS[stageIndex];
+  const waveShoulderY = stageIndex === 5 ? waveJoint.y + ADULT_WAVE_SHOULDER_DROP : waveJoint?.y;
 
   useLayoutEffect(() => {
     // The greeting arm uses its fixed shoulder for idle as well. Keep the other
@@ -105,7 +108,7 @@ export default function PandaMascot({
       height={size}
       className={cn('panda-mascot', className)}
       style={{ '--panda-eating-duration': PANDA_MOTION_DURATION.eating + 'ms', '--panda-petting-duration': PANDA_MOTION_DURATION.petting + 'ms',
-        ...(waveJoint ? { '--panda-wave-shoulder': `${waveJoint.x}px ${waveJoint.y}px`, '--panda-arm-bind': waveJoint.bind + 'deg' } : {}), ...style }}
+        ...(waveJoint ? { '--panda-wave-shoulder': `${waveJoint.x}px ${waveShoulderY}px`, '--panda-arm-bind': waveJoint.bind + 'deg' } : {}), ...style }}
       data-stage={stageIndex}
       data-motion={activeMotion}
       data-action-id={actionId}
