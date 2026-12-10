@@ -34,6 +34,11 @@ export function getPandaItem(itemId) {
   return PANDA_WARDROBE_ITEMS.find(item => item.id === itemId) || null;
 }
 
+export function getPandaWardrobeArtworkUrl(setId, layer) {
+  const revision = setId === 'expr-side-eye' && layer === 'face' ? '-v2' : '';
+  return `/panda/wardrobe/${setId}-${layer}${revision}.svg`;
+}
+
 export function pandaEquippedToWardrobe(equipped) {
   return Object.fromEntries(PANDA_WARDROBE_SLOTS.map(({ id }) => {
     const item = getPandaItem(equipped?.[id]);

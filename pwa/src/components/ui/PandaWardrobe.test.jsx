@@ -224,6 +224,14 @@ describe('authored part cards', () => {
       '/panda/wardrobe/gardener-sleeve-right.svg', '/panda/wardrobe/gardener-costume.svg',
     ]);
   });
+  it('곁눈질 상점 썸네일은 새 이미지를 사용하고 미리보기는 기존 상품을 선택한다', async () => {
+    render(<PandaWardrobe {...base} profile={profile()} />);
+    await click('표정');
+    const item = screen.getByRole('button', { name: '곁눈질 미리보기', exact: true });
+    expect(item.querySelector('image').getAttribute('href')).toBe('/panda/wardrobe/expr-side-eye-face-v2.svg');
+    await click('곁눈질 미리보기');
+    expect(JSON.parse(screen.getByTestId('preview').dataset.wardrobe).face).toBe('expr-side-eye');
+  });
   it('shares the rarity background between its inventory card, equipped slot and transaction', async () => {
     render(<PandaWardrobe {...base} profile={profile({ owned: ['gardener:hat'], equipped: { hat: 'gardener:hat' } })} />);
     const card = screen.getByRole('button', { name: '새싹 정원사 모자 카드 해제' }).closest('article');

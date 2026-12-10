@@ -42,14 +42,18 @@ function expectSmoothArmContour(path, sourcePath) {
   });
 }
 
-it('keeps the default face until an expression loads and uses the action face when eating', () => {
-  const wardrobe = { face: 'expr-wink' };
+it.each([
+  ['expr-wink', '/panda/wardrobe/expr-wink-face.svg'],
+  ['expr-side-eye', '/panda/wardrobe/expr-side-eye-face-v2.svg'],
+])('%s keeps the default face until its artwork loads and uses the action face when eating', (face, href) => {
+  const wardrobe = { face };
   const view = render(<PandaMascot stage={5} wardrobe={wardrobe} />);
   const svg = view.container.querySelector('svg');
   const features = part(svg, 'facial-features');
   const expression = part(svg, 'accessory-face');
   expect(features.getAttribute('display')).toBeNull();
-  expect(expression.getAttribute('href')).toBe('/panda/wardrobe/expr-wink-face.svg');
+  expect(expression.getAttribute('data-wardrobe-set')).toBe(face);
+  expect(expression.getAttribute('href')).toBe(href);
   fireEvent.load(expression);
   expect(features.getAttribute('display')).toBe('none');
   view.rerender(<PandaMascot stage={5} wardrobe={wardrobe} motion="eating" />);

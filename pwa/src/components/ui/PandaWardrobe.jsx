@@ -5,7 +5,7 @@ import { Button } from '../shadcn/button.jsx';
 import { Dialog, DialogDescription, DialogOverlay, DialogPortal, DialogTitle } from '../shadcn/dialog.jsx';
 import PandaFigure from './PandaFigure.jsx';
 import PandaUiPresence from './PandaUiPresence.jsx';
-import { PANDA_ART_VIEWBOX, PANDA_PART_LAYERS, PANDA_PART_BOUNDS, PANDA_STICKER_SPEC, PANDA_WARDROBE_ITEMS, getPandaItem, pandaEquippedToWardrobe } from '../../constants/pandaWardrobe.js';
+import { PANDA_ART_VIEWBOX, PANDA_PART_LAYERS, PANDA_PART_BOUNDS, PANDA_STICKER_SPEC, PANDA_WARDROBE_ITEMS, getPandaItem, getPandaWardrobeArtworkUrl, pandaEquippedToWardrobe } from '../../constants/pandaWardrobe.js';
 import { getPandaSalePrice } from '../../constants/pandaGameState.js';
 import { PANDA_GAME_VARS } from '../../constants/pandaGameTheme.js';
 import usePandaDialogFocus from '../../hooks/usePandaDialogFocus.js';
@@ -41,7 +41,7 @@ function PartThumbnail({ item, className = '' }) {
       </filter>
     </defs>
     <g filter={'url(#' + filterId + ')'}>
-      {PANDA_PART_LAYERS[item.slot].map(layer => <image key={layer} href={'/panda/wardrobe/' + item.setId + '-' + layer + '.svg'} x={PANDA_ART_VIEWBOX[0]} y={PANDA_ART_VIEWBOX[1]} width={PANDA_ART_VIEWBOX[2]} height={PANDA_ART_VIEWBOX[3]} />)}
+      {PANDA_PART_LAYERS[item.slot].map(layer => <image key={layer} href={getPandaWardrobeArtworkUrl(item.setId, layer)} x={PANDA_ART_VIEWBOX[0]} y={PANDA_ART_VIEWBOX[1]} width={PANDA_ART_VIEWBOX[2]} height={PANDA_ART_VIEWBOX[3]} />)}
     </g>
   </svg>;
 }

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { getPandaItem, PANDA_ART_VIEWBOX, PANDA_PART_LAYERS, sanitizePandaWardrobe } from '../../constants/pandaWardrobe.js';
+import { getPandaItem, getPandaWardrobeArtworkUrl, PANDA_ART_VIEWBOX, PANDA_PART_LAYERS, sanitizePandaWardrobe } from '../../constants/pandaWardrobe.js';
 import './PandaWardrobeArtwork.css';
 
 const PART_SLOT = Object.fromEntries(Object.entries(PANDA_PART_LAYERS).flatMap(([slot, layers]) => layers.map(layer => [layer, slot])));
@@ -80,7 +80,7 @@ export default function PandaWardrobeArtwork({ wardrobe, slot, motion, armPathId
   const logicalSlot = PART_SLOT[slot];
   const candidate = wardrobe?.[logicalSlot];
   const set = typeof candidate === 'string' ? getPandaItem(candidate + ':' + logicalSlot)?.setId : null;
-  const href = set ? '/panda/wardrobe/' + set + '-' + slot + '.svg' : null;
+  const href = set ? getPandaWardrobeArtworkUrl(set, slot) : null;
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
   const canFlash = slot !== 'face' && !reducedMotion;
   const imageRef = useRef(null);

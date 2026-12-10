@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import catalog from '../../../03_data/panda/wardrobe.json';
-import { EMPTY_PANDA_WARDROBE, PANDA_ART_VIEWBOX, PANDA_PART_BOUNDS, PANDA_PART_LAYERS, PANDA_PART_RARITIES, PANDA_STICKER_SPEC, PANDA_WARDROBE_EXPRESSIONS, PANDA_WARDROBE_ITEMS, PANDA_WARDROBE_SETS, getPandaItem, getPandaLevelInfo, getPandaWardrobeStorageKey, getWearablePandaWardrobe, pandaEquippedToWardrobe, pandaWardrobeForSet, readPandaWardrobe, sanitizePandaWardrobe, savePandaWardrobe } from './pandaWardrobe.js';
+import { EMPTY_PANDA_WARDROBE, PANDA_ART_VIEWBOX, PANDA_PART_BOUNDS, PANDA_PART_LAYERS, PANDA_PART_RARITIES, PANDA_STICKER_SPEC, PANDA_WARDROBE_EXPRESSIONS, PANDA_WARDROBE_ITEMS, PANDA_WARDROBE_SETS, getPandaItem, getPandaLevelInfo, getPandaWardrobeArtworkUrl, getPandaWardrobeStorageKey, getWearablePandaWardrobe, pandaEquippedToWardrobe, pandaWardrobeForSet, readPandaWardrobe, sanitizePandaWardrobe, savePandaWardrobe } from './pandaWardrobe.js';
 
 beforeEach(() => { localStorage.clear(); vi.restoreAllMocks(); });
 
@@ -83,9 +83,18 @@ describe('공통 파츠 카탈로그 계약', () => {
       expect(x + width).toBeLessThanOrEqual(PANDA_ART_VIEWBOX[2]);
       expect(y + height).toBeLessThanOrEqual(PANDA_ART_VIEWBOX[3]);
       for (const layer of PANDA_PART_LAYERS[item.slot]) {
-        const source = readFileSync(path.resolve(process.cwd(), `public/panda/wardrobe/${item.setId}-${layer}.svg`), 'utf8');
+        const baseUrl = `/panda/wardrobe/${item.setId}-${layer}.svg`;
+        const revisedSideEye = item.setId === 'expr-side-eye' && layer === 'face';
+        const url = getPandaWardrobeArtworkUrl(item.setId, layer);
+        expect(url).toBe(revisedSideEye ? '/panda/wardrobe/expr-side-eye-face-v2.svg' : baseUrl);
+        const source = readFileSync(path.resolve(process.cwd(), 'public', url.slice(1)), 'utf8');
         expect(source).toContain(`viewBox="${PANDA_ART_VIEWBOX.join(' ')}"`);
         expect(source).not.toMatch(/<(?:image|script|foreignObject)\b/);
+        if (revisedSideEye) {
+          const previous = readFileSync(path.resolve(process.cwd(), 'public', baseUrl.slice(1)), 'utf8');
+          expect(previous).toContain(`viewBox="${PANDA_ART_VIEWBOX.join(' ')}"`);
+          expect(source).not.toBe(previous);
+        }
       }
     }
   });
