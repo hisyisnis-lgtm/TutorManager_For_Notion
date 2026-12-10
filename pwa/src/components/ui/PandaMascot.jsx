@@ -118,7 +118,10 @@ export default function PandaMascot({
     >
       {!decorative && <title id={prefix + '-title'}>{label || PANDA_STAGE_LABELS[stageIndex]}</title>}
       <g className="panda-mascot__body-idle">
-        <g data-part="artwork" className="panda-mascot__body-action panda-mascot__action"><PandaGrowthArtwork stage={stageIndex} prefix={prefix} wardrobe={activeWardrobe} motion={activeMotion} /></g>
+        <g data-part="artwork" className="panda-mascot__body-action panda-mascot__action">
+          <PandaGrowthArtwork stage={stageIndex} prefix={prefix} wardrobe={activeWardrobe} motion={activeMotion}
+            wavingSide={ambientMotion === 'greeting' ? waveSide : null} />
+        </g>
       </g>
       <PandaPettingHand offsetY={HAND_OFFSET_Y[stageIndex]} />
     </svg>

@@ -12,6 +12,25 @@ const names = ['01-egg', '02-hatching', '03-baby', '04-child', '05-teen', '06-ad
 const allStages = () => render(<>{names.map((name, stage) => <PandaMascot key={name} stage={stage} />)}</>);
 const part = (svg, key) => svg.querySelector('[data-part="' + key + '"]');
 
+function expectSmoothArmContour(path) {
+  const commands = [...path.matchAll(/([MCZ])([^MCZ]*)/g)];
+  expect(commands.map(([, command]) => command).join('')).toMatch(/^MC{4,}Z$/);
+  const pointValues = values => [...values.matchAll(/-?(?:\d+\.?\d*|\.\d+)/g)].map(([value]) => Number(value));
+  const start = pointValues(commands[0][2]);
+  const segments = commands.slice(1, -1).map(([, , values]) => pointValues(values));
+  expect(segments.at(-1).slice(4)).toEqual(start);
+  segments.forEach((segment, index) => {
+    expect(segment).toHaveLength(6);
+    const [, , controlX, controlY, endX, endY] = segment;
+    const [nextX, nextY] = segments[(index + 1) % segments.length];
+    const inbound = [endX - controlX, endY - controlY];
+    const outbound = [nextX - endX, nextY - endY];
+    const scale = Math.hypot(...inbound) * Math.hypot(...outbound);
+    expect(scale).toBeGreaterThan(0);
+    expect((inbound[0] * outbound[0] + inbound[1] * outbound[1]) / scale).toBeGreaterThan(.999);
+  });
+}
+
 it('keeps the default face until an expression loads and uses the action face when eating', () => {
   const wardrobe = { face: 'expr-wink' };
   const view = render(<PandaMascot stage={5} wardrobe={wardrobe} />);
@@ -503,53 +522,62 @@ describe('메인 장면의 간헐적인 인사', () => {
   it.each([
     ['right', null, 24, 'translate(738 716) rotate(-20.6)'],
     ['left', { hand: 'gardener' }, 27, 'translate(512 716) rotate(20.6)'],
-  ])('성체 %s 팔은 곧게 이어지고 인사 내내 상완과 전완의 곡선을 보존한다', (side, wardrobe, originalPathId, bindPose) => {
+  ])('성체 %s 팔만 하나의 매끈한 외곽선으로 굽히고 인사를 마치면 기본 곡선으로 복원한다', (side, wardrobe, originalPathId, bindPose) => {
     const view = render(<PandaMascot stage={5} ambient wardrobe={wardrobe} />);
     const svg = view.container.querySelector('svg');
     const arm = part(svg, 'arm-' + side);
     const shoulder = arm.closest('.panda-mascot__arm-wave--' + side);
-    const upper = part(arm, 'upper-arm');
+    const skin = part(arm, 'arm-skin');
     const elbow = arm.querySelector('[data-motion-part="elbow"]');
-    const forearm = part(elbow, 'forearm');
+    const otherSkin = part(part(svg, side === 'right' ? 'arm-left' : 'arm-right'), 'arm-skin');
     expect(shoulder).not.toBeNull();
     expect(elbow.classList.contains('panda-mascot__forearm--' + side)).toBe(true);
     expect(elbow.closest('.panda-mascot__arm-wave')).toBe(shoulder);
-    expect(upper.id).toMatch(new RegExp('-s5-' + originalPathId + '$'));
-    expect(elbow.contains(upper)).toBe(false);
-    expect(upper.getAttribute('transform')).toBe(bindPose);
-    expect(elbow.parentElement.getAttribute('transform')).toBe(bindPose);
+    expect(skin.id).toMatch(new RegExp('-s5-' + originalPathId + '$'));
+    expect([...arm.querySelectorAll('path')]).toEqual([skin]);
+    expect(elbow.querySelector('path')).toBeNull();
+    expect(skin.closest('[transform]').getAttribute('transform')).toBe(bindPose);
+    expect(elbow.closest('[transform]').getAttribute('transform')).toBe(bindPose);
     expect(elbow.style.transformOrigin).toBe('0px 151px');
-    expect(forearm.closest('[fill]')).toBe(arm);
-    const geometry = [upper, forearm].map(path => path.getAttribute('d'));
-    for (const path of geometry) {
-      expect(path).toMatch(/^M0 .+Z$/i);
-      const yCoordinates = path.match(/-?\d+(?:\.\d+)?/g).map(Number).filter((_, index) => index % 2 === 1);
-      expect(Math.min(...yCoordinates)).toBeLessThan(151);
-      expect(Math.max(...yCoordinates)).toBeGreaterThan(151);
-    }
+    const rest = skin.getAttribute('d');
+    const otherRest = otherSkin.getAttribute('d');
+    expectSmoothArmContour(rest);
+    const readStyle = window.getComputedStyle.bind(window);
+    let bend = 0;
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((target, pseudo) => target === elbow
+      ? { transform: `matrix(${Math.cos(bend)}, ${Math.sin(bend)}, ${-Math.sin(bend)}, ${Math.cos(bend)}, 0, 0)` }
+      : readStyle(target, pseudo));
     advance(12000);
     expect(svg.getAttribute('data-ambient')).toBe('greeting');
     expect(svg.getAttribute('data-wave-side')).toBe(side);
-    for (const elapsed of [216, 1000, 600]) {
-      advance(elapsed);
-      expect(part(svg, 'arm-' + side)).toBe(arm);
-      expect([part(arm, 'upper-arm'), part(elbow, 'forearm')]).toEqual([upper, forearm]);
-      expect([upper, forearm].map(path => path.getAttribute('d'))).toEqual(geometry);
-      expect(shoulder.hasAttribute('data-morph-progress')).toBe(false);
-      expect(shoulder.querySelector('.panda-mascot__sleeve-morph')).toBeNull();
-    }
+    bend = side === 'right' ? -.5 : .5;
+    advance(32);
+    expect(part(arm, 'arm-skin')).toBe(skin);
+    expect(skin.getAttribute('d')).not.toBe(rest);
+    expect(otherSkin.getAttribute('d')).toBe(otherRest);
+    expectSmoothArmContour(skin.getAttribute('d'));
+    expect(shoulder.querySelector('.panda-mascot__sleeve-morph')).toBeNull();
+
+    advance(1768);
     expect(svg.getAttribute('data-ambient')).toBeNull();
+    expect(skin.getAttribute('d')).toBe(rest);
+    advance(12000);
+    advance(32);
+    expect(skin.getAttribute('d')).not.toBe(rest);
+    act(() => media.change(true));
+    expect(svg.getAttribute('data-ambient')).toBeNull();
+    expect(skin.getAttribute('d')).toBe(rest);
   });
 
   it.each([
     ['gardener', null, 'right'],
     ['sleepy', 'sleepy', 'left'],
     ['captain', null, 'right'],
-  ])('%s 인사에서 소매가 상완의 윤곽과 어깨 회전을 공유한다', (costume, hand, side) => {
+  ])('%s 인사에서 소매가 이어진 팔의 윤곽과 어깨 회전을 공유한다', (costume, hand, side) => {
     const view = render(<PandaMascot stage={5} ambient wardrobe={{ costume, hand }} />);
     const svg = view.container.querySelector('svg');
     const arm = part(svg, 'arm-' + side);
-    const upper = part(arm, 'upper-arm');
+    const skin = part(arm, 'arm-skin');
     const elbow = arm.querySelector('[data-motion-part="elbow"]');
     const sleeve = part(svg, 'accessory-sleeve-' + side);
     const wave = arm.closest('.panda-mascot__arm-wave');
@@ -559,7 +587,7 @@ describe('메인 장면의 간헐적인 인사', () => {
     expect(svg.getAttribute('data-wave-side')).toBe(side);
     expect(wave.contains(sleeve)).toBe(true);
     expect(elbow.contains(sleeve)).toBe(false);
-    const clip = [...svg.querySelectorAll('clipPath')].find(node => node.querySelector('use')?.getAttribute('href') === '#' + upper.id);
+    const clip = [...svg.querySelectorAll('clipPath')].find(node => node.querySelector('use')?.getAttribute('href') === '#' + skin.id);
     expect(clip).toBeTruthy();
     expect(sleeve.parentElement.getAttribute('clip-path')).toBe('url(#' + clip.id + ')');
     expect(wave.querySelector('.panda-mascot__sleeve-morph')).toBeNull();

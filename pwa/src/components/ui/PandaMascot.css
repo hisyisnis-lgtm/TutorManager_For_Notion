@@ -226,16 +226,16 @@ button.panda-game-panda:active:not(:disabled) > .panda-figure { scale: .96; }
 .panda-mascot {
   --panda-wave-lift: -96deg;
   --panda-wave-tip: -101deg;
-  --panda-elbow-bend: -20deg;
-  --panda-elbow-open: 2deg;
+  --panda-elbow-bend: -14deg;
+  --panda-elbow-open: 1deg;
   --panda-greeting-lean: -2.4deg;
   --panda-greeting-head: -6deg;
 }
 .panda-mascot[data-wave-side='left'] {
   --panda-wave-lift: 96deg;
   --panda-wave-tip: 101deg;
-  --panda-elbow-bend: 20deg;
-  --panda-elbow-open: -2deg;
+  --panda-elbow-bend: 14deg;
+  --panda-elbow-open: -1deg;
   --panda-greeting-lean: 2.4deg;
   --panda-greeting-head: 6deg;
 }

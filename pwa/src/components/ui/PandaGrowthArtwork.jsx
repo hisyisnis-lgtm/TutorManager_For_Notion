@@ -650,7 +650,7 @@ function Stage4({ prefix }) {
   );
 }
 
-function Stage5({ prefix, wardrobe, motion }) {
+function Stage5({ prefix, wardrobe, motion, wavingSide }) {
   return (
     <>
       <defs>
@@ -728,7 +728,7 @@ function Stage5({ prefix, wardrobe, motion }) {
             <g id={prefix + "-s5-22"} data-part={"arms"}>
               <g className={"panda-mascot__arm-idle panda-mascot__arm-idle--right"} data-motion-part={"arm"}>
                 <g className={"panda-mascot__arm-wave panda-mascot__arm-wave--right"} data-motion-part={"arm-wave"}>
-                  <PandaAdultArm side="right" id={prefix + "-s5-23"} upperArmId={prefix + "-s5-24"} />
+                  <PandaAdultArm side="right" id={prefix + "-s5-23"} skinId={prefix + "-s5-24"} greeting={wavingSide === "right"} />
                   <PandaWardrobeArtwork wardrobe={wardrobe} slot="sleeve-right" armPathId={prefix + "-s5-24"} />
                 </g>
               </g>
@@ -736,7 +736,7 @@ function Stage5({ prefix, wardrobe, motion }) {
             <g id={prefix + "-s5-25"} data-part={"arms"}>
               <g className={"panda-mascot__arm-idle panda-mascot__arm-idle--left"} data-motion-part={"arm"}>
                 <g className={"panda-mascot__arm-wave panda-mascot__arm-wave--left"} data-motion-part={"arm-wave"}>
-                  <PandaAdultArm side="left" id={prefix + "-s5-26"} upperArmId={prefix + "-s5-27"} />
+                  <PandaAdultArm side="left" id={prefix + "-s5-26"} skinId={prefix + "-s5-27"} greeting={wavingSide === "left"} />
                   <PandaWardrobeArtwork wardrobe={wardrobe} slot="sleeve-left" armPathId={prefix + "-s5-27"} />
                 </g>
               </g>
@@ -871,7 +871,7 @@ function Stage5({ prefix, wardrobe, motion }) {
 
 const STAGES = [Stage0, Stage1, Stage2, Stage3, Stage4, Stage5];
 
-export default function PandaGrowthArtwork({ stage, prefix, wardrobe = null, motion = "idle" }) {
+export default function PandaGrowthArtwork({ stage, prefix, wardrobe = null, motion = "idle", wavingSide = null }) {
   const Artwork = STAGES[stage];
-  return <Artwork prefix={prefix} wardrobe={wardrobe} motion={motion} />;
+  return <Artwork prefix={prefix} wardrobe={wardrobe} motion={motion} wavingSide={wavingSide} />;
 }
