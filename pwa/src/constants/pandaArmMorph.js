@@ -154,8 +154,8 @@ export function transformPandaArmPath(d, matrix) {
   }))));
 }
 
-/** Bend the authored contour across the elbow without redrawing its bind pose. */
-export function createPandaArmBend(outline, shoulder, elbow) {
+/** Bend the authored contour at the joints without redrawing its bind pose. */
+export function createPandaArmBend(outline, shoulder, elbow, wrist) {
   const angle = shoulder.bind * Math.PI / 180;
   const bindCosine = Math.cos(angle), bindSine = Math.sin(angle);
   const toLocal = point => {
@@ -164,26 +164,34 @@ export function createPandaArmBend(outline, shoulder, elbow) {
   };
   const toCanvas = (x, y) => ({ x: x * bindCosine - y * bindSine + shoulder.x,
     y: x * bindSine + y * bindCosine + shoulder.y });
-  const blendStart = elbow - 68, blendLength = 136;
   const curves = parseContour(outline).flatMap(curve => {
     const local = curve.map(toLocal);
     // Subdivision is exact and gives the transition more points to bend.
     return [0, .25, .5, .75].map(start => curvePart(local, start, start + .25));
   });
 
-  return (cosine, sine) => {
-    if (!Number.isFinite(cosine) || !Number.isFinite(sine) || (cosine === 1 && sine === 0)) return outline;
+  return (elbowRotation, wristRotation) => {
+    const bones = [[wrist, 76, wristRotation], [elbow, 136, elbowRotation]]
+      .filter(([, , [cosine, sine]]) => Number.isFinite(cosine) && Number.isFinite(sine) && (cosine !== 1 || sine !== 0));
+    if (!bones.length) return outline;
     const bend = ({ x, y }, control) => {
       const tx = control.x - x, ty = control.y - y;
-      const t = Math.min(1, Math.max(0, (y - blendStart) / blendLength));
-      const weight = t * t * (3 - 2 * t);
-      const tangentWeight = 6 * t * (1 - t) * ty / blendLength;
-      const deltaX = (cosine - 1) * x - sine * (y - elbow);
-      const deltaY = sine * x + (cosine - 1) * (y - elbow);
-      const bentX = x + weight * deltaX, bentY = y + weight * deltaY;
-      // Transform the tangent at the endpoint with the same bend.
-      const bentTx = tx + weight * ((cosine - 1) * tx - sine * ty) + tangentWeight * deltaX;
-      const bentTy = ty + weight * (sine * tx + (cosine - 1) * ty) + tangentWeight * deltaY;
+      let bentX = x, bentY = y, bentTx = tx, bentTy = ty;
+      // Carry the wrist's bend with the forearm, using the same bind-pose
+      // weights for both endpoints of each neighboring segment.
+      for (const [pivot, blendLength, [cosine, sine]] of bones) {
+        const t = Math.min(1, Math.max(0, (y - pivot + blendLength / 2) / blendLength));
+        const weight = t * t * (3 - 2 * t);
+        const tangentWeight = 6 * t * (1 - t) * ty / blendLength;
+        const deltaX = (cosine - 1) * bentX - sine * (bentY - pivot);
+        const deltaY = sine * bentX + (cosine - 1) * (bentY - pivot);
+        const deltaTx = (cosine - 1) * bentTx - sine * bentTy;
+        const deltaTy = sine * bentTx + (cosine - 1) * bentTy;
+        bentX += weight * deltaX;
+        bentY += weight * deltaY;
+        bentTx += weight * deltaTx + tangentWeight * deltaX;
+        bentTy += weight * deltaTy + tangentWeight * deltaY;
+      }
       return [toCanvas(bentX, bentY), toCanvas(bentX + bentTx, bentY + bentTy)];
     };
     return serialize(curves.map(([start, first, last, end]) => {

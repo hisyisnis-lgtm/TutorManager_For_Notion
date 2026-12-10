@@ -538,6 +538,7 @@ describe('메인 장면의 간헐적인 인사', () => {
     const shoulder = arm.closest('.panda-mascot__arm-wave--' + side);
     const skin = part(arm, 'arm-skin');
     const elbow = arm.querySelector('[data-motion-part="elbow"]');
+    const wrist = arm.querySelector('[data-motion-part="wrist"]');
     const otherSkin = part(part(svg, side === 'right' ? 'arm-left' : 'arm-right'), 'arm-skin');
     expect(shoulder).not.toBeNull();
     expect(elbow.classList.contains('panda-mascot__forearm--' + side)).toBe(true);
@@ -547,6 +548,10 @@ describe('메인 장면의 간헐적인 인사', () => {
     expect(elbow.querySelector('path')).toBeNull();
     expect(elbow.closest('[transform]').getAttribute('transform')).toBe(bindPose);
     expect(elbow.style.transformOrigin).toBe('0px 151px');
+    expect(wrist.parentElement).toBe(elbow);
+    expect(wrist.closest('.panda-mascot__arm-wave')).toBe(shoulder);
+    expect(wrist.querySelector('path')).toBeNull();
+    expect(wrist.style.transformOrigin).toBe('0px 211px');
     const rest = skin.getAttribute('d');
     const otherRest = otherSkin.getAttribute('d');
     const artwork = readArtwork('06-adult');
@@ -571,22 +576,43 @@ describe('메인 장면의 간헐적인 인사', () => {
     expect(paintStops(actualPaint, svg)).toEqual(paintStops(sourcePaint, artwork));
     const readStyle = window.getComputedStyle.bind(window);
     let bend = 0;
-    vi.spyOn(window, 'getComputedStyle').mockImplementation((target, pseudo) => target === elbow
-      ? { transform: `matrix(${Math.cos(bend)}, ${Math.sin(bend)}, ${-Math.sin(bend)}, ${Math.cos(bend)}, 0, 0)` }
-      : readStyle(target, pseudo));
+    let wristBend = 0;
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((target, pseudo) => {
+      if (target !== elbow && target !== wrist) return readStyle(target, pseudo);
+      const angle = target === elbow ? bend : wristBend;
+      const cosine = Math.cos(angle), sine = Math.sin(angle);
+      return { transform: `matrix(${cosine}, ${sine}, ${-sine}, ${cosine}, 0, 0)` };
+    });
     advance(12000);
     expect(svg.getAttribute('data-ambient')).toBe('greeting');
     expect(svg.getAttribute('data-wave-side')).toBe(side);
     expect(skin.getAttribute('d')).toBe(rest);
-    bend = side === 'right' ? -.5 : .5;
+    const direction = side === 'right' ? -1 : 1;
+    bend = direction * .5;
     advance(32);
+    const raised = skin.getAttribute('d');
+    expect(raised).not.toBe(rest);
+    expectSmoothArmContour(raised, rest);
+
+    wristBend = direction * .24;
+    advance(32);
+    const outward = skin.getAttribute('d');
+    expect(outward).not.toBe(raised);
+    expectSmoothArmContour(outward, rest);
+    wristBend = -wristBend;
+    advance(32);
+    const inward = skin.getAttribute('d');
+    expect(inward).not.toBe(raised);
+    expect(inward).not.toBe(outward);
+    expectSmoothArmContour(inward, rest);
+    wristBend = -wristBend;
+    advance(32);
+    expect(skin.getAttribute('d')).toBe(outward);
     expect(part(arm, 'arm-skin')).toBe(skin);
-    expect(skin.getAttribute('d')).not.toBe(rest);
     expect(otherSkin.getAttribute('d')).toBe(otherRest);
-    expectSmoothArmContour(skin.getAttribute('d'), rest);
     expect(shoulder.querySelector('.panda-mascot__sleeve-morph')).toBeNull();
 
-    advance(1768);
+    advance(1672);
     expect(svg.getAttribute('data-ambient')).toBeNull();
     expect(skin.getAttribute('d')).toBe(rest);
     advance(12000);
@@ -622,7 +648,7 @@ describe('메인 장면의 간헐적인 인사', () => {
     expect(sleeve.style.visibility).toBe('');
   });
 
-  it('인사하는 쪽의 어깨·팔꿈치·발에만 별도 회전을 적용하고 동작 줄이기에서 멈춘다', () => {
+  it('인사하는 팔을 든 자세로 유지하며 손목만 두 번 흔들고 동작 줄이기에서 멈춘다', () => {
     const style = document.createElement('style');
     style.textContent = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'PandaMascot.css'), 'utf8');
     document.head.append(style);
@@ -633,19 +659,37 @@ describe('메인 장면의 간헐적인 인사', () => {
       const footRules = motionRules.filter(rule => animationName(rule) === 'panda-mascot-greeting-foot');
       const waveRules = motionRules.filter(rule => animationName(rule) === 'panda-mascot-wave');
       const elbowRules = motionRules.filter(rule => animationName(rule) === 'panda-mascot-wave-elbow');
+      const wristRules = motionRules.filter(rule => animationName(rule) === 'panda-mascot-wave-wrist');
       expect(footRules.length).toBe(1);
       expect(waveRules.length).toBe(1);
       expect(elbowRules.length).toBe(1);
+      expect(wristRules.length).toBe(1);
       const waveFrames = rules.find(rule => rule.name === 'panda-mascot-wave');
       const elbowFrames = rules.find(rule => rule.name === animationName(elbowRules[0]));
-      expect(elbowFrames).not.toBe(waveFrames);
-      for (const frames of [waveFrames, elbowFrames]) {
+      const wristFrames = rules.find(rule => rule.name === animationName(wristRules[0]));
+      const rotationOf = frame => frame.style.getPropertyValue('transform');
+      const isRest = rotation => /^rotate\(0(?:deg)?\)$/.test(rotation);
+      const percentageKeys = frame => frame.keyText.split(',').map(key => parseFloat(key));
+      for (const frames of [waveFrames, elbowFrames, wristFrames]) {
         expect(frames).toBeTruthy();
-        const rotations = [...frames.cssRules].map(frame => frame.style.getPropertyValue('transform'));
-        expect(rotations[0]).toMatch(/^rotate\(0(?:deg)?\)$/);
-        expect(rotations.some(rotation => !/^rotate\(0(?:deg)?\)$/.test(rotation))).toBe(true);
+        const rotations = [...frames.cssRules].map(rotationOf);
+        expect(isRest(rotations[0])).toBe(true);
+        expect(percentageKeys(frames.cssRules[0])).toEqual(expect.arrayContaining([0, 100]));
+        expect(rotations.some(rotation => !isRest(rotation))).toBe(true);
         for (const rotation of rotations) expect(rotation).toMatch(/^rotate\(/);
       }
+      for (const frames of [waveFrames, elbowFrames]) {
+        const heldFrames = [...frames.cssRules].filter(frame => !isRest(rotationOf(frame)));
+        expect(new Set(heldFrames.map(rotationOf)).size).toBe(1);
+        expect(heldFrames.flatMap(percentageKeys)).toEqual([26, 78]);
+        const restKeys = [...frames.cssRules].filter(frame => isRest(rotationOf(frame))).flatMap(percentageKeys);
+        expect(restKeys.every(percentage => percentage < 26 || percentage > 78)).toBe(true);
+      }
+      const wristRotation = percentage => rotationOf([...wristFrames.cssRules].find(frame => percentageKeys(frame).includes(percentage)));
+      const inward = wristRotation(34), outward = wristRotation(46);
+      expect(wristRotation(58)).toBe(inward);
+      expect(wristRotation(70)).toBe(outward);
+      expect(inward).not.toBe(outward);
       expect(waveRules[0].style.getPropertyValue('transform-origin')).toBe('var(--panda-wave-shoulder)');
       expect(waveRules[0].selectorText).not.toContain('__arm-idle');
       expect(rules.find(rule => rule.name === 'panda-mascot-wave-flip')).toBeUndefined();
@@ -658,6 +702,12 @@ describe('메인 장면의 간헐적인 인사', () => {
         const lean = parseFloat(computed.getPropertyValue('--panda-greeting-lean'));
         const head = parseFloat(computed.getPropertyValue('--panda-greeting-head'));
         const shoulder = computed.getPropertyValue('--panda-wave-shoulder').trim().split(/\s+/).map(parseFloat);
+        const angle = rotation => {
+          const variable = rotation.match(/var\((--[\w-]+)\)/)?.[1];
+          return parseFloat(variable ? computed.getPropertyValue(variable) : rotation.slice(7));
+        };
+        expect(Math.sign(angle(inward))).toBe(sign);
+        expect(Math.sign(angle(outward))).toBe(-sign);
         expect(shoulder).toEqual(side === 'right' ? [738, 716] : [512, 716]);
         expect(Math.sign(lean)).toBe(sign);
         expect(Math.sign(head)).toBe(sign);
@@ -672,6 +722,9 @@ describe('메인 장면의 간헐적인 인사', () => {
         const bent = [...svg.querySelectorAll('[data-motion-part="elbow"]')].filter(node => node.matches(elbowRules[0].selectorText));
         expect(bent).toEqual([waved[0].querySelector('.panda-mascot__forearm--' + side)]);
         expect(bent[0].style.transformOrigin).toBe('0px 151px');
+        const wristWaves = [...svg.querySelectorAll('[data-motion-part="wrist"]')].filter(node => node.matches(wristRules[0].selectorText));
+        expect(wristWaves).toEqual([waved[0].querySelector('[data-motion-part="wrist"]')]);
+        expect(wristWaves[0].style.transformOrigin).toBe('0px 211px');
         const feet = [...svg.querySelectorAll('[data-motion-part="leg"]')].filter(node => node.matches(footRules[0].selectorText));
         expect(feet.length).toBe(1);
         expect(feet[0].contains(part(svg, 'leg-' + side))).toBe(true);
@@ -679,6 +732,7 @@ describe('메인 장면의 간헐적인 인사', () => {
         expect(svg.getAttribute('data-ambient')).toBeNull();
         expect(waved[0].matches(waveRules[0].selectorText)).toBe(false);
         expect(bent[0].matches(elbowRules[0].selectorText)).toBe(false);
+        expect(wristWaves[0].matches(wristRules[0].selectorText)).toBe(false);
         view.unmount();
         act(() => media.change(false));
       }

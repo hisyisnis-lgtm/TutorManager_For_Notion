@@ -1,10 +1,16 @@
 import { useLayoutEffect, useRef } from 'react';
-import { PANDA_ADULT_ARM_JOINTS, PANDA_ADULT_ELBOW } from '../../constants/pandaMascot.js';
+import { PANDA_ADULT_ARM_JOINTS, PANDA_ADULT_ELBOW, PANDA_ADULT_WRIST } from '../../constants/pandaMascot.js';
 import { createPandaArmBend } from '../../constants/pandaArmMorph.js';
+
+function rotationComponents(transform) {
+  const matrix = /^matrix(?:3d)?\(([^,]+),\s*([^,]+)/.exec(transform);
+  return matrix ? [Number(matrix[1]), Number(matrix[2])] : [1, 0];
+}
 
 export default function PandaAdultArm({ side, id, skinId, outline, fill, greeting }) {
   const skinRef = useRef(null);
   const elbowRef = useRef(null);
+  const wristRef = useRef(null);
   const joint = PANDA_ADULT_ARM_JOINTS[side];
   const { x, y, bind } = joint;
   const bindPose = `translate(${x} ${y}) rotate(${bind})`;
@@ -13,14 +19,16 @@ export default function PandaAdultArm({ side, id, skinId, outline, fill, greetin
     if (!greeting) return undefined;
     const skin = skinRef.current;
     const elbow = elbowRef.current;
-    const bend = createPandaArmBend(outline, joint, PANDA_ADULT_ELBOW);
-    let frame, previous;
+    const wrist = wristRef.current;
+    const bend = createPandaArmBend(outline, joint, PANDA_ADULT_ELBOW, PANDA_ADULT_WRIST);
+    let frame, previousElbow, previousWrist;
     const draw = () => {
-      const transform = getComputedStyle(elbow).transform;
-      if (transform !== previous) {
-        previous = transform;
-        const matrix = /^matrix(?:3d)?\(([^,]+),\s*([^,]+)/.exec(transform);
-        skin.setAttribute('d', matrix ? bend(Number(matrix[1]), Number(matrix[2])) : outline);
+      const elbowRotation = getComputedStyle(elbow).transform;
+      const wristRotation = getComputedStyle(wrist).transform;
+      if (elbowRotation !== previousElbow || wristRotation !== previousWrist) {
+        previousElbow = elbowRotation;
+        previousWrist = wristRotation;
+        skin.setAttribute('d', bend(rotationComponents(elbowRotation), rotationComponents(wristRotation)));
       }
       frame = requestAnimationFrame(draw);
     };
@@ -35,7 +43,10 @@ export default function PandaAdultArm({ side, id, skinId, outline, fill, greetin
     <path ref={skinRef} id={skinId} data-part="arm-skin" d={outline} fill={fill} />
     <g transform={bindPose}>
       <g ref={elbowRef} className={'panda-mascot__forearm panda-mascot__forearm--' + side} data-motion-part="elbow"
-        style={{ transformOrigin: `0px ${PANDA_ADULT_ELBOW}px` }} />
+        style={{ transformOrigin: `0px ${PANDA_ADULT_ELBOW}px` }}>
+        <g ref={wristRef} className={'panda-mascot__wrist panda-mascot__wrist--' + side} data-motion-part="wrist"
+          style={{ transformOrigin: `0px ${PANDA_ADULT_WRIST}px` }} />
+      </g>
     </g>
   </g>;
 }

@@ -8,7 +8,11 @@ import { extractPandaSleeveGeometry } from '../../../02_devtools/panda-sleeve-ge
 const IDENTITY = [1, 0, 0, 1, 0, 0];
 const artwork = readFileSync(new URL('../components/ui/PandaGrowthArtwork.jsx', import.meta.url), 'utf8');
 const adult = artwork.slice(artwork.indexOf('function Stage5('));
-const arm = side => adult.match(new RegExp(`data-part=\\{["']arm-${side}["']\\}>\\s*<path[^>]*d=\\{["']([^"']+)`))[1];
+const arm = side => {
+  const match = adult.match(new RegExp(`<PandaAdultArm\\s+side="${side}"[^>]*\\boutline=\\{["']([^"']+)`));
+  if (!match) throw new Error(`Missing authored adult ${side} arm outline`);
+  return match[1];
+};
 const joints = {
   right: { shoulder: { x: 730, y: 760 }, normalizeAngle: 26.7316 },
   left: { shoulder: { x: 520, y: 760 }, normalizeAngle: -26.7625 },
