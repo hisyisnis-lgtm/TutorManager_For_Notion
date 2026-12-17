@@ -16,6 +16,11 @@ permissions:
   contents: read
   actions: read         # 중복 발송 방지 — 오늘 성공 실행 이력 조회
 
+# 지연된 백업과 워커 재시도가 동시에 성공 이력을 조회하고 중복 발송하지 않도록 한다.
+concurrency:
+  group: notify-upcoming-classes
+  cancel-in-progress: false
+
 jobs:
   notify:
     runs-on: ubuntu-latest

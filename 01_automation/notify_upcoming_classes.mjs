@@ -49,10 +49,19 @@ async function getStudentNames(relation) {
 }
 
 async function main() {
-  // 워커 cron(1차)이 이미 보냈으면 백업 schedule 실행은 여기서 끝낸다
-  if (await shouldSkipBackupRun({ workflow: 'notify-upcoming-classes.yml', latestHourKST: 23 })) return;
-
   const { tomorrowStr, dayAfterStr } = getTomorrowKST();
+  // 워커와 같은 21시 기준을 써야 전날 백업의 지연 종료가 오늘 정시 발송을 막지 않는다.
+  if (await shouldSkipBackupRun({
+    workflow: 'notify-upcoming-classes.yml', earliestHourKST: 21, latestHourKST: 23,
+  })) return;
+
+  // 이력 또는 수업 조회 중 자정을 넘기면 '내일'의 의미가 바뀐다.
+  function checkDeadline() {
+    if (Date.now() >= Date.parse(`${tomorrowStr}T00:00:00+09:00`)) {
+      throw new Error(`자정을 지나 ${tomorrowStr} 수업 안내 발송을 중단했습니다.`);
+    }
+  }
+  checkDeadline();
   console.log(`[${new Date().toISOString()}] 내일 수업 조회: ${tomorrowStr}`);
 
   const res = await notion('POST', `/databases/${CLASS_DB_ID}/query`, {
@@ -97,6 +106,7 @@ async function main() {
   }
 
   const message = `총 ${classes.length}개 수업\n\n${lines.join('\n')}`;
+  checkDeadline();
   await sendNtfy('📅 내일 수업 안내', message, 3);
 }
 
