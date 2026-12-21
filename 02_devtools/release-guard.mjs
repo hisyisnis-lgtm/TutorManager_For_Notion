@@ -43,7 +43,9 @@ export function sourcePaths(target) {
   const common = ['03_data/consent', '02_devtools/release-guard.mjs', '02_devtools/pages-release.mjs', '02_devtools/release-guard.test.mjs', '02_devtools/release-asset-policy.json', '02_devtools/public-price-check.mjs', '02_devtools/public-price-check.test.mjs'];
   common.push('03_data/panda', '02_devtools/panda-release-check.mjs', '02_devtools/panda-release-check.test.mjs', '04_docs/releases/panda-readiness.json');
   if (target === 'pwa') common.push('worker/migrations/0005_student_panda.sql', 'worker/migrations/0006_panda_transition.sql', 'worker/lib/pandaRules.js', 'worker/lib/pandaDb.js', 'worker/lib/pandaRoutes.js');
-  if (target === 'pwa') common.push('.github/workflows/deploy-pwa-protected.yml', '02_devtools/release-pwa-source.mjs', '02_devtools/student-release-artifact.mjs');
+  common.push('02_devtools/release-recover.mjs', '02_devtools/release-recover.test.mjs', '.github/workflows/alert-release.yml');
+  if (target === 'pwa') common.push('.github/workflows/deploy-pwa-protected.yml', '02_devtools/release-pwa-source.mjs', '02_devtools/student-release-artifact.mjs',
+    '02_devtools/app-preview.mjs', '.github/browser/package-lock.json', 'worker/tests/worker-preview.test.js');
   const pwa = ['pwa/src', 'pwa/public', 'pwa/scripts', 'pwa/package.json', 'pwa/package-lock.json', 'pwa/index.html', 'pwa/game.html', 'pwa/vite.config.js', 'pwa/vitest.config.js', 'pwa/eslint.config.js', 'pwa/tailwind.config.js', 'pwa/postcss.config.js', '03_data/tone-words', '02_devtools/tone-words-build.mjs', '02_devtools/tone-tts-build.mjs', '02_devtools/gen-game-og-route.mjs', '02_devtools/design-audit.mjs'];
   if (target === 'worker') return [...common, '02_devtools/worker-release-baselines.json', 'worker/src', 'worker/lib', 'worker/tests', 'worker/migrations', 'worker/wrangler.toml', 'worker/package.json', 'worker/package-lock.json', '01_automation', 'pwa/src/game', 'pwa/src/api', 'pwa/src/constants', 'pwa/src/analytics'];
   return [...common, ...pwa, 'site/src', 'site/scripts', ...(target === 'site' ? ['site/public', 'site/package.json', 'site/package-lock.json', 'site/astro.config.mjs', 'site/tsconfig.json'] : []), `.github/workflows/deploy-${target}.yml`];
@@ -80,6 +82,7 @@ export function runCommand(kind, args, cwd, { capture = false, env = {} } = {}) 
 }
 export function checkSteps(target) {
   if (target === 'worker') return [
+    ['node', ['--check', 'worker/tests/worker-preview.test.js'], ''],
     ['npm', ['test'], 'worker'],
     ['wrangler', ['deploy', '--dry-run', '--outdir=dist-check'], 'worker'],
   ];
@@ -194,13 +197,33 @@ export async function assertWorkerSourceHistory(previous, candidateCommit, { roo
   }
   return result;
 }
-export async function deployWorker({ root = ROOT, run = runCommand, fetchImpl = fetch } = {}) {
+const official = 'hisyisnis-lgtm/TutorManager_For_Notion';
+function gh(args) {
+  const result = spawnSync('gh', args, { cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+  assert.equal(result.status, 0, '공식 GitHub 실행 확인 또는 실패 알림 요청 불가');
+  return result.stdout.trim();
+}
+
+export function checkWorkerHead(commit, read = gh) {
+  assert.match(commit, /^[0-9a-f]{40}$/);
+  const get = path => JSON.parse(read(['api', 'repos/' + official + '/' + path]));
+  const alert = get('actions/workflows/alert-release.yml');
+  assert.equal(alert.state, 'active', 'Worker 배포 실패 알림 비활성');
+  const ci = get('actions/workflows/ci-worker-build.yml/runs?branch=main&head_sha=' + commit + '&per_page=1');
+  const run = ci.workflow_runs[0];
+  assert.ok(run?.head_sha === commit && run.head_branch === 'main' && run.conclusion === 'success'
+    && ['push','workflow_dispatch'].includes(run.event), '현재 Worker 커밋의 main CI 통과 필요');
+  assert.equal(get('git/ref/heads/main').object.sha, commit, '공식 Worker 최신 main 불일치');
+}
+
+export async function deployWorker({ root = ROOT, run = runCommand, fetchImpl = fetch, beforeUpload } = {}) {
   const record = await checkRelease('worker', { root, run });
   const cwd = path.join(root, 'worker');
   try {
     assert.equal(record.dirty, false, 'Worker 배포는 커밋된 깨끗한 체크아웃에서만 가능합니다.');
     record.previous = workerDeployment(await run('wrangler', ['deployments', 'status', '--json'], cwd, { capture: true }));
     record.previousSourceHistory = await assertWorkerSourceHistory(record.previous, record.commit, { root, run });
+    if (beforeUpload) await beforeUpload(record);
     await assertRelease('worker', { root });
     assert.equal(await run('git', ['rev-parse', 'HEAD'], root, { capture: true }), record.commit, 'Worker 검사 후 HEAD가 바뀌었습니다.');
     assert.equal(await run('git', ['status', '--porcelain', '--untracked-files=normal'], root, { capture: true }), '', 'Worker 검사 후 작업 트리가 바뀌었습니다.');
@@ -248,7 +271,17 @@ async function main() {
   else if (action === 'assert') await assertRelease(target);
   else if (action === 'deploy-worker') {
     assert.equal(process.argv.length, 3, 'Worker 배포의 추가 플래그는 지원하지 않습니다. 설정 변경은 별도 검토해 주세요.');
-    await deployWorker();
+    try {
+      await deployWorker({ beforeUpload: async record => {
+        assert.ok(record.previousSourceHistory.every(v => v.commit !== record.commit), '동일 Worker 커밋 재배포 금지');
+        record.previousHealth = await smokeWorker(TARGETS.worker.url);
+        checkWorkerHead(record.commit);
+      } });
+    } catch (error) {
+      try { gh(['workflow', 'run', 'alert-release.yml', '--ref', 'main', '--repo', official]); }
+      catch { console.error('Worker 배포 실패 알림도 전달되지 않았습니다. GitHub CLI 연결을 확인하세요.'); }
+      throw error;
+    }
   } else if (action === 'sync-version') {
     const version = releaseVersion(process.env.GITHUB_REF_NAME);
     runCommand('npm', ['version', version, '--no-git-tag-version', '--allow-same-version'], path.join(ROOT, 'pwa'));

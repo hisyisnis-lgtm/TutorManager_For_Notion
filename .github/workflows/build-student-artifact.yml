@@ -38,24 +38,13 @@ jobs:
           done
       - run: npm ci
         working-directory: pwa
-      - name: 학생 인증·권한·승인 회귀 검사
-        run: >
-          npm test --
-          src/components/StudentAuthGate.test.jsx
-          src/components/StudentPhoneAuth.test.jsx
-          src/components/OldStudentSessionTransfer.test.jsx
-          src/components/LegacyStudentGameAuthGate.test.jsx
-          src/App.studentEntry.test.jsx
-          src/pages/StudentAppAccess.test.jsx
-          src/api/studentAppAccess.test.js
-          src/api/siteStudentMembers.test.js
-          src/api/studentApp.test.js
-          src/utils/studentAppPaths.test.js
-          src/utils/studentHandoff.test.js
-          src/utils/studentHandoffState.test.js
-          src/components/students/PendingStudentMembers.test.jsx
-          --maxWorkers=1 --testTimeout=30000
+      - name: 학생 인증·권한·승인 및 공용 앱 전체 회귀 검사
+        run: npm test -- --maxWorkers=2 --testTimeout=30000
         working-directory: pwa
+      - name: 공통 Worker 소비 경로와 격리 API 미리보기
+        run: |
+          npm ci --prefix worker
+          npm --prefix worker test -- tests/worker-preview.test.js
       - name: 디자인 규칙 검사
         run: node 02_devtools/design-audit.mjs --quiet
       - name: 산출물 보호 도구 검사
@@ -63,6 +52,10 @@ jobs:
       - name: 학생앱 빌드
         run: npm run prebuild && npm run build:student
         working-directory: pwa
+      - name: 학생앱 빌드 결과를 격리된 Chrome에서 확인
+        run: |
+          npm ci --prefix .github/browser --ignore-scripts --no-bin-links --no-audit --no-fund
+          node 02_devtools/app-preview.mjs student
       - name: 파일 해시와 출처 기록
         run: node 02_devtools/student-release-artifact.mjs pwa/dist-student .tmp_qa/student-release
       - name: 보관 직전 학생앱 main 재확인

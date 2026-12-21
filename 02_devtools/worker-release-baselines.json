@@ -1,6 +1,12 @@
 {
   "schema": 1,
   "versions": {
+    "634a8357-1d9a-428d-a34e-2f16fafd525a": {
+      "commit": "1fd178a38531d511b29d135cfae7f50ad4955213",
+      "scriptEtag": "922f1e11ca843abe057bbf594ffd56e326afc2198ea0676514d71e501d306906",
+      "bundleSha256": "bba9dfcb44b7eb99cff6932781a86665709500e644e750af365f32aed0aaf76d",
+      "evidence": "04_docs/releases/production-safety.md"
+    },
     "91d3f82e-2288-4c3a-9b1e-16e9ab3deb87": {
       "commit": "530c531573e2f3d4aa621261466a144249bdb585",
       "scriptEtag": "c30f104fb7b215977adad9ec419856c627f8bb1ff4dcf3c9a1fb285ed49a0a93",

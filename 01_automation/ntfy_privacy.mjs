@@ -10,6 +10,9 @@ const TOPIC_ALIAS = /^NTFY_TOPIC(?:_(?:CRITICAL|WARN|DIGEST|OPS))?$/;
 const WORKFLOW_KINDS = Object.freeze({
   'pwa-build-failed': { title: 'PWA 빌드 실패', level: 'critical' },
   'worker-build-failed': { title: 'Worker 빌드 실패', level: 'critical' },
+  'worker-release-failed': { title: '공통 Worker 배포 확인 필요', level: 'critical' },
+  'student-release-failed': { title: '학생앱 후보 검증 실패', level: 'critical' },
+  'teacher-release-failed': { title: '강사앱 배포 확인 필요', level: 'critical' },
   'archive-complete': { title: '월간 아카이브 완료', level: 'digest' },
   'archive-failed': { title: '월간 아카이브 실패', level: 'critical' },
   'payments-backup-complete': { title: '결제 백업 완료', level: 'digest' },

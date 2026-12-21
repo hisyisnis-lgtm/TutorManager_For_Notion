@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - 'pwa/**'
+      - '.github/browser/**'
+      - '02_devtools/app-preview*.mjs'
+      - '.github/workflows/alert-release.yml'
       - '03_data/tone-words/**'
       - '02_devtools/tone-*.mjs'
       - '02_devtools/gen-game-og-route.mjs'
@@ -23,6 +26,9 @@ on:
     branches: [main]
     paths:
       - 'pwa/**'
+      - '.github/browser/**'
+      - '02_devtools/app-preview*.mjs'
+      - '.github/workflows/alert-release.yml'
       - '03_data/tone-words/**'
       - '02_devtools/tone-*.mjs'
       - '02_devtools/gen-game-og-route.mjs'
@@ -83,7 +89,7 @@ jobs:
         working-directory: pwa
 
       - name: 배포 보호 도구 회귀 검사
-        run: node --test 02_devtools/release-guard.test.mjs 02_devtools/public-price-check.test.mjs
+        run: node --test 02_devtools/release-guard.test.mjs 02_devtools/public-price-check.test.mjs 02_devtools/release-recover.test.mjs
 
       # 전체 테스트·린트·디자인 감사·빌드를 유지하고 배포와 같은 소스 해시/가격/Panda 검사를 추가한다.
       - name: 동일 소스 전체 테스트·린트·감사·빌드 및 해시 기록
@@ -91,6 +97,16 @@ jobs:
           VITE_WORKER_URL: ${{ secrets.VITE_WORKER_URL }}
           VITE_PANDA_SERVER_PERSISTENCE: ${{ vars.VITE_PANDA_SERVER_PERSISTENCE }}
         run: node 02_devtools/release-guard.mjs check pwa
+
+      - name: 강사앱·학생앱 배포 후보 미리보기
+        env:
+          VITE_WORKER_URL: https://tutor-manager-proxy.hisyisnis.workers.dev
+          VITE_PANDA_SERVER_PERSISTENCE: 'false'
+        run: |
+          npm ci --prefix .github/browser --ignore-scripts --no-bin-links --no-audit --no-fund
+          node 02_devtools/app-preview.mjs pwa
+          npm --prefix pwa run build:student
+          node 02_devtools/app-preview.mjs student
 
       # main push 실패만 critical 알림. PR 실패는 GitHub UI에서 확인 (알림 폭주 방지).
       - name: 알림 (main push 실패 시)

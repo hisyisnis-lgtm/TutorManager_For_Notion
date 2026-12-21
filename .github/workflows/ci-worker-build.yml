@@ -73,15 +73,10 @@ jobs:
         working-directory: worker
 
       - name: 배포 보호 도구 회귀 검사
-        run: node --test 02_devtools/release-guard.test.mjs 02_devtools/public-price-check.test.mjs
+        run: node --test 02_devtools/release-guard.test.mjs 02_devtools/public-price-check.test.mjs 02_devtools/release-recover.test.mjs
 
-      - name: 단위 테스트 (Vitest)
-        run: npm test
-        working-directory: worker
-
-      - name: Wrangler dry-run 빌드 검증
-        run: npx wrangler deploy --dry-run --outdir=dist-check
-        working-directory: worker
+      - name: 운영 배포와 동일한 API 미리보기·전체 테스트·Wrangler dry-run
+        run: node 02_devtools/release-guard.mjs check worker
 
       # main push 실패만 critical 알림. PR 실패는 GitHub UI에서 확인 (알림 폭주 방지).
       - name: 알림 (main push 실패 시)

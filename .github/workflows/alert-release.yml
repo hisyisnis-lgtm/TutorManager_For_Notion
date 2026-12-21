@@ -1,0 +1,31 @@
+name: 앱·Worker 배포 실패 알림
+on:
+  workflow_run:
+    workflows: ['학생앱 배포 후보 산출물 만들기', '강사앱 배포 (최신 main 보호 태그)']
+    types: [completed]
+  # Local Worker release command uses a single fixed message without any log text.
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    if: >-
+      github.repository == 'hisyisnis-lgtm/TutorManager_For_Notion' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        contains(fromJSON('["failure","timed_out","startup_failure","action_required"]'), github.event.workflow_run.conclusion)))
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: 기존 긴급 알림 채널에 고정 문구 발송
+        env:
+          NTFY_TOPIC_CRITICAL: ${{ secrets.NTFY_TOPIC_CRITICAL }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          KIND: ${{ github.event_name == 'workflow_dispatch' && 'worker-release-failed' || github.event.workflow_run.path == '.github/workflows/build-student-artifact.yml' && 'student-release-failed' || 'teacher-release-failed' }}
+        run: node 01_automation/ntfy_privacy.mjs NTFY_TOPIC_CRITICAL "$KIND"
