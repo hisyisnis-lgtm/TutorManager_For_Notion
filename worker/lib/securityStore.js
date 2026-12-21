@@ -44,6 +44,18 @@ export async function putChallenge(env, namespace, key, proof, payload, ttlSecon
   } catch { throw new SecurityStoreUnavailable(); }
 }
 
+// Only session records are reusable. OTP and OAuth proofs still require atomic consumption.
+export async function hasGameSession(env, sessionId, userId) {
+  try {
+    const keyHash = await hashKey(env, `challenge:game-session:${sessionId}`);
+    const proofHash = await hashKey(env, `proof:game-session:${sessionId}:${userId}`);
+    const row = await env.GAME_DB.prepare(
+      'SELECT 1 AS active FROM security_challenges WHERE key_hash=?1 AND proof_hash=?2 AND expires_at>?3',
+    ).bind(keyHash, proofHash, Math.floor(Date.now() / 1000)).first();
+    return row?.active === 1;
+  } catch { throw new SecurityStoreUnavailable(); }
+}
+
 export async function consumeChallenge(env, namespace, key, proof) {
   try {
     const keyHash = await hashKey(env, `challenge:${namespace}:${key}`);

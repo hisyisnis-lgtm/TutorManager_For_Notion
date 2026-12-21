@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/index.js';
-import { signTypedToken } from '../lib/auth.js';
-import { getGameUserById, updateGameData } from '../lib/gameDb.js';
+import { createGameSession } from '../lib/gameSessions.js';
+import { findOrCreateGameUser, getGameUserById, updateGameData } from '../lib/gameDb.js';
 import { mergeGameData } from '../lib/gameDataMerge.js';
 import { localD1 } from './helpers/localD1.js';
 
@@ -9,21 +9,49 @@ const USER = '11111111-1111-1111-1111-111111111111';
 const SECRET = 'isolated-game-merge-fixture-secret';
 let database, token, env;
 const ctx = { waitUntil: task => task.catch(() => {}) };
-const save = data => worker.fetch(new Request('https://worker.fixture.invalid/game/me', {
+const save = (data, nickname) => worker.fetch(new Request('https://worker.fixture.invalid/game/me', {
   method: 'PUT', headers: { Origin: 'http://localhost:5173', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-  body: JSON.stringify({ gameData: data }),
+  body: JSON.stringify({ gameData: data, nickname }),
 }), env, ctx);
 
 beforeEach(async () => {
   database = localD1();
   database.sqlite.prepare('INSERT INTO game_users (id,provider,social_id,game_data) VALUES (?,?,?,?)').run(USER, 'google', 'fixture', '{}');
   env = { GAME_DB: database.db, JWT_SECRET: SECRET };
-  token = await signTypedToken(SECRET, 'game', USER, 600);
+  token = await createGameSession(env, USER);
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected network request'); }));
 });
 afterEach(() => { database.close(); vi.unstubAllGlobals(); });
 
 describe('member progress is retained across device saves', () => {
+  it.each(['easy-boss', 'normal-boss'])('saves %s scores and the next ordinary stage together', async boss => {
+    const first = { xp: 900, stg: { 'easy-1': 800 } };
+    expect((await save(first)).status).toBe(200);
+    const exam = { xp: 1000, stg: { ...first.stg, [boss]: 1050 } };
+    expect((await save(exam)).status).toBe(200);
+    const next = { xp: 1300, stg: { ...exam.stg, 'easy-2': 1100 } };
+    expect((await save(next)).status).toBe(200);
+    expect((await getGameUserById(database.db, USER)).gameData).toEqual(next);
+  });
+
+  it('keeps long provider names compatible with saves and preserves the chosen nickname on return', async () => {
+    const login = name => findOrCreateGameUser(database.db, 'google', 'fixture', name);
+    const profile = await login('LongActorName');
+    expect(profile.nickname).toBe('LongActorNam');
+    expect((await save({ xp: 900 }, profile.nickname)).status).toBe(200);
+    expect((await save({ xp: 1000 }, 'CustomName')).status).toBe(200);
+    expect(await login('ProviderName')).toMatchObject({ id: USER, nickname: 'CustomName', gameData: { xp: 1000 } });
+    expect((await save({ xp: 1010 }, 'InvalidNickname')).status).toBe(400);
+    expect((await getGameUserById(database.db, USER)).nickname).toBe('CustomName');
+  });
+
+  it('normalizes a legacy provider display name without splitting an emoji', async () => {
+    database.sqlite.prepare('UPDATE game_users SET nickname=? WHERE id=?').run('12345678901🐼', USER);
+    const user = await getGameUserById(database.db, USER);
+    expect(user.nickname).toBe('12345678901');
+    expect((await save({ xp: 900 }, user.nickname)).status).toBe(200);
+  });
+
   it('keeps A progress after an older B snapshot and returns the merged result', async () => {
     const a = { xp: 1000, rk: 1, bp: 1, stg: { 'easy-2': 1100 }, ach: ['rank-1'], best: { 'tone-easy': { bestScore: 900, playCount: 4 } }, words: { 好: [3, 3, 2000, 3, 1, 0] } };
     expect((await save(a)).status).toBe(200);
@@ -76,6 +104,18 @@ describe('member progress is retained across device saves', () => {
     expect(merged.words.好).toEqual(incoming.words.好);
     expect(merged.words.妈).toEqual(stored.words.妈);
     expect(merged.tone).toEqual(stored.tone);
+  });
+
+  it('does not restore spent freezes from stale devices, even on a same-day retry', async () => {
+    const streak = (lastDate, current) => ({ lastDate, current, longest: current });
+    const old = { frz: 1, streak: streak('2026-12-01', 7) };
+    const spent = { frz: 0, streak: streak('2026-12-03', 8) };
+    for (const snapshot of [old, spent, old, { frz: 1 }, { ...spent, frz: 1 }]) {
+      expect((await save(snapshot)).status).toBe(200);
+    }
+    expect((await getGameUserById(database.db, USER)).gameData).toEqual(spent);
+    const earned = { frz: 1, streak: streak('2026-12-09', 14) };
+    expect((await (await save(earned)).json()).gameData).toEqual(earned);
   });
 
   it('joins adjacent-day streaks without inflating repeated saves', () => {

@@ -5,7 +5,16 @@
 //
 // parseGameUserRow는 순수(테스트 용이). DB 함수는 D1Database(env.GAME_DB)를 받는다.
 import { mergeGameData } from './gameDataMerge.js';
-import { GameDataSchema, IncomingGameDataSchema } from './schemas.js';
+import { GameDataSchema, IncomingGameDataSchema, GAME_NICKNAME_MAX, GameNicknameSchema } from './schemas.js';
+
+// 소셜 표시 이름은 첫 로그인 기본값으로만 쓴다. 구버전의 긴 이름도 읽을 때
+// 같은 범위로 맞춰서 이후 기록 동기화에 방해되지 않게 한다.
+function profileNickname(value) {
+  if (typeof value !== 'string') return null;
+  const short = value.trim().slice(0, GAME_NICKNAME_MAX).replace(/[\uD800-\uDBFF]$/, '');
+  const parsed = GameNicknameSchema.safeParse(short);
+  return parsed.success ? parsed.data : null;
+}
 
 // D1 행 → 앱 유저 객체. game_data JSON 파싱(깨지면 {}).
 export function parseGameUserRow(row) {
@@ -15,13 +24,12 @@ export function parseGameUserRow(row) {
   return {
     id: row.id,
     provider: row.provider,
-    socialId: row.social_id,
-    nickname: row.nickname || null,
+    nickname: profileNickname(row.nickname),
     gameData,
   };
 }
 
-// 소셜 신원으로 find-or-create (upsert, 레이스 안전). 있으면 최종접속·닉네임 갱신, 없으면 새 UUID 생성.
+// 소셜 신원으로 find-or-create (upsert, 레이스 안전). 있으면 최종접속 갱신·기존 닉네임 보존, 없으면 새 UUID 생성.
 // ON CONFLICT(provider, social_id)로 동시 로그인 중복 INSERT 방지. RETURNING으로 최종 행 반환.
 export async function findOrCreateGameUser(db, provider, socialId, nickname) {
   const id = crypto.randomUUID();
@@ -31,15 +39,21 @@ export async function findOrCreateGameUser(db, provider, socialId, nickname) {
      VALUES (?, ?, ?, ?, '{}', ?, ?)
      ON CONFLICT(provider, social_id) DO UPDATE SET
        last_seen_at = excluded.last_seen_at,
-       nickname = COALESCE(excluded.nickname, game_users.nickname)
-     RETURNING *`,
-  ).bind(id, provider, socialId, nickname || null, now, now).first();
+       nickname = COALESCE(NULLIF(game_users.nickname, ''), excluded.nickname)
+     RETURNING id, provider, nickname, game_data`,
+  ).bind(id, provider, socialId, profileNickname(nickname), now, now).first();
   return parseGameUserRow(row);
+}
+
+// 탈퇴 본인 확인은 기존 회원을 조회만 한다. 다른 계정을 선택해도 가입·접속 기록을 만들지 않는다.
+export async function findExistingGameUser(db, provider, socialId) {
+  return db.prepare('SELECT id FROM game_users WHERE provider = ? AND social_id = ?')
+    .bind(provider, socialId).first();
 }
 
 // id(=JWT sub)로 조회. 없으면 null.
 export async function getGameUserById(db, id) {
-  const row = await db.prepare('SELECT * FROM game_users WHERE id = ?').bind(id).first();
+  const row = await db.prepare('SELECT id, provider, nickname, game_data FROM game_users WHERE id = ?').bind(id).first();
   return parseGameUserRow(row);
 }
 
@@ -70,7 +84,7 @@ export async function updateGameData(db, id, gameDataObj, nickname) {
 }
 
 // 계정 삭제(회원 탈퇴) — 행 자체를 지운다. 다시 로그인하면 findOrCreateGameUser가 새 행을 만든다.
-//  ⚠️ 되돌릴 수 없다. 호출부(DELETE /game/me)에서 JWT로 본인 확인 후에만 부른다.
+// 호출부(DELETE /game/me)에서 활성 세션과 동일 계정의 일회성 재인증 증명을 모두 확인한 뒤 호출한다.
 export async function deleteGameUser(db, id) {
   return db.prepare('DELETE FROM game_users WHERE id = ?').bind(id).run();
 }

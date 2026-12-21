@@ -26,7 +26,7 @@ export function isSocialProvider(p) {
 }
 
 // 제공자 인가(authorize) URL 생성.
-export function buildAuthorizeUrl({ provider, clientId, redirectUri, state, nonce }) {
+export function buildAuthorizeUrl({ provider, clientId, redirectUri, state, nonce, intent }) {
   const cfg = SOCIAL_PROVIDERS[provider];
   if (!cfg) throw new Error(`unknown provider: ${provider}`);
   const q = new URLSearchParams({
@@ -37,6 +37,9 @@ export function buildAuthorizeUrl({ provider, clientId, redirectUri, state, nonc
   });
   if (cfg.scope) q.set('scope', cfg.scope);
   if (provider === 'google' && nonce) q.set('nonce', nonce);
+  // 탈퇴 과정에서만 Google 계정 선택 또는 카카오 로그인 화면을 요청한다.
+  // 제공자의 계정 선택이 암호 입력을 보장하지는 않으므로 동일 계정 검증은 별도로 한다.
+  if (intent === 'delete') q.set('prompt', provider === 'google' ? 'select_account' : 'login');
   return `${cfg.authorizeUrl}?${q.toString()}`;
 }
 
@@ -89,36 +92,41 @@ export function socialUserKey(provider, socialId) {
   return `${provider}:${socialId}`;
 }
 
-// 복귀(redirect) 대상 검증 — 오픈 리다이렉트·토큰 유출 방지.
-// ★startsWith(prefix)는 경계가 없어 `https://허용도메인.evil.com` 같은 접미사 부착 도메인이 통과(토큰 탈취).
-//   프로토콜+호스트를 '정확히' 일치시킨다(포트·경로는 허용 — 로컬 dev 포트, capacitor 등 기존 동작 유지).
-export function isAllowedRedirect(target, allowedPrefixes) {
-  if (!target || typeof target !== 'string') return false;
-  let url;
-  try { url = new URL(target); } catch { return false; } // 절대 URL만 허용(상대·형식오류 거부)
-  return allowedPrefixes.some((p) => {
-    if (!p) return false;
-    let pu;
-    try { pu = new URL(p); } catch { return false; }
-    return url.protocol === pu.protocol && url.hostname === pu.hostname;
-  });
-}
-
-// 기본 허용 복귀 prefix. env.GAME_AUTH_REDIRECTS(콤마 구분)로 덮어쓸 수 있음.
+// 로그인 시작과 콜백 모두 게임별 복귀 경로와 출처(포트 포함)를 확인한다.
 export const DEFAULT_REDIRECT_PREFIXES = [
   'https://tiantian-chinese.pages.dev',
   'https://tiantianchinese.com',
   'https://www.tiantianchinese.com',
   'https://tiantianchinese.pages.dev',
-  'http://localhost',
-  'https://localhost',
-  'capacitor://localhost',
+  'https://localhost', 'capacitor://localhost', // Capacitor의 번들 문서
 ];
 
 export function redirectPrefixes(env) {
-  const raw = (env && env.GAME_AUTH_REDIRECTS) || '';
-  const extra = raw.split(',').map((s) => s.trim()).filter(Boolean);
-  return [...DEFAULT_REDIRECT_PREFIXES, ...extra];
+  const origins = [...DEFAULT_REDIRECT_PREFIXES];
+  const dev = env?.SITE_ENVIRONMENT === 'development';
+  if (dev) origins.push('http://localhost:5173', 'http://localhost:4173', 'http://localhost:5298');
+  for (const item of (env?.GAME_AUTH_REDIRECTS || '').split(',')) {
+    let url;
+    try { url = new URL(item.trim()); } catch { continue; }
+    if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) continue;
+    if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+      if (dev && ['http:', 'https:'].includes(url.protocol)) origins.push(url.origin);
+    } else if (url.protocol === 'https:') origins.push(url.origin);
+  }
+  return origins;
+}
+
+export function isAllowedRedirect(target, origins, app = 'game') {
+  if (typeof target !== 'string' || !['game', 'finder'].includes(app)) return false;
+  let url;
+  try { url = new URL(target); } catch { return false; }
+  // Capacitor의 URL.origin은 'null'이다. 등록된 프로토콜과 host를 직접 비교한다.
+  const origin = `${url.protocol}//${url.host}`;
+  if (!origins.includes(origin) || target !== origin + url.pathname) return false;
+  if (app === 'finder') return ['/game/tone-finder', '/game/tone-finder/'].includes(url.pathname);
+  if (origin === 'https://localhost' || origin === 'capacitor://localhost') return ['/', '/index.html'].includes(url.pathname);
+  if (url.pathname === '/game.html') return url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+  return ['/game/tone', '/game/tone/'].includes(url.pathname);
 }
 
 // 장기 세션 대신 90초 일회 교환 코드만 프래그먼트에 전달한다.
@@ -136,16 +144,29 @@ export async function pkceChallenge(verifier) {
   return base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
 }
 
+// 서명된 state와 일회성 코드 모두 사용 목적별로 격리한다. 기존 일반 로그인·우체국 키는 유지한다.
+export function oauthNamespace(stage, { app, intent }) {
+  const prefix = app === 'finder' ? 'finder-' : intent === 'delete' ? 'delete-' : '';
+  return `${prefix}oauth-${stage}`;
+}
+
 // The browser keeps the verifier; signed state contains only its S256 challenge.
-export async function signAuthState(secret, { provider, redirect, challenge, transaction, app }, ttlSeconds = 600) {
+export async function signAuthState(secret, { provider, redirect, challenge, transaction, app, intent }, ttlSeconds = 600) {
   if (!isSocialProvider(provider) || !isPkceChallenge(challenge) || !isLoginTransaction(transaction)) throw new Error('invalid login transaction');
   if (app !== undefined && app !== 'finder') throw new Error('invalid login application');
-  return signTypedToken(secret, 'oauth-state', transaction, ttlSeconds, { p: provider, r: redirect, challenge, ...(app ? { app } : {}) });
+  if (intent !== undefined && (app || intent !== 'delete')) throw new Error('invalid login intent');
+  return signTypedToken(secret, 'oauth-state', transaction, ttlSeconds, {
+    p: provider, r: redirect, challenge, ...(app ? { app } : {}), ...(intent ? { intent } : {}),
+  });
 }
 
 export async function verifyAuthState(secret, state) {
   const claim = await verifyTypedToken(secret, state, 'oauth-state');
   if (!claim || !isSocialProvider(claim.p) || typeof claim.r !== 'string' || !isPkceChallenge(claim.challenge) || !isLoginTransaction(claim.sub)) return null;
   if (claim.app !== undefined && claim.app !== 'finder') return null;
-  return { provider: claim.p, redirect: claim.r, challenge: claim.challenge, transaction: claim.sub, ...(claim.app ? { app: claim.app } : {}) };
+  if (claim.intent !== undefined && (claim.app || claim.intent !== 'delete')) return null;
+  return {
+    provider: claim.p, redirect: claim.r, challenge: claim.challenge, transaction: claim.sub,
+    ...(claim.app ? { app: claim.app } : {}), ...(claim.intent ? { intent: claim.intent } : {}),
+  };
 }

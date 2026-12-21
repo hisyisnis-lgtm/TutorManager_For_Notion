@@ -3,7 +3,7 @@
 // 여기(assembleByDay/embedMembers/renderDashboard)는 순수 함수라 서버·워커 어디서든 동일 출력.
 // 브라우저에서 실행되는 clientMain은 .toString()으로 직렬화해 <script>로 주입(여기선 실행 안 됨).
 
-export const KEY_LABEL = { 'tone': '성조', 'tone-easy': '초급', 'tone-normal': '중급', 'tone-hard': '고급', 'tone-endless': '무한', 'tone-drama': '드라마', 'tone-travel': '여행', 'tone-slang': '신조어' };
+export const KEY_LABEL = { 'tone': '성조', 'tone-easy': '초급', 'tone-normal': '중급', 'tone-hard': '고급', 'tone-endless': '무한', 'tone-drama': '드라마', 'tone-cooking': '요리', 'tone-travel': '여행', 'tone-slang': '신조어' };
 export const MODE_LABEL = { easy: '초급', normal: '중급', hard: '고급', endless: '무한', practice: '연습', training: '트레이닝', review: '복습', drama: '드라마', cooking: '요리', travel: '여행', slang: '신조어', exam: '시험' };
 export const IDENT_LABEL = { guest: '게스트', member: '회원', student: '학생' };
 export const CH_LABEL = { insta: '인스타', instagram: '인스타', youtube: '유튜브', yt: '유튜브', blog: '블로그', naver: '블로그', 'kakao-channel': '카카오' };
@@ -31,7 +31,7 @@ export function assembleByDay(sets, maxDays, nowMs) {
   return { days, byDay };
 }
 
-// D1 game_users 행 → 임베드용 회원 배열(PII 없음: provider·날짜·점수·성조·스트릭·XP만).
+// 관리자용 회원 배열. 표시 이름과 통계만 담고 소셜 ID·계정 ID는 내보내지 않는다.
 export function embedMembers(rows) {
   return rows.map((r) => {
     let gd = {};
@@ -47,7 +47,8 @@ export function embedMembers(rows) {
 // ── 브라우저에서 실행되는 클라이언트 앱 (data는 DOM의 JSON에서 읽음) ──
 function clientMain() {
   var D = JSON.parse(document.getElementById('gad').textContent);
-  var L = D.labels, days = D.days, byDay = D.byDay, members = D.members;
+  var L = D.labels, days = D.days, byDay = D.byDay || {}, members = D.members || [];
+  var noEvents = D.byDay === null, noMembers = D.members === null;
   var lastDay = days[days.length - 1], firstDay = days[0];
   var $ = function (id) { return document.getElementById(id); };
   var number = function (x) { return Number.isFinite(Number(x)) ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Number(x))) : 0; };
@@ -61,14 +62,21 @@ function clientMain() {
 
   var cum = (function () {
     var byProvider = Object.create(null), agg = Object.create(null), tone = { 0: [0, 0], 1: [0, 0], 2: [0, 0], 3: [0, 0], 4: [0, 0] }, sMax = 0, xpS = 0, cnt = 0;
-    members.forEach(function (m) {
+    if (D.totals) {
+      D.totals.profiles.forEach(function (p) {
+        byProvider[p.provider] = number(p.count);
+        cnt += number(p.count); xpS += number(p.xp); sMax = Math.max(sMax, number(p.longest));
+      });
+      D.totals.modes.forEach(function (m) { agg[m.id] = { label: lab(L.key, m.id), max: number(m.best), plays: number(m.plays) }; });
+      D.totals.tones.forEach(function (t) { tone[t.tone] = [number(t.correct), number(t.attempts)]; });
+    } else members.forEach(function (m) {
       byProvider[m.provider] = (byProvider[m.provider] || 0) + 1;
       Object.keys(m.best || {}).forEach(function (k) { var a = agg[k] || (agg[k] = { label: lab(L.key, k), max: 0, plays: 0 }); a.max = Math.max(a.max, m.best[k] || 0); a.plays += number(m.plays && m.plays[k]); });
       if (m.tone) [0, 1, 2, 3, 4].forEach(function (t) { if (m.tone[t]) { tone[t][0] += number(m.tone[t][0]); tone[t][1] += number(m.tone[t][1]); } });
       sMax = Math.max(sMax, m.streak || 0); xpS += number(m.xp); cnt++;
     });
     var toneAcc = [1, 2, 3, 4, 0].map(function (t) { return { label: t === 0 ? '경성' : t + '성', acc: tone[t][1] > 0 ? tone[t][0] / tone[t][1] : 0, attempts: tone[t][1] }; });
-    return { total: members.length, byProvider: byProvider, modes: Object.keys(agg).map(function (k) { return agg[k]; }).sort(function (a, b) { return b.max - a.max; }), toneAcc: toneAcc, streakMax: sMax, xpAvg: cnt ? Math.round(xpS / cnt) : 0 };
+    return { total: cnt, byProvider: byProvider, modes: Object.keys(agg).map(function (k) { return agg[k]; }).sort(function (a, b) { return b.max - a.max; }), toneAcc: toneAcc, streakMax: sMax, xpAvg: cnt ? Math.round(xpS / cnt) : 0 };
   })();
 
   function sparkSvg(vals, color, id) {
@@ -209,21 +217,21 @@ function clientMain() {
   var toItems = function (obj, dict) { return Object.keys(obj).filter(function (k) { return k !== ''; }).map(function (k) { return { label: lab(dict, k), value: obj[k] }; }).sort(function (x, y) { return y.value - x.value; }); };
   function panel(title, tag, body) { return '<div class="panel"><div class="panel-h"><span>' + title + '</span>' + (tag ? '<span class="tag">' + tag + '</span>' : '') + '</div>' + body + '</div>'; }
   function kpisHtml() {
-    var a = A, e = a.ev, enter = e.enter || 0, rs = e.run_start || 0, re = e.run_end || 0;
+    var a = A, e = a.ev, enter = e.enter || 0, rs = e.run_start || 0, re = (e.run_end || 0) + (e.exam_end || 0);
     var enS = a.daily.map(function (d) { return d.enter; }), plS = a.daily.map(function (d) { return d.play; });
     var t2 = function (arr) { return arr.length >= 2 ? [arr[arr.length - 1], arr[arr.length - 2]] : [arr[0], null]; };
-    return '<div class="kpis">'
-      + kpi('진입', num(enter), sparkSvg(enS, '#39d0d8', 'e'), trendChip.apply(null, t2(enS)))
+    var events = noEvents ? '' : kpi('진입', num(enter), sparkSvg(enS, '#39d0d8', 'e'), trendChip.apply(null, t2(enS)))
       + kpi('판 시작', num(rs), sparkSvg(plS, '#4c8dff', 'p'), trendChip.apply(null, t2(plS)))
-      + kpi('완주율', pct(re, rs), '', '', '판 종료 ' + num(re) + ' / 시작 ' + num(rs))
-      + kpi('활성 회원', num(a.active), '', '', '신규 ' + num(a.nw) + '명', 'activeMore') + '</div>';
+      + kpi('완주율', pct(re, rs), '', '', '판 종료 ' + num(re) + ' / 시작 ' + num(rs));
+    var accounts = noMembers ? '' : kpi('활성 회원', num(a.active), '', '', '신규 ' + num(a.nw) + '명', 'activeMore');
+    return '<div class="kpis">' + events + accounts + '</div>';
   }
   function chartPanel() {
     var a = A, inner = (a.ev.enter || a.ev.run_start) ? areaSvg(a.daily) : '<div class="empty">이 기간에 데이터 없음</div>';
     return '<div class="panel"><div class="panel-h"><span>일자별 활동</span><div class="legend"><span class="lg"><i style="background:var(--cyan)"></i>진입</span><span class="lg"><i style="background:var(--brand)"></i>판 시작</span></div></div><div class="chart-outer"><div class="chart-wrap" id="chart">' + inner + '</div><div class="chart-tip" id="chartTip"></div></div></div>';
   }
   function funnelPanel() {
-    var e = A.ev, enter = e.enter || 0, rs = e.run_start || 0, re = e.run_end || 0, body;
+    var e = A.ev, enter = e.enter || 0, rs = e.run_start || 0, re = (e.run_end || 0) + (e.exam_end || 0), body;
     if (!enter) body = '<div class="empty">데이터 없음</div>';
     else { var steps = [['진입', enter, null], ['온보딩 완료', e.onboarding_done || 0, enter], ['로그인', e.login_success || 0, enter], ['판 시작', rs, enter], ['판 종료', re, rs], ['CTA 클릭', e.cta_play_link || 0, enter]];
       body = '<div class="funnel">' + steps.map(function (s) { var w = enter > 0 ? Math.max(3, (s[1] / enter) * 100) : 3; return '<div class="frow"><div class="flabel">' + s[0] + '</div><div class="ftrack"><div class="fbar" style="width:' + w.toFixed(1) + '%"></div></div><div class="fnum">' + num(s[1]) + (s[2] != null ? '<span class="frate">' + pct(s[1], s[2]) + '</span>' : '') + '</div></div>'; }).join('') + '</div><div class="hl">진입 → CTA <b>' + pct(e.cta_play_link || 0, enter) + '</b></div>'; }
@@ -257,9 +265,15 @@ function clientMain() {
 
   // ── 탭 구성 + 렌더 ──
   function tabHtml(tab) {
-    if (tab === 'overview') return kpisHtml() + '<div class="grid2">' + chartPanel() + funnelPanel() + '</div>';
-    if (tab === 'traffic') return '<div class="grid2">' + chartPanel() + funnelPanel() + '</div>' + trafficPanels();
-    if (tab === 'content') return '<div class="grid2b">' + modeplayPanel() + tonePanel() + '</div><div class="grid2b">' + modebestPanel() + provPanel() + '</div>';
+    const events = noEvents ? '<div class="note" role="alert">게임 활동 통계를 불러오지 못했어요. 잠시 후 다시 시도해주세요.</div>' : '';
+    const accounts = noMembers ? '<div class="note" role="alert">회원 기록을 불러오지 못했어요. 잠시 후 다시 시도해주세요.</div>' : '';
+    if (tab === 'overview' || tab === 'traffic') {
+      var activity = events || '<div class="grid2">' + chartPanel() + funnelPanel() + '</div>';
+      return tab === 'overview' ? accounts + kpisHtml() + activity : activity + (events ? '' : trafficPanels());
+    }
+    if (tab === 'content') return '<div class="grid2b">' + (events || modeplayPanel()) + (accounts || tonePanel()) + '</div>'
+      + (accounts ? '' : '<div class="grid2b">' + modebestPanel() + provPanel() + '</div>');
+    if (accounts) return accounts;
     curStart = state.start; curEnd = state.end; // members
     return state.mv ? memberDetailHtml(state.mv) : ('<div class="grid2b">' + membersListHtml() + provPanel() + '</div>');
   }
@@ -412,8 +426,8 @@ export const DASH_CSS = `
 `;
 
 // 데이터 → 대시보드 body HTML(문자열). 순수 함수.
-export function renderDashboard({ byDay, days, members, maxDays, generatedAt, source = 'node 02_devtools/game-report.mjs --html' }, { nonce = '' } = {}) {
-  const payload = { maxDays, generatedAt, days, byDay, members, labels: { key: KEY_LABEL, mode: MODE_LABEL, ident: IDENT_LABEL, ch: CH_LABEL, src: SRC_LABEL } };
+export function renderDashboard({ byDay, days, members, totals, maxDays, generatedAt, source = 'node 02_devtools/game-report.mjs --html' }, { nonce = '' } = {}) {
+  const payload = { maxDays, generatedAt, days, byDay, members, totals, labels: { key: KEY_LABEL, mode: MODE_LABEL, ident: IDENT_LABEL, ch: CH_LABEL, src: SRC_LABEL } };
   const json = JSON.stringify(payload).replace(/</g, '\\u003c');
   const nonceAttr = nonce ? ` nonce="${escapeHtml(nonce)}"` : '';
   return `<style>${DASH_CSS}</style>
@@ -438,9 +452,9 @@ export function renderDashboard({ byDay, days, members, maxDays, generatedAt, so
         <div class="dates"><input type="date" id="d1"><span>~</span><input type="date" id="d2"></div>
       </div>
     </div>
-    <div class="note"><span>⚠️</span><div><b>미공개 테스트 데이터</b> — 출시 전 트래픽이에요. 회원 <b>최고점·성조정확도</b>는 누적 현재값이라 기간 필터에 반응하지 않습니다(유입·퍼널·모드·활성/신규는 기간 반영).</div></div>
+    <div class="note"><div>회원 최고점과 성조별 정확도는 누적 기록입니다. 선택한 기간은 유입·플레이·활성 회원·신규 회원 집계에 적용됩니다.</div></div>
     <div id="content"></div>
-    <div class="foot">게임은 Notion과 완전 분리 — 지표는 Analytics Engine(유입·시계열) + D1(회원·점수)에서만.<br>최근 ${escapeHtml(maxDays)}일 원본 내장 · ${escapeHtml(source)} · 생성 ${escapeHtml(generatedAt)}</div>
+    <div class="foot">게임은 Notion과 완전 분리 — 지표는 Analytics Engine(유입·시계열) + D1(회원·점수)에서만.<br>최근 ${escapeHtml(maxDays)}일 집계 · ${escapeHtml(source)} · 생성 ${escapeHtml(generatedAt)}</div>
   </main>
 </div>
 <script${nonceAttr} id="gad" type="application/json">${json}</script>

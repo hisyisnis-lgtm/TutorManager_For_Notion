@@ -5,9 +5,9 @@ import { dashboardAccess } from '../lib/gameDashboardAccess.js';
 import { makeNotion, NotionResponseError, NotionRateLimitError, notionRetryAfterSeconds, readNotionRateLimitInfo } from '../lib/notion.js';
 import { enqueueNotionJobs, handleNotionJobCallback, runNotionJobs } from '../lib/notionWebhookJobs.js';
 import { runLessonLogAutomation, handleLessonLogRequest } from '../lib/lessonLogs.js';
-import { collectBusinessEvent, queryBusinessAnalytics } from '../lib/businessAnalytics.js';
+import { collectBusinessEvent, queryBusinessAnalytics, queryRows } from '../lib/businessAnalytics.js';
 import { queryToneAnalytics } from '../lib/toneAnalytics.js';
-import { queryToneAnalyticsDetails } from '../lib/toneAnalyticsDetails.js';
+import { queryDashboardMembers, queryToneAnalyticsDetails } from '../lib/toneAnalyticsDetails.js';
 import { isToneEngagementOrigin, pruneToneEngagement, recordToneEngagement, ToneEngagementValidationError } from '../lib/toneEngagement.js';
 import { queryOperationalAnalytics } from '../lib/operationalAnalytics.js';
 import { isSafeExternalUrl, maskToken, reviewPreviewUrl, sanitizePath } from '../lib/security.js';
@@ -67,16 +67,17 @@ import {
   SOCIAL_PROVIDERS, isSocialProvider, buildAuthorizeUrl, callbackUrl,
   decodeJwtPayload, extractGoogleIdentity, extractKakaoIdentity,
   isAllowedRedirect, redirectPrefixes, appendCodeFragment,
-  signAuthState, verifyAuthState, isPkceChallenge, isLoginTransaction, pkceChallenge,
+  signAuthState, verifyAuthState, isPkceChallenge, isLoginTransaction, pkceChallenge, oauthNamespace,
 } from '../lib/oauth.js';
 import { signTypedToken, verifyTypedToken } from '../lib/auth.js';
 import { createTeacherSession, verifyTeacherSession, revokeTeacherSession, cleanupTeacherSessions } from '../lib/teacherSessions.js';
 import { parseStaffLogin, staffMfaRequired, staffMfaRequiredResponse, staffMfaResponse, staffPasswordMatches, startStaffMfa, verifyStaffMfa } from '../lib/staffMfa.js';
 import { ClientErrorSchema, summarizeClientError, summarizeWorkerError } from '../lib/clientErrorRedaction.js';
 import { rateLimitCheck, putChallenge, consumeChallenge, cleanupSecurityState, SecurityStoreUnavailable } from '../lib/securityStore.js';
-import { findOrCreateGameUser, getGameUserById, updateGameData, deleteGameUser } from '../lib/gameDb.js';
+import { createGameSession, gameSession, revokeGameSession, issueGameDeletionProof, consumeGameDeletionProof } from '../lib/gameSessions.js';
+import { findOrCreateGameUser, findExistingGameUser, getGameUserById, updateGameData, deleteGameUser } from '../lib/gameDb.js';
 import { findOrCreateFinderUser, getFinderUserById, handleFinderMe } from '../lib/finderDb.js';
-import { assembleByDay, embedMembers, renderDashboard } from '../lib/gameDashboard.js';
+import { assembleByDay, renderDashboard } from '../lib/gameDashboard.js';
 
 const CLASS_DB_ID = '314838fa-f2a6-81bc-8b67-d9e1c8fb7ecb';
 const STUDENT_DB_ID = '314838fa-f2a6-8143-a6c7-e59c50f3bbdb';
@@ -95,9 +96,6 @@ const NOTICE_DB_ID = 'f93b423b-8ab0-493b-bdf3-78fde6ec430f';
 // ===== 게임 계정(독립실행·소셜 로그인 회원) =====
 // 저장소는 Cloudflare D1(env.GAME_DB, 테이블 game_users)로 이전(2026-07-06). 노션 GAME_USERS 은퇴.
 // 코드는 worker/lib/gameDb.js. rich_text 2000자 트림 한계 제거.
-
-// 게임 지표 대시보드(라이브) — AE SQL API 조회용 계정 ID(비밀 아님). AE 토큰은 시크릿 CF_ANALYTICS_TOKEN.
-const AE_ACCOUNT_ID = '6bb3d7a51e3f42a7ba6367187ee8be16';
 
 // ※ 성조 게임 단어는 더 이상 Notion DB가 아니라 03_data/tone-words/tone-words.csv → PWA 번들로 관리(2026-06-10).
 //   워커는 단어 풀을 다루지 않는다(TONE_WORDS_DB_ID·난이도 매핑·tone-words 라우트 제거).
@@ -444,17 +442,6 @@ async function sendSolapiMessage(env, message, channel) {
     console.error(`[${channel}] 발송 ${result.state} reason=${result.reason}`);
     return result;
   }
-}
-
-// ===== 게임 계정(독립실행) 인증 헬퍼 — 휴대폰 OTP + 게임유저 JWT =====
-
-// 게임유저 JWT — 강사용 createToken과 달리 sub(유저 페이지ID)를 담는다. HMAC-SHA256.
-async function createGameToken(secret, sub, expSeconds) {
-  return signTypedToken(secret, 'game', sub, expSeconds);
-}
-// 게임유저 JWT 검증 → claim {sub, exp} 또는 null(만료/위조)
-async function verifyGameToken(token, secret) {
-  return verifyTypedToken(secret, token, 'game');
 }
 
 // 학생의 결제·잔여 시간 회차 — 학생 DB의 '잔여 시간 회차' formula를 쓰지 않고 직접 합산한다.
@@ -2390,13 +2377,8 @@ function timingSafeEqual(a, b) {
   return d === 0;
 }
 async function aeQueryAll(env, maxDays) {
-  if (!env.CF_ANALYTICS_TOKEN) return { days: [], byDay: {} };
-  const apiUrl = `https://api.cloudflare.com/client/v4/accounts/${AE_ACCOUNT_ID}/analytics_engine/sql`;
-  const ae = async (sql) => {
-    const res = await fetch(apiUrl, { method: 'POST', headers: { Authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'Content-Type': 'text/plain' }, body: sql });
-    if (!res.ok) throw new Error(`AE ${res.status}`);
-    return (await res.json()).data || [];
-  };
+  if (!env.CF_ANALYTICS_TOKEN) return null;
+  const ae = sql => queryRows(env, sql, fetch);
   const DS = 'tone_game_events', W = `timestamp > NOW() - INTERVAL '${maxDays}' DAY`, B = "toStartOfInterval(timestamp, INTERVAL '1' DAY)";
   const [ev, ch, src, mp, ms, id] = await Promise.all([
     ae(`SELECT ${B} AS day, blob1 AS k, SUM(_sample_interval) AS n FROM ${DS} WHERE ${W} GROUP BY day, k`),
@@ -2418,20 +2400,24 @@ async function handleGameDashboard(request, env, url) {
   if (access.response) return access.response;
   const H = access.headers;
   const MAX_DAYS = 30;
-  const [byday, members] = await Promise.all([
-    aeQueryAll(env, MAX_DAYS).catch(() => ({ days: [], byDay: {} })),
-    (env.GAME_DB
-      ? env.GAME_DB.prepare('SELECT nickname, provider, game_data, created_at, last_seen_at FROM game_users').all().then((r) => embedMembers(r.results || []))
-      : Promise.resolve([])).catch(() => []),
+  const now = new Date();
+  const { days } = assembleByDay({}, MAX_DAYS, now.getTime());
+  const [events, accounts] = await Promise.all([
+    aeQueryAll(env, MAX_DAYS).catch(() => null),
+    queryDashboardMembers(env.GAME_DB, days[0]).catch(() => null),
   ]);
-  const now = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
-  const body = renderDashboard({ byDay: byday.byDay, days: byday.days, members, maxDays: MAX_DAYS, generatedAt: now, source: '워커 라이브(/game/dashboard)' }, { nonce: access.nonce });
+  const body = renderDashboard({
+    byDay: events?.byDay ?? null, days, members: accounts?.members ?? null, totals: accounts?.totals,
+    maxDays: MAX_DAYS, generatedAt: now.toISOString().replace('T', ' ').slice(0, 16) + ' UTC',
+    source: '워커 라이브(/game/dashboard)',
+  }, { nonce: access.nonce });
   return new Response(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>성조게임 Analytics</title></head><body style="margin:0">${body}</body></html>`, { headers: H });
 }
 
 async function handleGameRoutes(request, env, corsHeaders, url) {
-  // IP당 분당 60회 rate limit
-  if (!(await rateLimitCheck(env, `game:${clientIp(request)}`, 60, 60))) {
+  // 공유 네트워크에서도 익명 이벤트가 로그인·기록 저장 한도를 소진하지 않게 분리한다.
+  const quota = url.pathname === '/game/event' ? 'game-event' : 'game';
+  if (!(await rateLimitCheck(env, `${quota}:${clientIp(request)}`, 60, 60))) {
     return errRes(corsHeaders, 429, '요청이 너무 많습니다. 잠시 후 다시 시도해주세요.');
   }
 
@@ -2446,8 +2432,9 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
 
   // POST /game/event — 게임 이벤트 카운터(유입 깔때기 측정) → Workers Analytics Engine(GAME_AE).
   // 익명(PII 없음)·fire-and-forget. 바인딩 미설정이면 no-op으로 ok(클라이언트는 결과에 무관심).
-  // rate limit은 handleGameRoutes 상단 IP당 60/분을 공유(이벤트는 세션당 ~10건 수준).
+  // DNT/GPC 브라우저는 익명 이벤트도 집계하지 않는다.
   if (url.pathname === '/game/event' && request.method === 'POST') {
+    if (request.headers.get('DNT') === '1' || request.headers.get('Sec-GPC') === '1') return new Response(null, { status: 204, headers: corsHeaders });
     const body = await request.json().catch(() => null);
     const parsed = GameEventSchema.safeParse(body);
     if (!parsed.success) return errRes(corsHeaders, 400, '잘못된 이벤트입니다.');
@@ -2473,15 +2460,20 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
     const clientId = provider === 'kakao' ? env.GAME_KAKAO_REST_KEY : env.GAME_GOOGLE_CLIENT_ID;
     if (!clientId) return errRes(corsHeaders, 501, '로그인이 아직 설정되지 않았습니다.');
     if (!env.JWT_SECRET) return errRes(corsHeaders, 500, '서버 설정 오류입니다.'); // state 서명 키
+    const app = url.pathname.startsWith('/finder/') ? 'finder' : undefined;
+    const intents = url.searchParams.getAll('intent');
+    const intent = intents[0];
+    if (intents.length > 1 || (intent !== undefined && (app || intent !== 'delete'))) {
+      return errRes(corsHeaders, 400, '로그인 목적을 확인해주세요.');
+    }
     const redirect = url.searchParams.get('redirect') || '';
-    if (!isAllowedRedirect(redirect, redirectPrefixes(env))) return errRes(corsHeaders, 400, '허용되지 않은 복귀 주소입니다.');
+    if (!isAllowedRedirect(redirect, redirectPrefixes(env), app)) return errRes(corsHeaders, 400, '허용되지 않은 복귀 주소입니다.');
     const challenge = url.searchParams.get('code_challenge');
     const transaction = url.searchParams.get('transaction');
     if (!isPkceChallenge(challenge) || !isLoginTransaction(transaction)) return errRes(corsHeaders, 400, '로그인 요청을 다시 시작해주세요.');
-    const app = url.pathname.startsWith('/finder/') ? 'finder' : undefined;
-    const state = await signAuthState(env.JWT_SECRET, { provider, redirect, challenge, transaction, app });
-    await putChallenge(env, app ? 'finder-oauth-state' : 'oauth-state', transaction, challenge, { valid: true }, 600);
-    const location = buildAuthorizeUrl({ provider, clientId, redirectUri: callbackUrl(url.origin, provider), state, nonce: transaction });
+    const state = await signAuthState(env.JWT_SECRET, { provider, redirect, challenge, transaction, app, intent });
+    await putChallenge(env, oauthNamespace('state', { app, intent }), transaction, challenge, { valid: true }, 600);
+    const location = buildAuthorizeUrl({ provider, clientId, redirectUri: callbackUrl(url.origin, provider), state, nonce: transaction, intent });
     return new Response(null, { status: 302, headers: { ...corsHeaders, Location: location } });
   }
 
@@ -2497,10 +2489,10 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
     // 전용 서명·만료를 검증한 다음 저장된 거래를 한 번만 소비한다.
     const saved = await verifyAuthState(env.JWT_SECRET, state);
     if (!saved) return errRes(corsHeaders, 400, '로그인 세션이 만료되었어요. 다시 시도해주세요.');
-    if (saved.provider !== provider || !isAllowedRedirect(saved.redirect, redirectPrefixes(env))) {
+    if (saved.provider !== provider || !isAllowedRedirect(saved.redirect, redirectPrefixes(env), saved.app)) {
       return errRes(corsHeaders, 400, '로그인 세션이 올바르지 않습니다.');
     }
-    if (!(await consumeChallenge(env, saved.app === 'finder' ? 'finder-oauth-state' : 'oauth-state', saved.transaction, saved.challenge))) {
+    if (!(await consumeChallenge(env, oauthNamespace('state', saved), saved.transaction, saved.challenge))) {
       return errRes(corsHeaders, 400, '이미 사용되었거나 만료된 로그인입니다.');
     }
 
@@ -2520,11 +2512,15 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
     }
     if (!identity?.socialId) return errRes(corsHeaders, 401, '로그인에 실패했어요. 다시 시도해주세요.');
 
-    const user = saved.app === 'finder'
-      ? await findOrCreateFinderUser(env.GAME_DB, provider, identity.socialId)
-      : await findOrCreateGameUser(env.GAME_DB, provider, identity.socialId, identity.nickname);
+    let user;
+    if (saved.app === 'finder') user = await findOrCreateFinderUser(env.GAME_DB, provider, identity.socialId);
+    else if (saved.intent === 'delete') user = await findExistingGameUser(env.GAME_DB, provider, identity.socialId);
+    else user = await findOrCreateGameUser(env.GAME_DB, provider, identity.socialId, identity.nickname);
     const loginCode = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '');
-    await putChallenge(env, saved.app === 'finder' ? 'finder-oauth-code' : 'oauth-code', loginCode, saved.challenge, { sub: user.id, transaction: saved.transaction, redirect: saved.redirect }, 90);
+    // 미가입 계정도 같은 단계를 거친 뒤 원래 세션과 비교한 결과만 반환한다.
+    await putChallenge(env, oauthNamespace('code', saved), loginCode, saved.challenge, {
+      sub: user?.id ?? null, transaction: saved.transaction, redirect: saved.redirect, intent: saved.intent,
+    }, 90);
     return new Response(null, { status: 302, headers: { ...corsHeaders, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', Location: appendCodeFragment(saved.redirect, loginCode, saved.transaction) } });
   }
 
@@ -2536,25 +2532,45 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
     const challenge = await pkceChallenge(body.verifier);
     if (!challenge) return errRes(corsHeaders, 400, '로그인 요청이 올바르지 않습니다.');
     const isFinder = url.pathname.startsWith('/finder/');
-    const saved = await consumeChallenge(env, isFinder ? 'finder-oauth-code' : 'oauth-code', body.code, challenge);
+    if (body.intent !== undefined && (isFinder || body.intent !== 'delete')) return errRes(corsHeaders, 400, '로그인 요청이 올바르지 않습니다.');
+    const deleting = body.intent === 'delete';
+    const current = deleting ? await gameSession(request, env) : null;
+    if (deleting && !current) return errRes(corsHeaders, 401, '로그인이 필요합니다.');
+    const namespace = oauthNamespace('code', { app: isFinder ? 'finder' : undefined, intent: body.intent });
+    const saved = await consumeChallenge(env, namespace, body.code, challenge);
     const returnUrl = saved && new URL(saved.redirect);
     const returnOrigin = returnUrl && (returnUrl.origin === 'null' ? `${returnUrl.protocol}//${returnUrl.host}` : returnUrl.origin);
-    if (!saved || saved.transaction !== body.transaction || request.headers.get('Origin') !== returnOrigin) {
+    if (!saved || saved.intent !== body.intent || saved.transaction !== body.transaction || request.headers.get('Origin') !== returnOrigin) {
       return errRes(corsHeaders, 401, '로그인을 시작한 기기에서 다시 시도해주세요.');
+    }
+    const headers = { ...corsHeaders, 'Cache-Control': 'no-store' };
+    if (deleting) {
+      const deleteToken = await issueGameDeletionProof(env, current, saved.sub);
+      if (!deleteToken) return Response.json({ code: 'ACCOUNT_MISMATCH', error: '현재 로그인한 계정으로 다시 인증해주세요.' }, { status: 403, headers });
+      return Response.json({ deleteToken }, { headers });
     }
     const user = isFinder ? await getFinderUserById(env.GAME_DB, saved.sub) : await getGameUserById(env.GAME_DB, saved.sub);
     if (!user) return errRes(corsHeaders, 401, '계정을 찾을 수 없습니다.');
-    const token = isFinder
-      ? await signTypedToken(env.JWT_SECRET, 'finder', user.id, 60 * 60 * 24 * 60)
-      : await createGameToken(env.JWT_SECRET, user.id, 60 * 60 * 24 * 60);
-    return new Response(JSON.stringify({ token, user }), { headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+    if (isFinder) {
+      const token = await signTypedToken(env.JWT_SECRET, 'finder', user.id, 60 * 60 * 24 * 60);
+      return Response.json({ token, user }, { headers });
+    }
+    const { id, provider, nickname } = user;
+    const token = await createGameSession(env, id);
+    return Response.json({ token, user: { id, provider, nickname } }, { headers });
   }
 
-  // GET/PUT /game/me — 게임유저 JWT 인증 → 게임데이터 read/write (D1 game_users)
+  if (url.pathname === '/game/logout' && request.method === 'POST') {
+    const claim = await gameSession(request, env);
+    if (!claim) return errRes(corsHeaders, 401, '로그인이 필요합니다.');
+    await revokeGameSession(env, claim);
+    return Response.json({ ok: true }, { headers: corsHeaders });
+  }
+
+  // /game/me — 서명·만료·서버 세션을 확인하고 본인 기록만 처리한다.
   if (url.pathname === '/finder/me') return handleFinderMe(request, env, corsHeaders);
   if (url.pathname === '/game/me' && (request.method === 'GET' || request.method === 'PUT' || request.method === 'DELETE')) {
-    const auth = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-    const claim = await verifyGameToken(auth, env.JWT_SECRET);
+    const claim = await gameSession(request, env);
     if (!claim?.sub) return errRes(corsHeaders, 401, '로그인이 필요합니다.');
     if (request.method === 'GET') {
       const user = await getGameUserById(env.GAME_DB, claim.sub);
@@ -2562,8 +2578,13 @@ async function handleGameRoutes(request, env, corsHeaders, url) {
       return new Response(JSON.stringify({ user }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
     if (request.method === 'DELETE') {
-      // 계정 삭제(회원 탈퇴) — 본인 JWT로만. 행이 없어도 성공 처리(멱등).
+      // 일반 로그인은 탈퇴를 승인하지 않는다. 같은 계정·세션의 5분 이내 재인증을 한 번만 사용한다.
+      const body = await request.json().catch(() => null);
+      if (!await consumeGameDeletionProof(env, claim, body?.deleteToken)) {
+        return Response.json({ code: 'REAUTH_REQUIRED', error: '계정 삭제를 위해 다시 인증해주세요.' }, { status: 403, headers: corsHeaders });
+      }
       await deleteGameUser(env.GAME_DB, claim.sub);
+      await revokeGameSession(env, claim);
       return new Response(JSON.stringify({ ok: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
     // PUT — 최신 서버 진행도와 병합한 뒤 원자적으로 갱신

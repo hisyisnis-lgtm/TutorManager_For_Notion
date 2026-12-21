@@ -4,7 +4,7 @@ import { collectLocalGameData } from '../../pwa/src/game/gameStore.js';
 import { saveBest } from '../../pwa/src/game/tgTokens.js';
 import { saveWordStats } from '../../pwa/src/game/tgWordStats.js';
 import { saveToneStats } from '../../pwa/src/game/toneStats.js';
-import { saveStageScore } from '../../pwa/src/game/gameLogic.js';
+import { BOSSES, STAGES, saveStageScore } from '../../pwa/src/game/gameLogic.js';
 
 vi.mock('../../pwa/src/api/gameApi.js', () => ({ fetchGameMe: vi.fn(), saveGameMe: vi.fn() }));
 beforeEach(() => {
@@ -25,6 +25,18 @@ describe('game data trust boundary', () => {
     expect(result.data).toEqual(input);
     expect(IncomingGameDataSchema.parse(input)).toEqual(input);
     expect(GameDataSchema.parse({})).toEqual({});
+  });
+
+  it('클라이언트의 15개 스테이지와 승급시험 2개 점수를 동시에 보존한다', () => {
+    const stages = [...STAGES, ...BOSSES];
+    expect(stages).toHaveLength(17);
+    for (const { id } of stages) saveStageScore('test', id, 1050);
+    const input = collectLocalGameData('test');
+    expect(input.stg).toMatchObject({ 'easy-boss': 1050, 'normal-boss': 1050 });
+    expect(Object.keys(input.stg)).toHaveLength(17);
+    expect(IncomingGameDataSchema.parse(input)).toEqual(input);
+    expect(GameDataSchema.safeParse({ stg: { ...input.stg, 'hard-boss': 1 } }).success).toBe(false);
+    expect(GameDataSchema.safeParse({ stg: { 'hard-boss': 1 } }).success).toBe(false);
   });
 
   it.each([

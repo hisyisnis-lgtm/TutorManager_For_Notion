@@ -20,6 +20,26 @@ function dashboard(data) {
 }
 
 describe('dashboard security', () => {
+  it('부분 조회 실패를 0명 또는 0회로 표시하지 않고 정상 데이터는 보존한다', () => {
+    const base = { days: ['2026-12-15'], maxDays: 1, generatedAt: 'now' };
+    const dbOnly = dashboard({ ...base, members: [], byDay: null, totals: {
+      profiles: [{ provider: 'google', count: 2, xp: 240, longest: 5 }], modes: [], tones: [],
+    } });
+    expect(dbOnly.content()).toContain('게임 활동 통계를 불러오지 못했어요');
+    expect(dbOnly.content()).not.toContain('판 시작');
+    dbOnly.tabs[3].click();
+    expect(dbOnly.content()).toContain('평균 XP</span><span class="pval">120</span>');
+    const eventsOnly = dashboard({ ...base, members: null, byDay: {} });
+    expect(eventsOnly.content()).toContain('회원 기록을 불러오지 못했어요');
+    expect(eventsOnly.content()).toContain('판 시작');
+    expect(eventsOnly.content()).not.toContain('활성 회원');
+    eventsOnly.tabs[3].click();
+    expect(eventsOnly.content()).not.toContain('회원 없음');
+    const empty = dashboard({ ...base, members: [], byDay: {} });
+    expect(empty.content()).toContain('이 기간에 데이터 없음');
+    expect(empty.content()).not.toContain('불러오지 못했어요');
+  });
+
   it('모든 탭의 저장된 라벨·닉네임·공급자 문자열을 텍스트로만 렌더한다', () => {
     const marker = '<b data-audit="marker">주입</b>';
     const { days, byDay } = assembleByDay({ ch: [{ day: '2026-09-08', k: marker, n: 1 }], mp: [{ day: '2026-09-08', k: marker, n: 1 }], src: [{ day: '2026-09-08', k: marker, n: 1 }], id: [{ day: '2026-09-08', k: marker, n: 1 }] }, 1, Date.parse('2026-09-08'));

@@ -112,15 +112,23 @@ describe('socialUserKey', () => {
 
 describe('isAllowedRedirect', () => {
   const prefixes = DEFAULT_REDIRECT_PREFIXES;
-  it('허용 prefix로 시작하면 true', () => {
+  it('등록한 운영 출처와 게임별 경로만 허용한다', () => {
     expect(isAllowedRedirect('https://tiantian-chinese.pages.dev/game/tone', prefixes)).toBe(true);
     expect(isAllowedRedirect('https://tiantianchinese.com/game/tone', prefixes)).toBe(true);
     expect(isAllowedRedirect('https://tiantianchinese.com/game/tone/', prefixes)).toBe(true);
     expect(isAllowedRedirect('https://tiantianchinese.pages.dev/game/tone/', prefixes)).toBe(true);
     expect(isAllowedRedirect('https://tiantianchinese.com.evil.test/game/tone/', prefixes)).toBe(false);
     expect(isAllowedRedirect('http://tiantianchinese.com/game/tone/', prefixes)).toBe(false);
-    expect(isAllowedRedirect('capacitor://localhost/x', prefixes)).toBe(true);
-    expect(isAllowedRedirect('http://localhost:5173/game/tone', prefixes)).toBe(true);
+    expect(isAllowedRedirect('capacitor://localhost/', prefixes)).toBe(true);
+    expect(isAllowedRedirect('https://localhost/index.html', prefixes)).toBe(true);
+    expect(isAllowedRedirect('https://tiantianchinese.com/game/tone-finder/', prefixes, 'finder')).toBe(true);
+    expect(isAllowedRedirect('https://tiantianchinese.com/game/tone', prefixes, 'finder')).toBe(false);
+    for (const url of [
+      'https://tiantianchinese.com/game/tone-finder/', 'https://tiantianchinese.com/account/',
+      'https://tiantianchinese.com:8443/game/tone', 'https://name@tiantianchinese.com/game/tone',
+      'https://tiantianchinese.com/game/tone?q=x', 'https://tiantianchinese.com/game/tone#x',
+      'capacitor://localhost/x', 'http://localhost:5173/game/tone', 'https://localhost:5173/game/tone',
+    ]) expect(isAllowedRedirect(url, prefixes)).toBe(false);
   });
   it('허용 목록 밖·빈값은 false(오픈 리다이렉트 차단)', () => {
     expect(isAllowedRedirect('https://evil.example.com', prefixes)).toBe(false);
@@ -145,8 +153,17 @@ describe('redirectPrefixes', () => {
   it('기본값 + env 확장 병합', () => {
     const out = redirectPrefixes({ GAME_AUTH_REDIRECTS: 'tiantiantone://, https://staging.example.com' });
     expect(out).toContain('https://tiantian-chinese.pages.dev');
-    expect(out).toContain('tiantiantone://');
+    expect(out).not.toContain('tiantiantone://');
     expect(out).toContain('https://staging.example.com');
+  });
+  it('localhost 개발 포트와 별도 지정한 포트는 개발 환경에서만 허용한다', () => {
+    const prod = { GAME_AUTH_REDIRECTS: 'http://localhost:5197,https://localhost:5198' };
+    const dev = redirectPrefixes({ ...prod, SITE_ENVIRONMENT: 'development' });
+    for (const url of ['http://localhost:5173/game/tone', 'http://localhost:5197/game.html', 'https://localhost:5198/game/tone/']) {
+      expect(isAllowedRedirect(url, dev)).toBe(true);
+      expect(isAllowedRedirect(url, redirectPrefixes(prod))).toBe(false);
+    }
+    expect(isAllowedRedirect('http://localhost:1234/game/tone', dev)).toBe(false);
   });
   it('env 없으면 기본값만', () => {
     expect(redirectPrefixes({})).toEqual(DEFAULT_REDIRECT_PREFIXES);
@@ -167,6 +184,13 @@ describe('signAuthState / verifyAuthState — 무상태 서명 state', () => {
     const state = await signAuthState(SECRET, { provider: 'kakao', redirect: 'http://localhost:5178/game/tone' });
     const out = await verifyAuthState(SECRET, state);
     expect(out).toEqual({ provider: 'kakao', redirect: 'http://localhost:5178/game/tone', challenge: CHALLENGE, transaction: TRANSACTION });
+  });
+  it('탈퇴 목적을 서명하며 다른 목적과 우체국 탈퇴 조합은 거부한다', async () => {
+    const request = { provider: 'google', redirect: 'https://tiantianchinese.com/game/tone', intent: 'delete' };
+    const state = await signAuthState(SECRET, request);
+    expect(await verifyAuthState(SECRET, state)).toEqual({ ...request, challenge: CHALLENGE, transaction: TRANSACTION });
+    await expect(signAuthState(SECRET, { ...request, intent: 'unknown' })).rejects.toThrow();
+    await expect(signAuthState(SECRET, { ...request, app: 'finder' })).rejects.toThrow();
   });
   it('state는 URL-safe(base64url) — +/= 없음', async () => {
     const state = await signAuthState(SECRET, { provider: 'google', redirect: 'https://tiantian-chinese.pages.dev/game/tone' });

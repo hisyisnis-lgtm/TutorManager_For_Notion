@@ -17,7 +17,7 @@ const request = (path, { token, body, origin = ORIGIN, method = body ? 'POST' : 
 
 beforeEach(() => {
   local = localD1();
-  env = { GAME_DB: local.db, JWT_SECRET: SECRET, GAME_GOOGLE_CLIENT_ID: 'test-google-client' };
+  env = { GAME_DB: local.db, SITE_ENVIRONMENT: 'development', JWT_SECRET: SECRET, GAME_GOOGLE_CLIENT_ID: 'test-google-client' };
   vi.stubGlobal('fetch', vi.fn());
 });
 afterEach(() => { local.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });

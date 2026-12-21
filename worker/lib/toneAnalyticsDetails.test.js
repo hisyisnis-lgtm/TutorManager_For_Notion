@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { localD1 } from '../tests/helpers/localD1.js';
-import { queryToneAnalyticsDetails } from './toneAnalyticsDetails.js';
+import { queryDashboardMembers, queryToneAnalyticsDetails } from './toneAnalyticsDetails.js';
 
 const now = Date.parse('2026-12-09T03:00:00.000Z');
 const env = { CF_ANALYTICS_TOKEN: 'test-only' };
@@ -75,6 +75,23 @@ describe('tone game detail report', () => {
     expect(first.members.hasMore).toBe(true);
     expect(second.members.rows.map(row => row.nickname)).toEqual(['회원 25', '회원 26']);
     expect(second.members.hasMore).toBe(false);
+  });
+
+  it('projects only recent dashboard rows across pages while keeping all-time totals', async () => {
+    for (let n = 0; n < 251; n++) insertMember('synthetic-' + n, {
+      seen: '2026-12-09T01:00:00.000Z', nickname: '회원' + n,
+      data: { words: { excludedWord: [5, 5, 0, 0] }, best: { 'tone-easy': { bestScore: 500, playCount: 1 } } },
+    });
+    insertMember('old', { seen: '2026-10-09T01:00:00.000Z', nickname: 'hidden-name',
+      data: { best: { 'tone-easy': { bestScore: 900, playCount: 5 } }, xp: 5000, streak: { longest: 17 } } });
+    const result = await queryDashboardMembers(local.db, '2026-11-10');
+    expect(result.members).toHaveLength(251);
+    expect(new Set(result.members.map(m => m.nickname)).size).toBe(251);
+    expect(result.members.at(-1)).toMatchObject({ nickname: '회원250', best: { 'tone-easy': 500 } });
+    expect(result.totals.profiles).toEqual([{ provider: 'google', count: 252, xp: 5000, longest: 17 }]);
+    expect(result.totals.modes).toEqual([{ id: 'tone-easy', best: 900, plays: 256 }]);
+    expect(JSON.stringify(result)).not.toMatch(/hidden-name|private-social-|excludedWord|synthetic-|game_data|cursor/);
+    await expect(queryDashboardMembers({ prepare() { throw new Error('read failed'); } }, '2026-11-10')).rejects.toThrow();
   });
 
   it('distinguishes empty data from an unavailable source', async () => {

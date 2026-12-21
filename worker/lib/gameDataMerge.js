@@ -1,6 +1,8 @@
+import { GAME_FREEZE_CAP } from './gameProgressValidation.js';
+
 // 회원 저장은 여러 기기의 오래된 사본이 도착할 수 있다. 획득한 기록은
 // 되돌리지 않고, 정확도·복습 상태는 시도 수가 많은 단어의 최신 값을 따른다.
-// mc(현재 숙련 수)와 frz(소모품)는 감소가 정상이라 기존 최종 저장 값을 유지한다.
+// 현재 숙련 수(mc)는 감소할 수 있어 마지막 저장값을 쓴다.
 const peakFields = ['tier', 'xp', 'rk', 'rm', 'bp'];
 const max = (a, b) => Math.max(a ?? 0, b ?? 0);
 
@@ -46,6 +48,12 @@ export function mergeGameData(stored, incoming) {
       const old = merged[key][id];
       if (!old || record[countIndex] > old[countIndex]) merged[key][id] = record;
     }
+  }
+  // 보호권은 하루 첫 플레이에서만 증감한다. 해당 날짜를 버전으로 사용해
+  // 이미 소비한 수량이 다른 기기의 오래된 사본으로 복원되지 않도록 한다.
+  if (stored.frz !== undefined && stored.frz <= GAME_FREEZE_CAP && stored.streak &&
+      (!incoming.streak || incoming.streak.lastDate <= stored.streak.lastDate)) {
+    merged.frz = stored.frz;
   }
   if (stored.streak || incoming.streak) merged.streak = mergeStreak(stored.streak, incoming.streak);
   return merged;

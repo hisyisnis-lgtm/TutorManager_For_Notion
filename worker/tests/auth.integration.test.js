@@ -4,6 +4,7 @@ import worker from '../src/index.js';
 import { allowSyntheticStudentApps, syntheticStudentSession } from './helpers/studentAppFixture.js';
 import { signTypedToken, verifyTypedToken } from '../lib/auth.js';
 import { signAuthState, verifyAuthState, pkceChallenge } from '../lib/oauth.js';
+import { createGameSession } from '../lib/gameSessions.js';
 import { putChallenge } from '../lib/securityStore.js';
 import { studentCredentialIdentity, studentProofFacts } from '../lib/studentSessionTransfer.js';
 import { writeStudentAppAccess } from '../lib/studentAppAccess.js';
@@ -175,7 +176,12 @@ describe('production auth handlers with isolated data', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     const exchange = await request('/game/auth/exchange', { body: { code: fragment.get('login_code'), transaction, verifier } });
     expect(exchange.status).toBe(200);
-    expect((await exchange.json()).user.provider).toBe('google');
+    const { user, token } = await exchange.json();
+    expect(user).toEqual({ id: expect.any(String), provider: 'google', nickname: '가상 계정' });
+    const claim = await verifyTypedToken(SECRET, token, 'game');
+    expect(claim.exp - claim.iat).toBe(86400);
+    const me = await request('/game/me', { token });
+    expect(await me.json()).toEqual({ user: { ...user, gameData: {} } });
   });
 
   it('OTP concurrent verification creates only one student session, never a teacher token', async () => {
@@ -339,7 +345,7 @@ describe('official game site origins', () => {
     const anonymous = await request('/game/me', { origin });
     expect(anonymous.status).toBe(401);
     expect(anonymous.headers.get('Access-Control-Allow-Origin')).toBe(origin);
-    const gameToken = await signTypedToken(SECRET, 'game', 'user-a', 600);
+    const gameToken = await createGameSession(env, 'user-a');
     expect((await request('/game/me', { origin, token: gameToken })).status).toBe(404);
     expect((await request('/notifications', { origin })).status).toBe(403);
     expect((await request('/personal/auth/request-otp', { origin })).status).toBe(403);

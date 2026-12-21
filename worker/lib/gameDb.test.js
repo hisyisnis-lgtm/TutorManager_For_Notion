@@ -27,7 +27,7 @@ describe('parseGameUserRow', () => {
   it('행 → 유저 객체 + game_data JSON 파싱', () => {
     const row = { id: 'u1', provider: 'kakao', social_id: '555', nickname: '홍길동', game_data: '{"best":{"tone-hard":{"bestScore":1450}}}' };
     expect(parseGameUserRow(row)).toEqual({
-      id: 'u1', provider: 'kakao', socialId: '555', nickname: '홍길동',
+      id: 'u1', provider: 'kakao', nickname: '홍길동',
       gameData: { best: { 'tone-hard': { bestScore: 1450 } } },
     });
   });
@@ -46,7 +46,7 @@ describe('findOrCreateGameUser', () => {
   it('upsert(INSERT..ON CONFLICT..RETURNING) 실행하고 결과 행을 파싱해 반환', async () => {
     const db = mockDb({ firstRow: { id: 'u9', provider: 'google', social_id: '42', nickname: 'Kim', game_data: '{}' } });
     const user = await findOrCreateGameUser(db, 'google', '42', 'Kim');
-    expect(user).toEqual({ id: 'u9', provider: 'google', socialId: '42', nickname: 'Kim', gameData: {} });
+    expect(user).toEqual({ id: 'u9', provider: 'google', nickname: 'Kim', gameData: {} });
     const call = db.calls[0];
     expect(call.op).toBe('first');
     expect(call.sql).toMatch(/INSERT INTO game_users/);
@@ -69,7 +69,7 @@ describe('getGameUserById', () => {
     const db = mockDb({ firstRow: { id: 'u1', provider: 'kakao', social_id: '5', nickname: 'N', game_data: '{}' } });
     const user = await getGameUserById(db, 'u1');
     expect(user.id).toBe('u1');
-    expect(db.calls[0].sql).toMatch(/SELECT \* FROM game_users WHERE id = \?/);
+    expect(db.calls[0].sql).toMatch(/SELECT id, provider, nickname, game_data FROM game_users WHERE id = \?/);
     expect(db.calls[0].args).toEqual(['u1']);
   });
   it('없으면 null', async () => {

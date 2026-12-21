@@ -141,6 +141,8 @@ export const MyClassesQuerySchema = z.object({
  */
 const GAME_MODES = ['easy', 'normal', 'hard', 'endless', 'practice', 'training', 'review', 'drama', 'cooking', 'travel', 'slang', 'exam'];
 const GAME_STAGES = ['easy', 'normal', 'hard'].flatMap((tier) => [1, 2, 3, 4, 5].map((n) => `${tier}-${n}`));
+// 승급시험 점수도 일반 스테이지와 같은 맵에 보관한다. 이벤트 라벨은 별도 정책이다.
+const GAME_SCORE_KEYS = [...GAME_STAGES, 'easy-boss', 'normal-boss'];
 const GAME_CHANNELS = ['insta', 'instagram', 'youtube', 'yt', 'blog', 'naver', 'kakao-channel'];
 const GameCounterSchema = z.number().finite().int().min(0).max(1_000_000_000);
 
@@ -175,7 +177,7 @@ const GameBestSchema = z.object({
   updatedAt: z.number().finite().int().min(0).max(8_640_000_000_000_000).optional(),
 }).strict();
 const GAME_DATA_LIMITS = { maxDepth: 6, maxArrayLength: 100, maxObjectKeys: 32, maxNodes: 32768,
-  fieldLimits: { words: 4096, best: 9, tone: 5, stg: GAME_STAGES.length, ach: 100 } };
+  fieldLimits: { words: 4096, best: 9, tone: 5, stg: GAME_SCORE_KEYS.length, ach: 100 } };
 export const GameDataSchema = withInputLimits(z.object({
   onboardingDone: z.boolean().optional(), // 튜토리얼 시작/건너뛰기 선택 완료 — true는 되돌리지 않음
   best: z.partialRecord(z.enum(['tone', 'tone-easy', 'tone-normal', 'tone-hard', 'tone-endless', 'tone-drama', 'tone-cooking', 'tone-travel', 'tone-slang']), GameBestSchema).optional(),
@@ -188,7 +190,7 @@ export const GameDataSchema = withInputLimits(z.object({
   ach: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,39}$/)).max(100).optional(),
   rm: GameCounterSchema.optional(),
   frz: GameCounterSchema.optional(),
-  stg: z.partialRecord(z.enum(GAME_STAGES), GameCounterSchema).optional(),
+  stg: z.partialRecord(z.enum(GAME_SCORE_KEYS), GameCounterSchema).optional(),
   bp: z.number().int().min(0).max(2).optional(),
   streak: z.object({
     lastDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -216,10 +218,11 @@ export const IncomingGameDataSchema = GameDataSchema.superRefine((value, context
  * 제공자가 주던 값과 달리 신뢰할 수 없으므로 신뢰경계에서 검증한다(길이·제어문자).
  * 상한 12자는 클라이언트 NicknameScreen(NICKNAME_MAX)와 반드시 동일하게 유지.
  */
+export const GAME_NICKNAME_MAX = 12;
 export const GameNicknameSchema = z.string()
   .trim()
   .min(1, '닉네임을 입력해주세요')
-  .max(12, '닉네임은 12자 이내로 입력해주세요')
+  .max(GAME_NICKNAME_MAX, '닉네임은 12자 이내로 입력해주세요')
   .refine((s) => !/[\u0000-\u001f\u007f]/.test(s), { message: '닉네임에 사용할 수 없는 문자가 있어요' });
 
 /**
