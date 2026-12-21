@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { buildSpecialClassSchemaPlan, buildSpecialPaymentSchemaPlan, checkSpecialClassSchema, checkSpecialPaymentSchema } from './specialPaymentSchema.js';
+import { buildSpecialClassSchemaPlan, buildSpecialPaymentSchemaPlan, checkSpecialClassSchema, checkSpecialPaymentSchema, isOneDayClassName } from './specialPaymentSchema.js';
+
+describe('원데이클래스 상품명 판정', () => {
+  it.each([
+    '원데이', '🔥원데이클래스', '원 데이 클레스', '1:1 원데이', '원데이 수업',
+    '원데이클래스 수강료', '원데이 수업료', '원데이클래스 결제', '원데이 클라스 수업비 5만 원',
+    '2026.12.01 · 원데이클래스', '2026년 12월 1일 원데이 클래스 60분',
+    '원데이클래스 5만/7만', '원데이클래스 7만원', '7만 원 원데이클래스',
+    '원데이클래스 (₩50,000 · 1시간)', '７０，０００원 원데이클래스', '원\u200b데이클래스',
+  ])('가격·날짜·표기 차이를 무시한다 (%s)', name => {
+    expect(isOneDayClassName(name)).toBe(true);
+  });
+  it.each([undefined, '', '원데이클래스 교재', '중국어 원데이 특강', '2026.12.01 · 원데이 여행 회화', '원데이클래스 행사비', '체험수업'])(
+    '별도의 상품은 유지한다 (%s)', name => {
+      expect(isOneDayClassName(name)).toBe(false);
+    });
+});
 
 // Synthetic snapshots model the schema before the special-payment fields were added.
 const formula = expression => ({ type: 'formula', expression });

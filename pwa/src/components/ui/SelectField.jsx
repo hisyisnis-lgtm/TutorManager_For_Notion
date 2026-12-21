@@ -36,6 +36,7 @@ export default function SelectField({
   disabled,
   className,
   triggerClassName,
+  itemClassName,
   style,
   name,
   required,
@@ -89,7 +90,7 @@ export default function SelectField({
           {visible.length === 0 ? (
             <div className="px-2 py-3 text-center text-sm text-muted-foreground">검색 결과가 없어요</div>
           ) : visible.map((o) => (
-            <SelectItem key={String(o.value)} value={toRadix(o.value, hasEmptyOption)}>
+            <SelectItem key={String(o.value)} value={toRadix(o.value, hasEmptyOption)} className={itemClassName}>
               {o.label}
             </SelectItem>
           ))}

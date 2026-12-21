@@ -116,7 +116,7 @@ describe('결제 변경 후 학생 잔여 시간과 메타데이터 유지', () 
   it('결제수단·결제일을 지운 폼은 null PATCH를 보내고 빈 결제일로 다시 열린다', async () => {
     const router = renderPage('/payments/payment/edit');
     await screen.findByRole('button', { name: '수정하기' });
-    expect(screen.queryByRole('button', { name: '일반 결제', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: '수업료 결제', exact: true })).toBeNull();
     expect(screen.queryByRole('button', { name: '일회성 결제', exact: true })).toBeNull();
     expect(screen.queryByRole('button', { name: '변경', exact: true })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '선택 지우기' }));

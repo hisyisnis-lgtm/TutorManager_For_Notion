@@ -248,7 +248,7 @@ async function teacherChecks(page, state) {
   await button(page, '결제 추가').waitFor();
   await check(page, '결제 내역');
   await button(page, '결제 추가').click();
-  await button(dialog, '일반 결제').waitFor();
+  await button(dialog, '수업료 결제').waitFor();
   await button(dialog, '일회성 결제').waitFor();
   await check(page, '결제 추가');
   await page.keyboard.press('Escape');

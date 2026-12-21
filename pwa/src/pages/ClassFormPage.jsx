@@ -29,7 +29,7 @@ import {
 } from '../api/classes.js';
 import { toDatetimeLocal, toNotionDate, DAY_KR, toISOLocalKST } from '../utils/dateUtils.js';
 import { generateRecurringDates } from '../utils/recurringDates.js';
-import { isOnlineGroupTitle, isFreeConsultTitle, isFixedPriceTitle, isSpecialClassType, isOneOffClassType } from '../utils/classTypeKind.js';
+import { isOnlineGroupTitle, isFreeConsultTitle, isFixedPriceTitle, isOneDayClassName, oneDayOptionLabel, isSpecialClassType, isOneOffClassType } from '../utils/classTypeKind.js';
 import { useData } from '../context/DataContext.jsx';
 import { formatSessions } from '../api/payments.js';
 import { fetchTimeSlotsForTeacher, checkConflict } from '../api/bookingApi.js';
@@ -560,7 +560,7 @@ export default function ClassFormPage() {
           <label htmlFor="class-type" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_PRIMARY, display: 'block', marginBottom: 8 }}>
             수업 유형
           </label>
-          <SelectField id="class-type"
+          <SelectField id="class-type" itemClassName="min-h-11"
             value={form.classTypeId || undefined}
             onChange={(value) => {
               setSpecialMode(false);
@@ -577,7 +577,8 @@ export default function ClassFormPage() {
                 classTypeId: value,
                 specialName: '',
                 roster: '',
-                duration: isShortDur ? '30' : (f.duration === '30' ? '60' : f.duration),
+                duration: isOneDayClassName(ct?.title) ? String(ct.duration || 60)
+                  : isShortDur ? '30' : (f.duration === '30' ? '60' : f.duration),
                 ...(clearsStudents ? { studentIds: [] } : null),
               }));
               setRecurMode(''); // 수업 종류 바뀌면 반복/단일 선택 초기화
@@ -585,7 +586,8 @@ export default function ClassFormPage() {
             placeholder="선택하세요"
             options={visibleClassTypes.map((ct) => ({
               value: ct.id,
-              label: ct.unitPrice > 0 && !isFixedPriceTitle(ct.title) && !isOnlineGroupTitle(ct.title)
+              label: isOneDayClassName(ct.title) ? oneDayOptionLabel(ct)
+                : ct.unitPrice > 0 && !isFixedPriceTitle(ct.title) && !isOnlineGroupTitle(ct.title)
                 ? `${ct.title} (시간당 ${ct.unitPrice.toLocaleString('ko-KR')}원)`
                 : ct.title,
             }))}

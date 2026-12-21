@@ -13,6 +13,8 @@ vi.mock('../context/DataContext.jsx', () => ({ useData: () => ({
   students: [{ id: 'student', name: '기존 학생', phone: '010-1111-2222' }, { id: 'student-no-phone', name: '연락처 없는 학생', phone: '' }],
   classTypes: [{ id: 'regular', title: '1:1 중국어', unitPrice: 50000, duration: 60 },
     { id: 'fixed', title: '원데이클래스', unitPrice: 60000, duration: 90 },
+    { id: 'day50', title: '🔥원데이클래스', classType: '1:1', unitPrice: 50000, duration: 60 },
+    { id: 'day70', title: '🔥원데이클래스 (7만원)', classType: '1:1', unitPrice: 70000, duration: 60 },
     { id: 'group', title: '온라인그룹수업', unitPrice: 0, duration: 60 }],
   discounts: [], refresh: state.refresh,
 }) }));
@@ -29,12 +31,13 @@ vi.mock('../components/ui/SelectField.jsx', () => ({ default: ({ options, value,
   <select aria-label={placeholder} value={value || ''} onChange={event => onChange(event.target.value)}>
     <option value="">{placeholder}</option>{options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
   </select> }));
-vi.mock('../components/payments/SpecialClassPicker.jsx', () => ({ default: ({ value, onChange, onPendingChange, legacyName, draftName, resolvedItem }) => {
+vi.mock('../components/payments/SpecialClassPicker.jsx', () => ({ default: ({ value, onChange, onPendingChange, legacyName, draftName, resolvedItem, onSwitchToTuition }) => {
   const options = resolvedItem && !state.catalog.some(item => item.id === resolvedItem.id) ? [...state.catalog, resolvedItem] : state.catalog;
   return <div>
     <select aria-label="결제 항목 선택" value={value || ''} onChange={event => onChange(options.find(item => item.id === event.target.value), { reason: 'select' })}>
       <option value="">{legacyName || draftName || '결제 항목 선택'}</option>{options.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
     </select>
+    {onSwitchToTuition && <button type="button" onClick={onSwitchToTuition}>수업료 결제로 전환</button>}
     <output aria-label="확정 결제 항목명">{legacyName || draftName}</output>
     <button type="button" onClick={() => { onPendingChange?.(false); onChange({ name: state.draftName }, { reason: 'draft' }); }}>새 이름 확정</button>
   </div>;
@@ -74,7 +77,7 @@ it('결제 작성 중 뒤로가기는 내용을 유지하거나 확인 후 나�
 });
 function chooseKind(kind) {
   if (!screen.queryByRole('dialog')) fireEvent.click(screen.getByRole('button', { name: '변경', exact: true }));
-  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: kind === 'special' ? '일회성 결제' : '일반 결제', exact: true }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: kind === 'special' ? '일회성 결제' : '수업료 결제', exact: true }));
 }
 async function specialDraft(itemKind = '특강') {
   chooseKind('special');
@@ -89,12 +92,12 @@ function amounts(fee = '50000', received = fee) {
   change('결제 항목 금액', fee);
   fireEvent.change(cash(), { target: { value: received } });
 }
-const receipt = ({ special = false, linked = true, received = 0 } = {}) => ({ id: 'receipt', properties: {
+const receipt = ({ special = false, linked = true, received = 0, method = '카드' } = {}) => ({ id: 'receipt', properties: {
   타이틀: { title: [{ plain_text: special ? '참가자' : '기존 수납 기록' }] }, 메모: { rich_text: [{ plain_text: '보존할 메모' }] },
   학생: { relation: special ? [] : [{ id: 'student' }] },
   '수업 종류': { relation: linked ? [{ id: special ? 'catalog1' : 'regular' }] : [] },
   '시간 회차': { number: special ? 0 : 8 }, '실제 결제 금액': { number: received },
-  결제수단: { select: { name: '카드' } }, 결제일: { date: { start: '2026-10-01' } },
+  결제수단: { select: method ? { name: method } : null }, 결제일: { date: { start: '2026-10-01' } },
   전화번호: { phone_number: '010-1234-5678' },
   ...(special ? { '결제 구분': { select: { name: '특강' } }, 특강명: { rich_text: [{ plain_text: '결제 당시 특강' }] },
     특강일: { date: { start: '2026-09-01' } }, '특강 금액': { number: 40000 } } : {}),
@@ -111,7 +114,7 @@ describe('결제 입력 단계와 마지막 저장', () => {
     open('/payments/new', null);
     await screen.findByText('결제 목록 도착');
     expect(screen.getByLabelText('현재 경로').textContent).toBe('/payments REPLACE');
-    expect(screen.queryByRole('button', { name: '일반 결제', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: '수업료 결제', exact: true })).toBeNull();
     expect(screen.queryByRole('button', { name: '일회성 결제', exact: true })).toBeNull();
     expect(screen.queryByRole('tablist', { name: '결제 구분' })).toBeNull();
     expect(document.querySelectorAll('input, select, textarea')).toHaveLength(0);
@@ -125,9 +128,9 @@ describe('결제 입력 단계와 마지막 저장', () => {
 
   it.each(['regular', 'special'])('목록에서 전달한 유효한 %s state는 선택을 반복하지 않고 해당 폼으로 바로 진입한다', async kind => {
     open('/payments/new', { paymentKind: kind });
-    expect(screen.queryByRole('button', { name: '일반 결제', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: '수업료 결제', exact: true })).toBeNull();
     expect(screen.queryByRole('button', { name: '일회성 결제', exact: true })).toBeNull();
-    expect(screen.getByText(kind === 'special' ? '일회성 결제' : '일반 결제', { selector: 'span', exact: true })).toBeTruthy();
+    expect(screen.getByText(kind === 'special' ? '일회성 결제' : '수업료 결제', { selector: 'span', exact: true })).toBeTruthy();
     expect(screen.getByRole('button', { name: '변경', exact: true })).toBeTruthy();
     if (kind === 'special') {
       expect(screen.getByLabelText('항목 종류 선택')).toBeTruthy();
@@ -144,7 +147,7 @@ describe('결제 입력 단계와 마지막 저장', () => {
     open('/payments/new', routeState);
     await screen.findByText('결제 목록 도착');
     expect(screen.getByLabelText('현재 경로').textContent).toBe('/payments REPLACE');
-    expect(screen.queryByRole('button', { name: '일반 결제', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: '수업료 결제', exact: true })).toBeNull();
     expect(screen.queryByRole('button', { name: '일회성 결제', exact: true })).toBeNull();
     expect(document.querySelectorAll('input, select, textarea')).toHaveLength(0);
     expect(screen.queryByRole('button', { name: '변경', exact: true })).toBeNull();
@@ -165,20 +168,20 @@ describe('결제 입력 단계와 마지막 저장', () => {
     }
     fireEvent.change(screen.getByLabelText('결제일'), { target: { value: '2026-12-08' } });
     fireEvent.click(screen.getByRole('button', { name: '추가 정보' }));
-    fireEvent.change(within(screen.getByRole('region', { name: '추가 정보' })).getByLabelText('선택하세요'), { target: { value: '카드' } });
+    change('결제 수단 선택', '현금(현영O)');
     fireEvent.change(screen.getByPlaceholderText('메모'), { target: { value: '보존할 추가 정보' } });
     fireEvent.click(screen.getByRole('button', { name: '변경', exact: true }));
     const sheet = screen.getByRole('dialog');
-    expect(within(sheet).getByRole('button', { name: '일반 결제', exact: true })).toBeTruthy();
+    expect(within(sheet).getByRole('button', { name: '수업료 결제', exact: true })).toBeTruthy();
     expect(within(sheet).getByRole('button', { name: '일회성 결제', exact: true })).toBeTruthy();
     fireEvent.click(within(sheet).getByRole('button', { name: '닫기', exact: true }));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(cash().value).toBe('20000');
     expect(createPayment).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '변경', exact: true }));
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: kind === 'special' ? '일회성 결제' : '일반 결제', exact: true }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: kind === 'special' ? '일회성 결제' : '수업료 결제', exact: true }));
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.getByText(kind === 'special' ? '일회성 결제' : '일반 결제', { selector: 'span', exact: true })).toBeTruthy();
+    expect(screen.getByText(kind === 'special' ? '일회성 결제' : '수업료 결제', { selector: 'span', exact: true })).toBeTruthy();
     expect(cash().value).toBe('20000');
     if (kind === 'special') {
       expect(screen.getByLabelText('결제 항목 선택').value).toBe('catalog1');
@@ -192,10 +195,10 @@ describe('결제 입력 단계와 마지막 저장', () => {
     expect(screen.getByLabelText('결제일').value).toBe('2026-12-08');
     if (!screen.queryByPlaceholderText('메모')) fireEvent.click(screen.getByRole('button', { name: '추가 정보' }));
     expect(screen.getByPlaceholderText('메모').value).toBe('보존할 추가 정보');
-    expect(within(screen.getByRole('region', { name: '추가 정보' })).getByLabelText('선택하세요').value).toBe('카드');
+    expect(screen.getByLabelText('결제 수단 선택').value).toBe('현금(현영O)');
     fireEvent.submit(paymentForm()); await screen.findByText('결제 목록 도착');
     expect(createPayment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ studentId: 'student', actualAmount: 20000,
-      note: '보존할 추가 정보', paymentMethod: '카드', paymentDate: '2026-12-08',
+      note: '보존할 추가 정보', paymentMethod: '현금(현영O)', paymentDate: '2026-12-08',
       ...(kind === 'special' ? { classTypeId: 'catalog1', flatAmount: 30000, sessionCount: 0 } : { classTypeId: 'regular', sessionCount: 8 }),
     }));
   });
@@ -206,7 +209,7 @@ describe('결제 입력 단계와 마지막 저장', () => {
     fireEvent.change(time(), { target: { value: '8' } }); fireEvent.change(cash(), { target: { value: '20000' } });
     fireEvent.change(screen.getByLabelText('결제일'), { target: { value: '2026-12-08' } });
     fireEvent.click(screen.getByRole('button', { name: '추가 정보' }));
-    fireEvent.change(within(screen.getByRole('region', { name: '추가 정보' })).getByLabelText('선택하세요'), { target: { value: '카드' } });
+    change('결제 수단 선택', '현금(현영O)');
     fireEvent.change(screen.getByPlaceholderText('메모'), { target: { value: '공통 수납 메모' } });
     fireEvent.click(screen.getByRole('button', { name: '변경', exact: true }));
     await specialDraft();
@@ -216,7 +219,7 @@ describe('결제 입력 단계와 마지막 저장', () => {
     change('연락처', '010-1234-5678'); expect(screen.getByLabelText('결제 항목 금액').value).toBe('');
     amounts('35000', '10000');
     fireEvent.click(screen.getByRole('button', { name: '변경', exact: true }));
-    fireEvent.click(screen.getByRole('button', { name: '일반 결제', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: '수업료 결제', exact: true }));
     expect(screen.getByLabelText('선택하세요').value).toBe('');
     expect(screen.queryByLabelText('학생 선택')).toBeNull(); expect(screen.queryByLabelText('결제 항목 선택')).toBeNull();
     expect(time()).toBeNull(); expect(cash()).toBeNull();
@@ -228,7 +231,7 @@ describe('결제 입력 단계와 마지막 저장', () => {
     expect(screen.getByPlaceholderText('메모').value).toBe('공통 수납 메모');
     fireEvent.submit(paymentForm()); await screen.findByText('결제 목록 도착');
     expect(createPayment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ classTypeId: 'regular', studentId: 'student',
-      sessionCount: 6, actualAmount: 30000, note: '공통 수납 메모', paymentMethod: '카드', paymentDate: '2026-12-08' }));
+      sessionCount: 6, actualAmount: 30000, note: '공통 수납 메모', paymentMethod: '현금(현영O)', paymentDate: '2026-12-08' }));
     expect(createPayment.mock.calls[0][0]).not.toHaveProperty('specialName');
     expect(createPayment.mock.calls[0][0]).not.toHaveProperty('flatAmount');
     expect(resolveSpecialClass).not.toHaveBeenCalled();
@@ -258,7 +261,7 @@ describe('결제 입력 단계와 마지막 저장', () => {
     expect(screen.queryByText('결제 수단', { exact: true })).toBeNull();
     change('결제 항목 금액', '0.5'); expect(cash()).toBeNull();
     change('결제 항목 금액', '0'); expect(cash().value).toBe('0');
-    expect(screen.queryByText('결제 수단', { exact: true })).toBeNull();
+    expect(screen.getByLabelText('결제 수단 선택').value).toBe('카드');
     expect(screen.getByRole('button', { name: '추가 정보' }).getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByText('결제일', { exact: true })).toBeTruthy(); expect(screen.queryByPlaceholderText('메모')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '추가 정보' }));
@@ -427,6 +430,33 @@ describe('결제 입력 단계와 마지막 저장', () => {
       specialDate: '2026-09-01', flatAmount: 40000, actualAmount: 20000 }));
   });
 
+  it.each([['day50', 50000], ['day70', 70000]])('원데이 전환 후 %s 상품과 학생·공통 정보를 확인하고 1시간을 저장한다', async (id, amount) => {
+    open(); await specialDraft('기타');
+    fireEvent.click(screen.getByRole('tab', { name: '기존 학생' }));
+    change('학생 검색·선택', 'student');
+    amounts('35000');
+    change('결제일', '2026-12-21');
+    change('결제 수단 선택', '현금(현영O)');
+    fireEvent.click(screen.getByRole('button', { name: '추가 정보' }));
+    fireEvent.change(screen.getByPlaceholderText('메모'), { target: { value: '원데이 메모' } });
+    fireEvent.click(screen.getByRole('button', { name: '수업료 결제로 전환' }));
+    expect(screen.getByLabelText('선택하세요').value).toBe('');
+    expect(screen.getByRole('option', { name: `🔥원데이클래스 · ${amount.toLocaleString('ko-KR')}원 · 60분` }).value).toBe(id);
+    change('선택하세요', id);
+    expect(screen.getByLabelText('학생 선택').value).toBe('student');
+    expect(time().value).toBe('1');
+    expect(cash().value).toBe(String(amount));
+    fireEvent.change(time(), { target: { value: '0.5' } });
+    expect(screen.getByText(/수업 0.5시간이 충전/)).toBeTruthy();
+    fireEvent.change(time(), { target: { value: '1' } });
+    fireEvent.submit(paymentForm());
+    await screen.findByText('결제 목록 도착');
+    expect(createPayment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ studentId: 'student', classTypeId: id,
+      sessionCount: 1, actualAmount: amount, note: '원데이 메모', paymentMethod: '현금(현영O)', paymentDate: '2026-12-21' }));
+    expect(createPayment.mock.calls[0][0]).not.toHaveProperty('specialName');
+    expect(resolveSpecialClass).not.toHaveBeenCalled();
+  });
+
   it('일반 결제는 학생→시간→실수납→결제 정보 순서로 진행한다', () => {
     open(); expect(screen.queryByLabelText('학생 선택')).toBeNull(); expect(time()).toBeNull(); expect(cash()).toBeNull();
     change('선택하세요', 'regular'); expect(screen.getByLabelText('학생 선택')).toBeTruthy(); expect(time()).toBeNull();
@@ -435,7 +465,7 @@ describe('결제 입력 단계와 마지막 저장', () => {
     expect(screen.queryByText('결제 수단', { exact: true })).toBeNull();
     fireEvent.change(cash(), { target: { value: '0' } });
     expect(screen.getByRole('button', { name: '추가 정보' }).getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByText('결제 수단', { exact: true })).toBeNull();
+    expect(screen.getByLabelText('결제 수단 선택').value).toBe('카드');
     expect(screen.getByText('결제일', { exact: true })).toBeTruthy();
     expect(resolveSpecialClass).not.toHaveBeenCalled();
   });
@@ -466,9 +496,28 @@ describe('결제 입력 단계와 마지막 저장', () => {
     expect(resolveSpecialClass).not.toHaveBeenCalled();
   });
 
+  it('그룹 결제를 현금으로 저장하고 계속 입력할 때 다음 참가자는 카드로 시작한다', async () => {
+    open();
+    change('선택하세요', 'group');
+    const name = screen.getByPlaceholderText('결제한 수강생 이름');
+    const fill = guestName => {
+      fireEvent.change(name, { target: { value: guestName } });
+      fireEvent.change(cash(), { target: { value: '50000' } });
+    };
+    fill('첫 수강생');
+    change('결제 수단 선택', '현금(현영O)');
+    fireEvent.click(screen.getByRole('button', { name: '저장하고 계속 입력' }));
+    await waitFor(() => expect(name.value).toBe(''));
+    fill('다음 수강생');
+    expect(screen.getByLabelText('결제 수단 선택').value).toBe('카드');
+    fireEvent.click(screen.getByRole('button', { name: '저장하고 닫기' }));
+    await screen.findByText('결제 목록 도착');
+    expect(createPayment.mock.calls.map(([p]) => [p.guestName, p.paymentMethod])).toEqual([['첫 수강생', '현금(현영O)'], ['다음 수강생', '카드']]);
+  });
+
   it('기존 일반 편집은 전체 항목과0원 수납·결제수단·날짜를 보존한다', async () => {
     open('/payments/receipt/edit'); await screen.findByDisplayValue('기존 수납 기록');
-    expect(screen.queryByRole('button', { name: '일반 결제', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: '수업료 결제', exact: true })).toBeNull();
     expect(screen.queryByRole('button', { name: '일회성 결제', exact: true })).toBeNull();
     expect(screen.queryByRole('button', { name: '변경', exact: true })).toBeNull();
     expect(time().value).toBe('8'); expect(cash().value).toBe('0');
@@ -479,7 +528,7 @@ describe('결제 입력 단계와 마지막 저장', () => {
     expect(resolveSpecialClass).not.toHaveBeenCalled();
   });
 
-  it.each(['regular', 'special', 'group'])('신규 %s 결제의 추가 정보는 기본 접힘이며 닫아도 수단·메모·결제일을 보존해 저장한다', async kind => {
+  it.each(['regular', 'special', 'group'])('신규 %s 결제는 카드가 기본이며 수단을 결제일 앞에서 바로 바꾸고 추가 정보와 독립적으로 저장한다', async kind => {
     open();
     if (kind === 'special') { await specialDraft(); participant(); amounts('40000'); }
     else if (kind === 'group') {
@@ -494,25 +543,63 @@ describe('결제 입력 단계와 마지막 저장', () => {
     const toggle = screen.getByRole('button', { name: '추가 정보' });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByPlaceholderText('메모')).toBeNull();
+    const methods = screen.getByLabelText('결제 수단 선택');
+    expect(Array.from(methods.options, option => option.value)).toEqual(['', '카드', '계좌이체(현영O)', '계좌이체(현영X)', '현금(현영O)', '현금(현영X)']);
+    expect(methods.value).toBe('카드');
     const paymentDate = screen.getByLabelText('결제일');
+    expect(methods.compareDocumentPosition(paymentDate) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    change('결제 수단 선택', '현금(현영O)');
     fireEvent.change(paymentDate, { target: { value: '2026-12-08' } });
     fireEvent.click(toggle);
     const extra = screen.getByRole('region', { name: '추가 정보' });
     expect(extra.contains(paymentDate)).toBe(false);
-    fireEvent.change(within(extra).getByLabelText('선택하세요'), { target: { value: '카드' } });
+    expect(extra.contains(methods)).toBe(false);
     fireEvent.change(within(extra).getByPlaceholderText('메모'), { target: { value: '입금 메모' } });
     fireEvent.click(toggle);
     expect(screen.queryByPlaceholderText('메모')).toBeNull();
     fireEvent.click(toggle);
     expect(screen.getByPlaceholderText('메모').value).toBe('입금 메모');
-    expect(within(screen.getByRole('region', { name: '추가 정보' })).getByLabelText('선택하세요').value).toBe('카드');
+    expect(methods.value).toBe('현금(현영O)');
     fireEvent.click(toggle);
     fireEvent.submit(paymentForm());
     await screen.findByText('결제 목록 도착');
-    expect(createPayment).toHaveBeenCalledWith(expect.objectContaining({ note: '입금 메모', paymentMethod: '카드', paymentDate: '2026-12-08' }));
+    expect(createPayment).toHaveBeenCalledWith(expect.objectContaining({ note: '입금 메모', paymentMethod: '현금(현영O)', paymentDate: '2026-12-08' }));
   });
 
-  it('온라인 그룹 편집의 수강생 이름은 추가 정보를 접어도 기본 영역에 남고 저장된다', async () => {
+  it.each(['regular', 'special', 'group'])('신규 %s 결제는 수단을 건드리거나 추가 정보를 열지 않아도 카드로 저장한다', async kind => {
+    open();
+    if (kind === 'special') { await specialDraft(); participant(); amounts('40000'); }
+    else if (kind === 'group') {
+      change('선택하세요', 'group');
+      fireEvent.change(screen.getByPlaceholderText('결제한 수강생 이름'), { target: { value: '그룹 참가자' } });
+      fireEvent.change(cash(), { target: { value: '40000' } });
+    } else {
+      change('선택하세요', 'regular'); change('학생 선택', 'student');
+      fireEvent.change(time(), { target: { value: '8' } });
+      fireEvent.change(cash(), { target: { value: '40000' } });
+    }
+    expect(screen.getByLabelText('결제 수단 선택').value).toBe('카드');
+    expect(screen.getByRole('button', { name: '추가 정보' }).getAttribute('aria-expanded')).toBe('false');
+    fireEvent.submit(paymentForm());
+    await screen.findByText('결제 목록 도착');
+    expect(createPayment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ paymentMethod: '카드' }));
+  });
+
+  it.each([
+    [false, '현금'], [true, '현금'], [false, ''], [true, ''],
+    [false, '현금(현영O)'], [true, '현금(현영O)'],
+    [false, '계좌이체(현영X)'], [true, '계좌이체(현영X)'],
+  ])('기존 결제(special=%s)의 수단 "%s"는 새 카드 기본값으로 덮지 않고 저장한다', async (special, method) => {
+    getPage.mockResolvedValue(receipt({ special, method }));
+    open('/payments/receipt/edit');
+    await screen.findByDisplayValue(special ? '참가자' : '기존 수납 기록');
+    expect(screen.getByLabelText('결제 수단 선택').value).toBe(method);
+    fireEvent.submit(paymentForm());
+    await screen.findByText('결제 목록 도착');
+    expect(updatePayment).toHaveBeenCalledExactlyOnceWith('receipt', expect.objectContaining({ paymentMethod: method || null }));
+  });
+
+  it('온라인 그룹 편집은 빈 추가 정보 없이 이름·결제수단을 기본 영역에서 수정하고 저장한다', async () => {
     const group = receipt({ received: 140000 });
     group.properties['학생'] = { relation: [] };
     group.properties['수업 종류'] = { relation: [{ id: 'group' }] };
@@ -521,11 +608,10 @@ describe('결제 입력 단계와 마지막 저장', () => {
     open('/payments/receipt/edit');
     const name = await screen.findByPlaceholderText('수강생 이름');
     expect(name.value).toBe('기존 수납 기록');
-    expect(screen.getByRole('button', { name: '추가 정보' }).getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole('region', { name: '추가 정보' }).contains(name)).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: '추가 정보' }));
+    expect(screen.queryByRole('button', { name: '추가 정보' })).toBeNull();
+    expect(screen.queryByRole('region', { name: '추가 정보' })).toBeNull();
     expect(screen.getByPlaceholderText('수강생 이름')).toBe(name);
-    expect(screen.queryByText('결제 수단', { exact: true })).toBeNull();
+    expect(screen.getByLabelText('결제 수단 선택').value).toBe('카드');
     fireEvent.change(name, { target: { value: '수정한 그룹 참가자' } });
     fireEvent.submit(paymentForm());
     await screen.findByText('결제 목록 도착');

@@ -131,7 +131,7 @@ describe('일회성 결제 참가자 입력', () => {
     expect(screen.getByRole('button', { name: '추가 정보' }).getAttribute('aria-expanded')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: '추가 정보' }));
     expect(screen.queryByPlaceholderText('메모')).toBeNull();
-    expect(screen.queryByRole('button', { name: '일반 결제', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: '수업료 결제', exact: true })).toBeNull();
     expect(screen.queryByRole('button', { name: '일회성 결제', exact: true })).toBeNull();
     expect(screen.queryByRole('button', { name: '변경', exact: true })).toBeNull();
     await waitFor(() => expect(screen.getByRole('button', { name: '수정하기' }).getAttribute('aria-disabled')).toBeNull());

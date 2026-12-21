@@ -30,11 +30,13 @@ import {
   checkSpecialPaymentSetup,
 } from '../api/payments.js';
 import { formatKRW, todayKST } from '../utils/dateUtils.js';
-import { isOnlineGroupTitle, isFixedPriceTitle, isOneOffClassType, ONE_OFF_CLASS_KINDS } from '../utils/classTypeKind.js';
+import { isOnlineGroupTitle, isFixedPriceTitle, isOneDayClassName, oneDayOptionLabel, isOneOffClassType, ONE_OFF_CLASS_KINDS } from '../utils/classTypeKind.js';
 import { isValidPaymentAmount, isValidSpecialPhone, paymentItemErrorMessage } from '../utils/paymentKind.js';
 import { isSpecialClassDate, specialClassTitle, specialClassTopic } from '../utils/specialClassIdentity.js';
 import { useData } from '../context/DataContext.jsx';
 import { TEXT_SECONDARY, TEXT_INACTIVE } from '../constants/theme.js';
+
+const DEFAULT_PAYMENT_METHOD = '카드';
 
 export default function PaymentFormPage() {
   const { id } = useParams();
@@ -52,7 +54,7 @@ export default function PaymentFormPage() {
     discountEventId: '',
     sessionCount: '',
     actualAmount: '',
-    paymentMethod: '',
+    paymentMethod: isEdit ? '' : DEFAULT_PAYMENT_METHOD,
     paymentDate: todayKST(),
     guestName: '', // 온라인그룹수업 수강생 이름 (단건)
     paymentKind: isEdit ? 'regular' : initialKind, specialName: '', specialDate: '', flatAmount: '', phone: '', itemKind: '',
@@ -79,6 +81,8 @@ export default function PaymentFormPage() {
   const selectedCatalog = useRef(null);
   const submitting = useRef(false);
   const isSpecial = form.paymentKind === 'special';
+  const methods = form.paymentMethod && !PAYMENT_METHODS.includes(form.paymentMethod)
+    ? [...PAYMENT_METHODS, form.paymentMethod] : PAYMENT_METHODS;
   const isNewSpecial = isSpecial && !form.classTypeId && Boolean(form.specialName.trim()) && (!isEdit || inlineNewSpecial);
   const isDirty = !loading && initialForm.current !== null
     && JSON.stringify({ form, participantMode }) !== initialForm.current;
@@ -188,9 +192,9 @@ export default function PaymentFormPage() {
     setParticipantMode(mode);
     setForm(current => ({ ...current, studentId: '', guestName: '', phone: '' }));
   };
-  const choosePaymentKind = paymentKind => {
+  const choosePaymentKind = (paymentKind, keepStudent = false) => {
     if (paymentKind !== form.paymentKind) {
-      setForm(current => ({ ...current, paymentKind, classTypeId: '', studentId: '', guestName: '', phone: '',
+      setForm(current => ({ ...current, paymentKind, classTypeId: '', studentId: keepStudent ? current.studentId : '', guestName: '', phone: '',
         sessionCount: '', discountEventId: '', actualAmount: '', flatAmount: '', specialName: '', specialDate: '', itemKind: '' }));
       selectedCatalog.current = null;
       setResolvedSpecial(null);
@@ -202,6 +206,10 @@ export default function PaymentFormPage() {
       setError(null);
     }
     setChoosingKind(false);
+  };
+  const switchToTuition = () => {
+    choosePaymentKind('regular', true);
+    requestAnimationFrame(() => document.getElementById('payment-class-type')?.focus());
   };
   const chooseStudent = studentId => {
     const participant = students.find(student => student.id === studentId);
@@ -316,9 +324,9 @@ export default function PaymentFormPage() {
     setSaving(false);
     leaveGuard.markSaved();
     if (keepOpen) {
-      // 수업종류·결제일·결제수단은 유지, 이름·금액·비고만 비워 다음 사람 바로 입력
+      // 다음 사람은 새 결제이므로 수업 종류·결제일만 이어받는다.
       setForm((f) => {
-        const next = { ...f, guestName: '', actualAmount: '', note: '' };
+        const next = { ...f, guestName: '', actualAmount: '', note: '', paymentMethod: DEFAULT_PAYMENT_METHOD };
         initialForm.current = JSON.stringify({ form: next, participantMode });
         return next;
       });
@@ -451,22 +459,23 @@ export default function PaymentFormPage() {
         {!isEdit && <div className="flex min-h-11 items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <span className="text-sm leading-[22px] text-muted-foreground">결제 종류</span>
-            <span className="text-base font-semibold leading-[26px]">{isSpecial ? '일회성 결제' : '일반 결제'}</span>
+            <span className="text-base font-semibold leading-[26px]">{isSpecial ? '일회성 결제' : '수업료 결제'}</span>
           </div>
           <Button ref={changeKindRef} type="button" variant="ghost" aria-haspopup="dialog" aria-expanded={choosingKind} onClick={() => setChoosingKind(true)}>변경</Button>
         </div>}
         {isSpecial && <>
-          {(!isEdit || inlineNewSpecial) && <label className="block space-y-2">
+          {(!isEdit || inlineNewSpecial) && <div className="space-y-2">
             <label htmlFor="payment-item-kind" className="block text-base font-semibold leading-[26px] text-muted-foreground">항목 종류</label>
-            <SelectField id="payment-item-kind" value={form.itemKind || undefined} onChange={chooseItemKind}
+            <SelectField id="payment-item-kind" itemClassName="min-h-11" value={form.itemKind || undefined} onChange={chooseItemKind}
               placeholder="항목 종류 선택" options={ONE_OFF_CLASS_KINDS.map(kind => ({ value: kind, label: kind }))} />
-          </label>}
+          </div>}
           {form.itemKind === '특강' && (!isEdit || inlineNewSpecial) && <div className="space-y-2">
             <span className="block text-base font-semibold leading-[26px] text-muted-foreground">특강 날짜</span>
             <ClassDatePickerField label="특강 날짜" value={form.specialDate} onChange={chooseSpecialDate} disabled={saving} />
           </div>}
           {(isEdit || itemKindReady && specialDateReady) && <SpecialClassPicker
             value={form.classTypeId} onChange={chooseSpecialClass} onPendingChange={setSpecialPending}
+            onSwitchToTuition={isEdit ? undefined : switchToTuition}
             draftName={!form.classTypeId ? form.specialName : ''} resolvedItem={resolvedSpecial} legacyName={form.specialName}
             needsRefresh={specialNeedsRefresh} catalogKind={isEdit && !inlineNewSpecial ? undefined : form.itemKind}
             catalogDate={form.itemKind === '특강' && (!isEdit || inlineNewSpecial) ? form.specialDate : undefined} />}
@@ -496,12 +505,13 @@ export default function PaymentFormPage() {
           <label htmlFor="payment-class-type" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 8 }}>
             수업 종류
           </label>
-          <SelectField id="payment-class-type"
+          <SelectField id="payment-class-type" itemClassName="min-h-11"
             value={form.classTypeId || undefined}
             onChange={onSelectClassType}
             placeholder="선택하세요"
             disabled={isEdit && isOnlineGroup}
             options={classTypes.filter(ct => !isOneOffClassType(ct)).map((ct) => {
+              if (isOneDayClassName(ct.title)) return { value: ct.id, label: oneDayOptionLabel(ct) };
               const optGroup = isOnlineGroupTitle(ct.title);
               const optFixed = isFixedPriceTitle(ct.title);
               const totalPrice = Math.round(ct.unitPrice * (ct.duration || 60) / 60);
@@ -519,6 +529,10 @@ export default function PaymentFormPage() {
             isOnlineGroup ? (
               <p className="text-xs text-gray-500 mt-1.5">
                 수강생 이름과 결제 금액을 직접 입력해 기록합니다.
+              </p>
+            ) : isOneDayClassName(selectedClassType.title) && !isEdit ? (
+              <p className="mt-1 text-sm leading-[22px] text-muted-foreground">
+                {sessionCount > 0 ? `결제가 완료되면 수업 ${sessionCount}시간이 충전돼요.` : '충전할 수업 시간을 입력해 주세요.'}
               </p>
             ) : isFixedPriceClass ? (
               <p className="text-xs text-gray-500 mt-1.5">
@@ -645,8 +659,14 @@ export default function PaymentFormPage() {
         {isSpecial && form.flatAmount !== '' && form.actualAmount !== '' && unpaid !== 0
           && <p className="text-sm leading-[22px] text-muted-foreground">{unpaid > 0 ? `미수금 ${formatKRW(unpaid)}` : `초과금 ${formatKRW(-unpaid)}`}</p>}
 
-        {/* 결제일은 기본 입력, 수단·메모는 선택 입력 */}
+        {/* 결제 금액 → 수단 → 결제일 순서로 확인하고, 메모만 추가 정보에 둔다. */}
         {showPaymentDetails && <>
+        <div>
+          <label htmlFor="payment-method" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 8 }}>결제 수단</label>
+          <SelectField id="payment-method" value={form.paymentMethod || undefined}
+            onChange={value => setForm(current => ({ ...current, paymentMethod: value || '' }))}
+            placeholder="결제 수단 선택" itemClassName="min-h-11" allowClear options={methods.map(method => ({ value: method, label: method }))} />
+        </div>
         <div>
           <label htmlFor="payment-date" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 8 }}>
             {isOnlineGroup ? '결제일' : '결제일'}
@@ -671,25 +691,19 @@ export default function PaymentFormPage() {
           />
         </div>}
 
-        <Collapsible open={additionalOpen} onOpenChange={setAdditionalOpen}>
+        {!(isEdit && isOnlineGroup) && <Collapsible open={additionalOpen} onOpenChange={setAdditionalOpen}>
           <CollapsibleTrigger asChild>
             <Button variant="ghost" className="min-h-11 w-full justify-between px-0 text-base">
               추가 정보<CaretDownIcon size={20} weight="bold" aria-hidden className={additionalOpen ? 'rotate-180' : ''} />
             </Button>
           </CollapsibleTrigger>
           <CollapsibleContent role="region" aria-label="추가 정보" className="space-y-5 pt-3">
-            <div>
-              <label htmlFor="payment-method" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 8 }}>결제 수단</label>
-              <SelectField id="payment-method" value={form.paymentMethod || undefined}
-                onChange={value => setForm(current => ({ ...current, paymentMethod: value || '' }))}
-                placeholder="선택하세요" allowClear options={PAYMENT_METHODS.map(method => ({ value: method, label: method }))} />
-            </div>
             {!(isEdit && isOnlineGroup) && <div>
               <label htmlFor="payment-note" style={{ fontSize: 16, lineHeight: '26px', fontWeight: 600, color: TEXT_SECONDARY, display: 'block', marginBottom: 8 }}>비고 (선택)</label>
               <Input id="payment-note" type="text" value={form.note} onChange={set('note')} placeholder="메모" />
             </div>}
           </CollapsibleContent>
-        </Collapsible>
+        </Collapsible>}
 
         {/* 저장 버튼 */}
         </>}
@@ -711,7 +725,7 @@ export default function PaymentFormPage() {
               저장하고 닫기
             </Button>
             <p className="text-xs text-center" style={{ color: TEXT_INACTIVE, marginTop: 2 }}>
-              여러 명이면 "저장하고 계속 입력"으로 이름·금액만 바꿔가며 등록하세요.
+              다음 결제는 카드로 시작해요.
             </p>
           </div></div>
         ) : (

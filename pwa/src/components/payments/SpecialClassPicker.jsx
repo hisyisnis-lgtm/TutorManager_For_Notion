@@ -7,7 +7,7 @@ import ClassDatePickerField from '../classes/ClassDatePickerField.jsx';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from '../shadcn/dialog';
 import { listSpecialClasses, normalizeSpecialClassName, updateSpecialClass } from '../../api/specialClasses.js';
 import { paymentItemErrorMessage } from '../../utils/paymentKind.js';
-import { ONE_OFF_CLASS_KINDS } from '../../utils/classTypeKind.js';
+import { ONE_OFF_CLASS_KINDS, isOneDayClassName, ONE_DAY_PAYMENT_GUIDE } from '../../utils/classTypeKind.js';
 import { isSpecialClassDate, specialClassTitle, specialClassTopic } from '../../utils/specialClassIdentity.js';
 
 const LEGACY = '__legacy_special_class__';
@@ -16,7 +16,7 @@ const include = (items, item) => items.some(existing => existing.id === item.id)
 const cleanName = name => name.trim().replace(/\s+/g, ' ');
 const normalizeName = normalizeSpecialClassName;
 
-export default function SpecialClassPicker({ value, onChange, legacyName = '', draftName = '', resolvedItem = null, needsRefresh = false, onPendingChange, saveContext = '결제', catalogKind, catalogDate }) {
+export default function SpecialClassPicker({ value, onChange, legacyName = '', draftName = '', resolvedItem = null, needsRefresh = false, onPendingChange, onSwitchToTuition, saveContext = '결제', catalogKind, catalogDate }) {
   const isPayment = saveContext === '결제';
   const datedSpecial = catalogDate !== undefined && (!catalogKind || catalogKind === '특강');
   const pickerName = isPayment ? '결제 항목' : '특강';
@@ -120,8 +120,10 @@ export default function SpecialClassPicker({ value, onChange, legacyName = '', d
   const matchesContext = item => (catalogKind === undefined || (item.itemKind || '특강') === catalogKind)
     && (catalogDate === undefined || item.date === catalogDate);
   const topicOf = item => item.topic || specialClassTopic(item.name, item.date);
-  const scopedCatalog = catalog.filter(item => item.active && matchesContext(item));
-  const options = catalog.filter(item => item.active && (matchesContext(item) || item.id === value)).map(item => ({ key: item.id,
+  // 과거 영수증에 연결된 항목은 표시하되, 0시간 원데이를 새로 고르거나 이름으로 재사용하지 않는다.
+  const selectable = catalog.filter(item => item.active && !isOneDayClassName(item.name));
+  const scopedCatalog = selectable.filter(matchesContext);
+  const options = selectable.filter(item => matchesContext(item) || item.id === value).map(item => ({ key: item.id,
     name: datedSpecial ? specialClassTitle(topicOf(item), item.date) || item.name : item.name, item,
     detail: [isPayment && !catalogKind ? item.itemKind || '특강' : '', !datedSpecial && item.date ? item.date.replaceAll('-', '.') : ''].filter(Boolean).join(' · ') }));
   if ((value || (legacyName && !draftName)) && !options.some(option => option.key === value)) {
@@ -132,7 +134,9 @@ export default function SpecialClassPicker({ value, onChange, legacyName = '', d
   const exact = scopedCatalog.filter(item => normalizeName(datedSpecial ? topicOf(item) : item.name) === normalizeName(newName));
   const newDraft = !!newName && !exact.length && !readError && (pending || (!value && !!draftName));
   const optionId = index => `${inputId}-option-${index}`;
-  const expanded = open && !loading && !saving;
+  const oneDayDraft = pending && isOneDayClassName(newName);
+  const expanded = open && !loading && !saving && !oneDayDraft;
+  const oneDayGuide = isPayment ? ONE_DAY_PAYMENT_GUIDE : '원데이클래스는 일반 수업에서 등록해 주세요.';
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -182,7 +186,7 @@ export default function SpecialClassPicker({ value, onChange, legacyName = '', d
   };
 
   const commitName = () => {
-    if (!pending || composing.current || loading || readError || !newName) return false;
+    if (!pending || composing.current || loading || readError || !newName || oneDayDraft) return false;
     if (datedSpecial && specialClassTitle(newName, catalogDate).length > 120) { setInputMessage('특강 이름은 107자 이내로 입력해 주세요.'); return false; }
     if (newName.length > 120) { setInputMessage(`${nameLabel}은 120자 이내로 입력해 주세요.`); return false; }
     if (exact.length > 1) { setInputMessage(`같은 이름의 ${pickerName}이 여러 개예요. 목록에서 선택해 주세요.`); return false; }
@@ -214,6 +218,10 @@ export default function SpecialClassPicker({ value, onChange, legacyName = '', d
       }
       return;
     }
+    if (oneDayDraft && event.key !== 'Escape') {
+      if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); }
+      return;
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       setOpen(true);
@@ -236,6 +244,7 @@ export default function SpecialClassPicker({ value, onChange, legacyName = '', d
     if (saveBusy.current || !editor?.id) return;
     const name = cleanName(form.name), amount = Number(form.amount);
     if (!name || name.length > 120) { setFormError(`${nameLabel}을 1~120자로 입력하세요.`); return; }
+    if (isOneDayClassName(name)) { setFormError(oneDayGuide); return; }
     const isSpecial = form.itemKind === '특강';
     const existingUndated = editor.itemKind === '특강' && !editor.date && !form.date;
     if (isSpecial && !existingUndated && !isSpecialClassDate(form.date)) { setFormError('특강 날짜를 선택하세요.'); return; }
@@ -281,6 +290,7 @@ export default function SpecialClassPicker({ value, onChange, legacyName = '', d
     {datedSpecial && <label htmlFor={inputId} className="block text-base font-semibold leading-[26px] text-muted-foreground">특강 이름</label>}
     <div className="relative">
       <Input ref={input} id={inputId} role="combobox" aria-label={inputLabel} aria-autocomplete="list" aria-haspopup="listbox"
+        aria-invalid={oneDayDraft || undefined} aria-describedby={oneDayDraft ? `${inputId}-guide` : undefined}
         aria-expanded={expanded} aria-controls={`${inputId}-list`} aria-activedescendant={expanded && visible[activeIndex] ? optionId(activeIndex) : undefined}
         autoComplete="off" maxLength={120} value={query} disabled={loading || saving}
         placeholder={loading ? `${pickerName} 목록 확인 중…` : inputLabel} className="pr-11"
@@ -294,7 +304,7 @@ export default function SpecialClassPicker({ value, onChange, legacyName = '', d
           setOpen(true); setActiveIndex(-1);
         }} onKeyDown={onKeyDown} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} />
       <CaretDownIcon size={20} weight="bold" aria-hidden className="pointer-events-none absolute right-3.5 top-3.5 text-muted-foreground" />
-      {open && !loading && !saving && <div id={`${inputId}-list`} role="listbox" aria-label={`${pickerName} 목록`}
+      {expanded && <div id={`${inputId}-list`} role="listbox" aria-label={`${pickerName} 목록`}
         className={`absolute left-0 right-0 z-[45] overflow-y-auto overscroll-contain rounded-xl bg-card p-1 shadow-[shadow:var(--shadow-modal)] ${placement.above ? 'bottom-full mb-1' : 'top-full mt-1'}`}
         style={{ maxHeight: placement.maxHeight }}>
         {visible.map((option, index) => <button key={option.key} id={optionId(index)} type="button" role="option" tabIndex={-1}
@@ -309,8 +319,14 @@ export default function SpecialClassPicker({ value, onChange, legacyName = '', d
           : !visible.length && <p className="px-3 py-3 text-sm leading-[22px] text-muted-foreground">{readError ? '목록을 다시 불러와 주세요.' : '검색 결과가 없어요'}</p>}
       </div>}
     </div>
+    {oneDayDraft && <div className="space-y-2">
+      <p id={`${inputId}-guide`} role="status" className="break-keep text-sm leading-[22px] text-muted-foreground">{oneDayGuide}</p>
+      {onSwitchToTuition && <Button type="button" variant="outline" className="w-full" onClick={onSwitchToTuition}>
+        수업료 결제로 전환
+      </Button>}
+    </div>}
     {inputMessage && <p role="status" className="text-sm leading-[22px] text-muted-foreground">{inputMessage}</p>}
-    {!loading && !readError && !scopedCatalog.length && !(datedSpecial && draftName && !value && !pending) && <p className="text-sm leading-[22px] text-muted-foreground">{draftName && !value && !pending ? `${saveContext} 저장 시 새 ${pickerName}으로 등록돼요.` : isPayment ? '등록된 항목이 없어요' : '등록된 특강이 없어요'}</p>}
+    {!oneDayDraft && !loading && !readError && !scopedCatalog.length && !(datedSpecial && draftName && !value && !pending) && <p className="text-sm leading-[22px] text-muted-foreground">{draftName && !value && !pending ? `${saveContext} 저장 시 새 ${pickerName}으로 등록돼요.` : isPayment ? '등록된 항목이 없어요' : '등록된 특강이 없어요'}</p>}
     {readError && <div className="flex flex-wrap items-center gap-x-2" role="alert">
       <p className="text-sm leading-[22px] text-muted-foreground">{readError}</p>
       {!needsRefresh && <Button variant="ghost" onClick={() => load()}>다시 시도</Button>}
@@ -321,7 +337,7 @@ export default function SpecialClassPicker({ value, onChange, legacyName = '', d
     </div>}
     <div className="flex flex-wrap items-center gap-x-3">
       {isPayment && selected && <span className="rounded-md bg-muted px-2 py-1 text-xs leading-[18px] text-muted-foreground">{selected.itemKind || '특강'}</span>}
-      {selected && <Button variant="ghost" className="px-0 text-muted-foreground" disabled={loading || saving || pending} onClick={() => openEditor(selected)}>{editLabel}</Button>}
+      {selected && !isOneDayClassName(selected.name) && <Button variant="ghost" className="px-0 text-muted-foreground" disabled={loading || saving || pending} onClick={() => openEditor(selected)}>{editLabel}</Button>}
     </div>
 
     <Dialog open={!!editor} onOpenChange={open => { if (!open && !saveBusy.current) setEditor(null); }}>

@@ -5,8 +5,8 @@ import { Dialog, DialogPortal, DialogOverlay, DialogTitle, DialogClose } from '.
 import './payment-kind-choice.css';
 
 const PAYMENT_KINDS = [
-  { value: 'regular', label: '일반 결제', description: '정규·그룹 수업료를 기록해요.', Icon: CreditCardIcon },
-  { value: 'special', label: '일회성 결제', description: '참가비·교재비 등을 기록해요.', Icon: ReceiptIcon },
+  { value: 'regular', label: '수업료 결제', description: '정규·원데이·체험 수업은 시간을 충전해요. 그룹 수업은 금액만 기록해요.', Icon: CreditCardIcon },
+  { value: 'special', label: '일회성 결제', description: '특강·교재·행사 등은 금액만 기록해요. 수업 시간은 충전되지 않아요.', Icon: ReceiptIcon },
 ];
 
 export function PaymentKindOptions({ onSelect }) {
@@ -18,7 +18,7 @@ export function PaymentKindOptions({ onSelect }) {
       <span className="flex size-16 shrink-0 items-center justify-center text-muted-foreground"><Icon size={44} weight="bold" aria-hidden="true" /></span>
       <span className="min-w-0 flex-1 space-y-1">
         <span className="block text-base font-semibold leading-[26px]">{label}</span>
-        <span id={`payment-kind-${value}-description`} className="block text-sm font-normal leading-[22px] text-muted-foreground">{description}</span>
+        <span id={`payment-kind-${value}-description`} className="block break-keep text-sm font-normal leading-[22px] text-muted-foreground">{description}</span>
       </span>
       <CaretRightIcon size={20} weight="bold" className="text-muted-foreground" aria-hidden />
     </Button>)}

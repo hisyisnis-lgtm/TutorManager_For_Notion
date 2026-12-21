@@ -8,6 +8,16 @@ export const SPECIAL_PAYMENT_FIELDS = Object.freeze({
 export const ONE_OFF_CATALOG_KINDS = Object.freeze(['특강', '교재·자료', '행사', '기타']);
 export const isOneOffCatalogKind = value => ONE_OFF_CATALOG_KINDS.includes(value);
 
+// Match the product itself, not separately sold items like "원데이클래스 교재".
+// Strip 1:1, dates and prices without consuming the 원 in "1:1 원데이".
+export function isOneDayClassName(value) {
+  const name = String(value ?? '').normalize('NFKC')
+    .replace(/[\s\p{P}\p{S}\p{Cf}\uFE0F]/gu, '')
+    .replace(/\d+(?:만원?|원(?!데이)|시간|분|회차?|년|월|일)?/g, '');
+  return /^원데이(?:클[래레라]스)?(?:수업료?|수강료|수업비|수강비)?(?:결제)?$/.test(name);
+}
+export const ONE_DAY_PAYMENT_GUIDE = '원데이클래스는 수업료 결제에서 등록해 주세요. 결제하면 수업 1시간이 충전돼요.';
+
 const BASE_TYPES = Object.freeze({
   타이틀: 'title', 학생: 'relation', '수업 종류': 'relation', 전화번호: 'phone_number',
   메모: 'rich_text', '시간 회차': 'number', '실제 결제 금액': 'number',

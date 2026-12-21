@@ -443,6 +443,24 @@ describe('수업 종류 선택 경로와 편집 격리', () => {
     expect(resolveSpecialClass).not.toHaveBeenCalled(); expect(checkSpecialScheduleSetup).not.toHaveBeenCalled();
   });
 
+  it('두 원데이 수업은 가격을 구분하고 60분을 기본으로 선택한다', () => {
+    state.extraTypes = [
+      { id: 'day50', title: '🔥원데이클래스', classType: '1:1', unitPrice: 50000, duration: 60 },
+      { id: 'day70', title: '🔥원데이클래스 (7만원)', classType: '1:1', unitPrice: 70000, duration: 60 },
+      { id: 'old', title: '원데이클래스', classType: '기타', unitPrice: 70000, duration: 0 },
+    ];
+    open('/classes/new', 'regular');
+    expect(screen.getAllByRole('option', { name: /원데이/ }).map(o => o.textContent))
+      .toEqual(['🔥원데이클래스 · 50,000원 · 60분', '🔥원데이클래스 · 70,000원 · 60분']);
+    change('선택하세요', 'day50');
+    fireEvent.click(screen.getByRole('checkbox', { name: /도윤/ }));
+    fireEvent.change(document.querySelector('input[type="date"]'), { target: { value: '2026-12-09' } });
+    expect(screen.getByRole('button', { name: '60분' }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: '30분' }));
+    change('선택하세요', 'day70');
+    expect(screen.getByRole('button', { name: '60분' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
   it('일반 수업의 반복 등록은 종류 선택 이후에도 기존 일정 생성·충돌 검사를 유지한다', async () => {
     open('/classes/new', 'regular'); change('선택하세요', 'regular');
     fireEvent.click(screen.getByRole('checkbox', { name: /도윤/ }));

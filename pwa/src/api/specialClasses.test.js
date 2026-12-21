@@ -36,6 +36,14 @@ describe('resolve special class when saving a payment', () => {
     expect(normalizeSpecialClassName(name)).toBe(normalized);
   });
 
+  it('기타·특강에 원데이 상품을 생성하거나 재사용·이름 변경하지 않는다', async () => {
+    const input = { name: '원데이 클레스 7만 원', itemKind: '기타', amount: 70000 };
+    await expect(createSpecialClass(input)).rejects.toThrow('수업료 결제');
+    await expect(resolveSpecialClass({ ...input, itemKind: '특강', date: '2026-12-21' })).rejects.toThrow('수업료 결제');
+    await expect(updateSpecialClass(dto.id, input)).rejects.toThrow('수업료 결제');
+    expect(createPage).not.toHaveBeenCalled(); expect(updatePage).not.toHaveBeenCalled();
+  });
+
   it('reuses the same day and normalized topic while preserving an older title and price', async () => {
     expect(await resolveSpecialClass({ name: ' 발음특강 ', date: '2026-12-03', amount: 30000 }))
       .toEqual({ item: dto, created: false });

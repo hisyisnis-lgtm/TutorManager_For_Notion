@@ -35,6 +35,18 @@ beforeEach(()=>{
 });
 
 describe('특강 카탈로그와 정규 시간 입력의 경계',()=>{
+  it.each(['특강','교재·자료','행사','기타'])('원데이클래스를 %s로 새로 만들거나 이름을 바꿀 수 없다',async name=>{
+    const fields={'수업 유형':{select:{name}},타이틀:{title:text('🔥원데이클래스 7만원')}};
+    for(const input of [await authorize(catalogInput(fields)),await authorize(fields,{method:'PATCH'})]){
+      expect(input).toMatchObject({ok:false,status:400,error:expect.stringContaining('수업료 결제')});
+    }
+  });
+  it('기존 원데이 금액 항목의 변경 없는 이름, 별도 교재와 일반 원데이 수업은 보존한다',async()=>{
+    current.properties=typed(catalogInput({'수업 유형':{select:{name:'기타'}},타이틀:{title:text('원데이클래스')},특강일:{date:null}}));
+    expect((await authorize({'1인 단가':{number:70000}},{method:'PATCH'})).ok).toBe(true);
+    expect((await authorize(catalogInput({'수업 유형':{select:{name:'교재·자료'}},타이틀:{title:text('원데이클래스 교재')}}))).ok).toBe(true);
+    expect((await authorize(catalogInput({'수업 유형':{select:{name:'1:1 중국어'}},타이틀:{title:text('🔥원데이클래스')},'시간(분)':{number:60}}))).ok).toBe(true);
+  });
   it('준비된 기존 수업 종류 DB에 특강을 등록하고 부분 수정은 전체 값과 병합한다',async()=>{
     const created=await authorize(catalogInput());
     expect(created.ok).toBe(true);

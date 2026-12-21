@@ -1,6 +1,6 @@
 import { normalizeId } from './string.js';
 import { validatePaymentProperties } from './paymentValidation.js';
-import { checkSpecialPaymentSchema, checkSpecialClassSchema, isOneOffCatalogKind } from './specialPaymentSchema.js';
+import { checkSpecialPaymentSchema, checkSpecialClassSchema, isOneOffCatalogKind, isOneDayClassName, ONE_DAY_PAYMENT_GUIDE } from './specialPaymentSchema.js';
 import { checkSpecialClassScheduleSchema } from './specialClassScheduleSchema.js';
 
 const UUID = '[a-f0-9]{8}-?[a-f0-9]{4}-?[a-f0-9]{4}-?[a-f0-9]{4}-?[a-f0-9]{12}';
@@ -127,6 +127,7 @@ async function checkClassRelation(notion,properties,metadata,{name='수업 종�
     ?failure(400,'일회성 결제 항목은 일반 시간 충전 결제로 등록할 수 없습니다.'):{ok:true};
   const catalog=catalogValues(target.properties);
   if(!catalog)return failure(409,'특강 정보를 확인한 뒤 다시 선택해주세요.');
+  if(isOneDayClassName(catalog.name))return failure(400,ONE_DAY_PAYMENT_GUIDE);
   if(shortText(properties?.특강명?.rich_text)!==catalog.name||catalogDay(properties?.특강일?.date)!==catalog.date)
     return failure(409,'특강 정보가 변경되었어요. 특강을 다시 선택해주세요.');
   return {ok:true};
@@ -192,6 +193,8 @@ function specialClassWrite(properties,metadata,{creating=false,current}={}){
     if(identityChanged&&values.date)values.name=`${values.date.replaceAll('-','.')} · ${topic}`;
     if(!topic||values.name.length>120)return failure(400,'특강 이름은 날짜를 포함해 120자 이내로 입력해주세요.');
   }
+  // A legacy amount-only item can still be edited in place, but never recreated or renamed to a lesson.
+  if((creating||values.name!==shortText(current?.타이틀?.title))&&isOneDayClassName(values.name))return failure(400,ONE_DAY_PAYMENT_GUIDE);
   const removed=new Set();
   const aliases=new Map(Object.keys(CLASS_FIELDS).map(name=>[name,name]));
   for(const name of Object.keys(CLASS_FIELDS))if(typeof metadata?.[name]?.id==='string')aliases.set(decodedKey(metadata[name].id),name);

@@ -1,4 +1,5 @@
 import { queryPage, queryAll, createPage, updatePage, getDatabase } from './notionClient.js';
+import { isOneDayClassName, ONE_DAY_PAYMENT_GUIDE } from '../utils/classTypeKind.js';
 import { validateSpecialPayment, specialPaymentSchemaReady } from '../utils/paymentKind.js';
 import { checkSpecialClassSetup } from './specialClasses.js';
 export { isSpecialPayment, isTimePayment, paymentDisplayAmount } from '../utils/paymentKind.js';
@@ -96,6 +97,7 @@ export async function createPayment({
   flatAmount,
 }) {
   if (paymentKind === 'special') {
+    if (isOneDayClassName(specialName)) throw new Error(ONE_DAY_PAYMENT_GUIDE);
     const properties = await specialProperties({ studentId, classTypeId, guestName, phone, specialName, specialDate, flatAmount, actualAmount, note });
     if (paymentMethod) properties['결제수단'] = { select: { name: paymentMethod } };
     if (paymentDate) properties['결제일'] = { date: { start: paymentDate } };

@@ -36,6 +36,39 @@ function fillEditor(dialog, values) {
 }
 const draft = name => ({ id: '', name, date: '', amount: null, active: true });
 
+describe('원데이 수업료와 일회성 항목 구분', () => {
+  const old = { id: 'old', name: '원데이클래스', date: '', amount: 70000, itemKind: '기타', active: true };
+
+  it('0시간 상품은 제외하고, 같은 이름을 입력해도 Enter·blur·Tab으로 등록되지 않는다', async () => {
+    const onChange = vi.fn(), onSwitch = vi.fn(), onPending = vi.fn();
+    listSpecialClasses.mockResolvedValue([old, { ...old, id: 'book', name: '원데이클래스 교재' }]);
+    render(<SpecialClassPicker catalogKind="기타" onChange={onChange} onPendingChange={onPending} onSwitchToTuition={onSwitch} />);
+    await ready(); openOptions();
+    expect(screen.getAllByRole('option').map(item => item.textContent)).toEqual(['원데이클래스 교재']);
+    type('🔥원데이 클레스 (7만원)'); enter(); fireEvent.keyDown(combo(), { key: 'Tab' }); blur();
+    expect(screen.getByRole('status').textContent).toContain('수업 1시간');
+    expect(onPending).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole('button', { name: '수업료 결제로 전환' }));
+    expect(onSwitch).toHaveBeenCalledOnce();
+    expect(onChange).not.toHaveBeenCalled();
+    expect(createSpecialClass).not.toHaveBeenCalled();
+    type('원데이클래스 교재'); enter();
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ id: 'book' }), { reason: 'select' });
+  });
+
+  it('기존 영수증에 연결된 원데이는 그 기록만 유지하고 전환을 강요하지 않는다', async () => {
+    listSpecialClasses.mockResolvedValue([old]);
+    const onChange = vi.fn();
+    render(<SpecialClassPicker value={old.id} legacyName={old.name} onChange={onChange} />);
+    await ready(); openOptions();
+    expect(combo().value).toBe(old.name);
+    expect(screen.getByRole('option').textContent).toContain('기존 선택');
+    expect(screen.queryByText(/수업료 결제/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '결제 항목 수정' })).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
 describe('날짜와 종류로 구분하는 특강 선택', () => {
   const dated = { ...first, name: '2026.11.30 · 중국 문화 특강', topic: '중국 문화 특강' };
   it('같은 날짜·특강 종류만 표시하고 주제 입력은 그 날짜의 기존 ID로 해결한다', async () => {

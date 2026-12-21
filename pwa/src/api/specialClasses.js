@@ -1,7 +1,7 @@
 import { queryAll, getPage, createPage, updatePage, getDatabase } from './notionClient.js';
 import { CLASS_TYPES_DB } from './classTypes.js';
 import { getAuthRevision } from './authState.js';
-import { ONE_OFF_CLASS_KINDS } from '../utils/classTypeKind.js';
+import { ONE_OFF_CLASS_KINDS, isOneDayClassName, ONE_DAY_PAYMENT_GUIDE } from '../utils/classTypeKind.js';
 import { isSpecialClassDate, specialClassTitle, specialClassTopic } from '../utils/specialClassIdentity.js';
 
 const TYPES = { 타이틀: 'title', '수업 유형': 'select', '1인 단가': 'number', '시간(분)': 'number', 특강일: 'date' };
@@ -25,6 +25,8 @@ function validatedValues({ name, date = '', amount, itemKind = '특강' }, { req
   if (typeof name !== 'string' || !name.trim() || name.trim().length > 120
     || date !== '' && !isSpecialClassDate(date) || requireDate && itemKind === '특강' && !isSpecialClassDate(date)
     || !Number.isSafeInteger(amount) || amount < 0 || amount > 1_000_000_000) throw invalid();
+  // 조회와 기존 항목의 금액 수정은 허용하되, 신규·이름 변경·재선택에는 시간 상품을 쓰지 않는다.
+  if (canonicalize && isOneDayClassName(name)) throw new Error(ONE_DAY_PAYMENT_GUIDE);
   const title = canonicalize && itemKind === '특강' ? specialClassTitle(name, date) || name.trim() : name.trim();
   if (title.length > 120) throw invalid();
   return { name: title, date, amount, itemKind };

@@ -17,6 +17,13 @@ const input = () => ({ paymentKind: 'special', specialName: '발음 특강 3회�
 beforeEach(() => { vi.clearAllMocks(); checkSpecialClassSetup.mockResolvedValue(true); getDatabase.mockResolvedValue(schema()); createPage.mockResolvedValue({ id: 'new' }); updatePage.mockResolvedValue({}); });
 
 describe('특강 결제 저장과 시간 장부', () => {
+  it('원데이의 신규 0시간 저장을 막고 기존 일회성 결제의 금액 편집은 허용한다', async () => {
+    const old = { ...input(), specialName: '🔥원데이클래스 (7만원)', specialDate: '', actualAmount: 70000, flatAmount: 70000 };
+    await expect(createPayment(old)).rejects.toThrow('수업료 결제');
+    expect(createPage).not.toHaveBeenCalled();
+    await updatePayment('old', old);
+    expect(updatePage).toHaveBeenCalledWith('old', expect.objectContaining({ '시간 회차': { number: 0 }, '실제 결제 금액': { number: 70000 } }));
+  });
   it('새 이름의 폼 사전검증은 허용해도 결제 API는 실제 카탈로그 ID를 요구한다', async () => {
     const draft = { ...input(), classTypeId: '' };
     expect(validateSpecialPayment(draft, { allowNewSpecial: true })).toBeNull();

@@ -57,7 +57,7 @@ describe('결제 목록에서 종류 선택 후 입력 폼 진입', () => {
     show();
     fireEvent.click(screen.getByRole('button', { name: '결제 추가', exact: true }));
     const sheet = await screen.findByRole('dialog');
-    expect(within(sheet).getByRole('button', { name: '일반 결제', exact: true })).toBeTruthy();
+    expect(within(sheet).getByRole('button', { name: '수업료 결제', exact: true })).toBeTruthy();
     expect(within(sheet).getByRole('button', { name: '일회성 결제', exact: true })).toBeTruthy();
     expect(router.state.location.pathname).toBe('/payments');
     expect(router.state.location.state).toBeNull();
@@ -72,14 +72,14 @@ describe('결제 목록에서 종류 선택 후 입력 폼 진입', () => {
     expect(createPayment).not.toHaveBeenCalled(); expect(updatePayment).not.toHaveBeenCalled();
   });
 
-  it.each([{ kind: 'regular', label: '일반 결제' }, { kind: 'special', label: '일회성 결제' }])('$label 선택은 종류 state를 전달하고 선택 단계를 반복하지 않는다', async ({ kind, label }) => {
+  it.each([{ kind: 'regular', label: '수업료 결제' }, { kind: 'special', label: '일회성 결제' }])('$label 선택은 종류 state를 전달하고 선택 단계를 반복하지 않는다', async ({ kind, label }) => {
     show(); fireEvent.click(screen.getByRole('button', { name: '결제 추가', exact: true }));
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: label, exact: true }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/payments/new'));
     expect(router.state.location.state).toEqual({ paymentKind: kind });
     expect(router.state.historyAction).toBe('PUSH');
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByRole('button', { name: '일반 결제', exact: true })).toBeNull();
+    expect(screen.queryByRole('button', { name: '수업료 결제', exact: true })).toBeNull();
     expect(screen.queryByRole('button', { name: '일회성 결제', exact: true })).toBeNull();
     expect(screen.getByText(label, { selector: 'span', exact: true })).toBeTruthy();
     expect(screen.getByRole('button', { name: '변경', exact: true })).toBeTruthy();

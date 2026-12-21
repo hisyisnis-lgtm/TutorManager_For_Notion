@@ -70,6 +70,34 @@ beforeEach(async () => {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('수동 특강 결제의 Worker 저장 경계', () => {
+  it.each(['특강','교재·자료','행사','기타'])('과거 %s 원데이 항목은 신규 결제와 다른 결제의 재연결을 막는다', async kind => {
+    const name = kind === '특강' ? '2026.12.12 · 원데이클래스' : '원데이클래스';
+    catalog.properties['수업 유형'].select.name = kind;
+    catalog.properties.타이틀.title = text(name);
+    const input = special({ 특강명: { rich_text: text(name) }, 학생: { relation: [{ id: STUDENT }] } });
+    page = current(special({ '수업 종류': { relation: [{ id: OTHER_TARGET }] } }));
+    for (const method of ['POST', 'PATCH']) {
+      const response = await send(input, { method });
+      expect(response.status).toBe(400);
+      expect((await response.json()).error).toContain('수업료 결제');
+    }
+    expect(writes).toEqual([]);
+  });
+  it('기존 원데이 일회성 결제는 원래 이름과 0시간을 유지하며 환불할 수 있다', async () => {
+    const snapshot = { rich_text: text('원데이클래스') };
+    page = current(special({ 특강명: snapshot, 특강일: { date: null } }));
+    expect((await send({ '환불 금액': { number: 10000 } }, { method: 'PATCH' })).status).toBe(200);
+    expect(writes[0].properties).toMatchObject({ '환불 금액': { number: 10000 }, '시간 회차': { number: 0 }, 특강명: snapshot });
+    expect(reads).not.toContain(`/v1/pages/${TARGET}`);
+  });
+  it.each([50000, 70000])('일반 원데이 %i원은 학생과 1시간을 그대로 저장한다', async amount => {
+    catalog.properties = { 타이틀: { title: text('🔥원데이클래스') }, '수업 유형': { select: { name: '1:1' } },
+      '1인 단가': { number: amount }, '시간(분)': { number: 60 } };
+    const input = { 학생: { relation: [{ id: STUDENT }] }, '수업 종류': { relation: [{ id: TARGET }] },
+      '실제 결제 금액': { number: amount }, '시간 회차': { number: 1 } };
+    expect((await send(input)).status).toBe(200);
+    expect(writes[0].properties).toMatchObject(input);
+  });
   it.each(['교재·자료','행사','기타'])('%s도 기존 일회성 장부로 저장하고 시간을 충전하지 않는다', async itemKind => {
     catalog.properties['수업 유형'].select.name=itemKind;
     expect((await send(special())).status).toBe(200);
