@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { assertRelease, assertWorkerSourceHistory, checkRelease, deployWorker, inventory, publicOrigin, recordPath, releaseVersion, runCommand, safeFile, sha256, smokeWorker, sourceHash } from './release-guard.mjs';
 import { assertPages, checkContent, finishPages, pagesApi, preparePages, retainPreviousAssets, smokeInstalledStudentProxy, smokePages } from './pages-release.mjs';
-import { assertPwaReleaseSource } from './release-pwa-source.mjs';
+import { assertPwaAdvance, assertPwaReleaseSource, assertStudentSource } from './release-pwa-source.mjs';
 
 const roots = [];
 afterEach(async () => {
@@ -102,16 +102,22 @@ async function pwaSourceFixture() {
   const env = {
     GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: await put(root, 'release-event.json', JSON.stringify(event)),
     GITHUB_REF_NAME: 'v1.2.3', GITHUB_REF: ref, GITHUB_REF_TYPE: 'tag', GITHUB_REF_PROTECTED: 'true',
-    GITHUB_SHA: sha, GITHUB_REPOSITORY: 'example/pwa', GITHUB_TOKEN: 'read-only-fixture',
+    GITHUB_SHA: sha, GITHUB_REPOSITORY: 'hisyisnis-lgtm/TutorManager_For_Notion', GITHUB_TOKEN: 'read-only-fixture',
+    GITHUB_WORKFLOW_REF: `hisyisnis-lgtm/TutorManager_For_Notion/.github/workflows/deploy-pwa-protected.yml@${ref}`,
+    GITHUB_WORKFLOW_SHA: sha, GITHUB_RUN_ATTEMPT: '1',
   };
   await put(root, 'pwa/package-lock.json', JSON.stringify({ version: '1.2.3', packages: { '': { version: '1.2.3' } } }));
   const ci = { id: 101, head_branch: 'main', head_sha: sha, event: 'push', status: 'completed', conclusion: 'success' };
   const requests = [];
   const options = { root, env, git: args => args[0] === 'rev-parse' ? sha : '' };
-  const fetchFixture = ({ rules = [{ type: 'deletion' }, { type: 'non_fast_forward' }], runs = [ci] } = {}) => async value => {
+  const fetchFixture = ({ rules = [{ type: 'deletion' }, { type: 'non_fast_forward' }], runs = [ci], head = sha, live = '1.2.2' } = {}) => async value => {
     const url = new URL(value);
     requests.push(url);
     assert.equal(url.origin, 'https://api.github.com');
+    if (url.pathname.endsWith('/git/ref/heads/main')) return Response.json({ ref: 'refs/heads/main', object: { type: 'commit', sha: head } });
+    if (url.pathname.endsWith('/contents/pwa/package.json')) return Response.json({
+      path: 'pwa/package.json', encoding: 'base64', content: Buffer.from(JSON.stringify({ version: live })).toString('base64'),
+    });
     return Response.json(url.pathname.endsWith('/rules/branches/main') ? rules : { workflow_runs: runs });
   };
   options.fetchImpl = fetchFixture();
@@ -126,15 +132,21 @@ test('운영 PWA는 보호된 태그와 main 계보 및 정확한 main CI만 승
   assert.deepEqual(await assertPwaReleaseSource(options), { ref, sha, ciRunId: 101 });
   assert.deepEqual(commands, [['rev-parse', 'HEAD'], ['rev-parse', '--verify', `${ref}^{commit}`],
     ['merge-base', '--is-ancestor', sha, 'refs/remotes/origin/main']]);
-  assert.equal(requests[1].pathname, '/repos/example/pwa/actions/workflows/ci-pwa-build.yml/runs');
+  assert.equal(requests[1].pathname, `/repos/${options.env.GITHUB_REPOSITORY}/actions/workflows/ci-pwa-build.yml/runs`);
   assert.equal(requests[1].searchParams.get('head_sha'), sha);
   assert.equal(requests[1].searchParams.get('branch'), 'main');
+  assert.equal(requests[2].pathname, `/repos/${options.env.GITHUB_REPOSITORY}/git/ref/heads/main`);
 });
 
 test('임의 실행·보호 없는 태그·잘못된 SHA·main 밖 소스는 Cloudflare 접근 전에 거부한다', async () => {
   const { options, requests, event } = await pwaSourceFixture();
   for (const env of [
     { GITHUB_EVENT_NAME: 'workflow_dispatch' },
+    { GITHUB_RUN_ATTEMPT: '2' },
+    { GITHUB_RUN_ATTEMPT: undefined },
+    { GITHUB_REPOSITORY: 'example/pwa' },
+    { GITHUB_WORKFLOW_REF: options.env.GITHUB_WORKFLOW_REF.replace('deploy-pwa-protected', 'deploy-pwa') },
+    { GITHUB_WORKFLOW_SHA: 'b'.repeat(40) },
     { GITHUB_REF_PROTECTED: 'false' },
     { GITHUB_REF: 'refs/heads/main' },
     { GITHUB_SHA: 'b'.repeat(40) },
@@ -158,6 +170,74 @@ test('main 보호가 없거나 다른 소스·실행·실패 CI만 있으면 운
   for (const change of [{ head_sha: 'b'.repeat(40) }, { head_branch: 'feature' }, { event: 'pull_request' }, { conclusion: 'failure' }, { status: 'in_progress' }]) {
     await assert.rejects(assertPwaReleaseSource({ ...options, fetchImpl: fetchFixture({ runs: [{ ...ci, ...change }] }) }), /같은 커밋의 main/);
   }
+});
+
+test('태그와 CI가 유효해도 원격 main이 바뀌거나 조회가 실패하면 중단한다', async () => {
+  const { options, fetchFixture } = await pwaSourceFixture();
+  await assertPwaReleaseSource(options);
+  await assert.rejects(assertPwaReleaseSource({ ...options, fetchImpl: fetchFixture({ head: 'b'.repeat(40) }) }), /최신 커밋/);
+  const fetchImpl = url => url.endsWith('/git/ref/heads/main') ? new Response(null, { status: 503 }) : options.fetchImpl(url);
+  await assert.rejects(assertPwaReleaseSource({ ...options, fetchImpl }), /최신 main 조회에 실패/);
+});
+
+test('강사앱은 실제 운영 커밋의 후손이면서 버전 숫자가 증가해야 한다', async () => {
+  const { options, fetchFixture, requests, sha } = await pwaSourceFixture();
+  const previous = { id: '11111111-1111-1111-1111-111111111111', commit: 'b'.repeat(40) };
+  const git = args => assert.deepEqual(args, ['merge-base', '--is-ancestor', previous.commit, sha]);
+  const check = change => assertPwaAdvance({ ...options, previous, git, ...change });
+  await check();
+  assert.equal(requests[0].searchParams.get('ref'), previous.commit);
+  for (const live of ['1.1.999', '0.99.99']) await check({ fetchImpl: fetchFixture({ live }) });
+  for (const live of ['1.2.3', '1.2.10', '1.10.0', '2.0.0', 'not-a-version']) {
+    await assert.rejects(check({ fetchImpl: fetchFixture({ live }) }), /높은 버전|태그는/);
+  }
+  await assert.rejects(check({ previous: { ...previous, commit: sha } }), /이미 운영/);
+  await assert.rejects(check({ previous: { ...previous, commit: null } }), /커밋을 확인/);
+  await assert.rejects(check({ git: () => { throw new Error('unrelated'); } }), /후속 커밋/);
+  await assert.rejects(check({ fetchImpl: async () => new Response(null, { status: 404 }) }), /운영 PWA 버전 조회/);
+});
+
+test('강사앱 배포 단계만 재실행하거나 승인 이후 운영·후보 버전이 변경되면 중단한다', async () => {
+  const { options, sha } = await pwaSourceFixture();
+  const previous = { id: '11111111-1111-1111-1111-111111111111', commit: 'b'.repeat(40) };
+  const prepared = { commit: sha, version: '1.2.3' };
+  const env = { ...options.env, EXPECTED_PWA_DEPLOYMENT: previous.id };
+  const check = change => assertPwaAdvance({ ...options, previous, prepared, env, ...change });
+  await check();
+  await assert.rejects(check({ env: { ...env, GITHUB_RUN_ATTEMPT: '2' } }), /과거 실행/);
+  await assert.rejects(check({ env: { ...env, EXPECTED_PWA_DEPLOYMENT: 'other' } }), /운영 버전/);
+  await assert.rejects(check({ prepared: { ...prepared, commit: 'c'.repeat(40) } }), /배포 태그/);
+  await assert.rejects(check({ prepared: { ...prepared, version: '1.2.2' } }), /배포 태그/);
+});
+
+test('학생앱 공급은 최신 main의 최초 수동 실행만 허용하며 업로드 전에 원격 상태를 다시 검사한다', async () => {
+  const { options, fetchFixture } = await pwaSourceFixture();
+  const env = {
+    ...options.env, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_TYPE: 'branch', GITHUB_REF: 'refs/heads/main',
+    GITHUB_WORKFLOW_REF: `${options.env.GITHUB_REPOSITORY}/.github/workflows/build-student-artifact.yml@refs/heads/main`,
+  };
+  const check = change => assertStudentSource({ ...options, env, ...change });
+  await check();
+  await assert.rejects(check({ fetchImpl: fetchFixture({ head: 'b'.repeat(40) }) }), /최신 커밋/);
+  await assert.rejects(check({ git: () => 'b'.repeat(40) }), /체크아웃/);
+  for (const patch of [{ GITHUB_EVENT_NAME: 'push' }, { GITHUB_RUN_ATTEMPT: '2' }, { GITHUB_REF_TYPE: 'tag' },
+    { GITHUB_REF: 'refs/heads/test', GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF.replace('/main', '/test') }]) {
+    await assert.rejects(check({ env: { ...env, ...patch } }));
+  }
+});
+
+test('이전 경로는 업로드가 없고 새 워크플로의 승인은 보관·배포 직전에 반복된다', async () => {
+  const workflow = file => readFile(new URL('../.github/workflows/' + file + '.yml', import.meta.url), 'utf8');
+  const retired = await workflow('deploy-pwa');
+  assert.doesNotMatch(retired, /secrets\.|pages deploy|push:|environment:|uses:/);
+  assert.match(retired, /exit 1/);
+  const release = await workflow('deploy-pwa-protected');
+  assert.match(release, /release-pwa-source\.mjs baseline[\s\S]+pages-release\.mjs prepare pwa[\s\S]+release-pwa-source\.mjs publish[\s\S]+pages deploy pwa\/dist --project-name=tiantian-chinese /);
+  assert.equal(release.match(/pages deploy /g)?.length, 1);
+  assert.match(release, /EXPECTED_PWA_DEPLOYMENT: .*steps\.baseline\.outputs\.deployment/);
+  const student = await workflow('build-student-artifact');
+  assert.match(student, /release-pwa-source\.mjs student[\s\S]+student-release-artifact\.mjs pwa[\s\S]+release-pwa-source\.mjs student[\s\S]+upload-artifact@/);
+  assert.doesNotMatch(student, /pages deploy|CLOUDFLARE_API_TOKEN/);
 });
 
 test('Worker 공유 analytics 소스도 검사 지문에 포함한다', async () => {

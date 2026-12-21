@@ -15,11 +15,18 @@ jobs:
       VITE_PANDA_SERVER_PERSISTENCE: 'false'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: pwa/package-lock.json
+      - name: 최초 실행과 최신 main 확인
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node 02_devtools/release-pwa-source.mjs student
       - name: 로컬 환경 설정 차단
         shell: bash
         run: |
@@ -58,6 +65,10 @@ jobs:
         working-directory: pwa
       - name: 파일 해시와 출처 기록
         run: node 02_devtools/student-release-artifact.mjs pwa/dist-student .tmp_qa/student-release
+      - name: 보관 직전 학생앱 main 재확인
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node 02_devtools/release-pwa-source.mjs student
       - name: 독립 사이트에 전달할 학생앱 보관
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

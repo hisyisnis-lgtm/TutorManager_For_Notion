@@ -14,6 +14,9 @@ on:
       - '02_devtools/public-price-check.test.mjs'
       - '02_devtools/release-asset-policy.json'
       - '.github/workflows/deploy-pwa.yml'
+      - '.github/workflows/deploy-pwa-protected.yml'
+      - '.github/workflows/build-student-artifact.yml'
+      - '02_devtools/student-release-artifact*.mjs'
       - '02_devtools/design-audit.mjs'
       - '.github/workflows/ci-pwa-build.yml'
   pull_request:
@@ -29,6 +32,9 @@ on:
       - '02_devtools/public-price-check.test.mjs'
       - '02_devtools/release-asset-policy.json'
       - '.github/workflows/deploy-pwa.yml'
+      - '.github/workflows/deploy-pwa-protected.yml'
+      - '.github/workflows/build-student-artifact.yml'
+      - '02_devtools/student-release-artifact*.mjs'
       - '02_devtools/design-audit.mjs'
       - '.github/workflows/ci-pwa-build.yml'
   workflow_dispatch:

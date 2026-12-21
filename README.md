@@ -4,6 +4,12 @@
 
 ---
 
+## 앱 운영 배포
+
+- 강사앱은 최신 `main`에서 PWA CI 통과 후 현재 운영보다 높은 버전의 새 보호 태그 `vX.Y.Z`를 사용한다. `.github/workflows/deploy-pwa-protected.yml`은 해당 태그의 최초 실행만 허용하고 직전 운영 커밋과 버전, 변경 여부를 배포 직전에 다시 검사한다.
+- 학생앱은 최신 `main`에서 `build-student-artifact.yml`을 수동 실행한다. 이 작업은 후보만 보관한다. 홈페이지 저장소 HanulWebsite의 **Protected Pages release**에서 `student`를 선택하고 후보의 소스 SHA와 실행 번호를 입력한다. 해당 커밋이 여전히 앱의 최신 main이어야 한다.
+- 과거 배포 경로 `deploy-pwa.yml`은 비활성 상태로 유지한다. 이전 실행은 재사용하지 않는다. 검사 실패 후에는 원인을 해결하고 최신 소스로 새 검사를 시작한다.
+
 ## 노션 연동 정보
 
 | 항목 | 값 |
