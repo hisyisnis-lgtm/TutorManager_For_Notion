@@ -426,8 +426,33 @@ describe('one payment for an immutable multi-product order', () => {
     const refund = await send('/admin/shop-orders/' + order.order.id + '/refund', { method: 'POST', admin: true,
       body: { amount: order.order.amount, reason: '혼합 상품 전체 주문 환불', idempotencyKey: crypto.randomUUID() } }); expect(refund.status).toBe(200);
     for (const item of files) expect((await send('/shop-orders/' + order.order.id + '/download?item=' + item.id, { session })).status).toBe(403);
-    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(first.id).stock).toBe(3);
+    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(first.id).stock).toBe(5);
+    expect(dbOrder(order)).toMatchObject({ stock_state: 'released', shipping_status: 'cancelled' });
     expect((await refund.json()).order.items.every(item => !item.canDownload)).toBe(true);
+  });
+  it('releases every physical line once after a lost cancellation response when callback and administrator reads overlap', async () => {
+    const session = await member(), { first, second } = await selections();
+    const order = await created(session, [wanted(first, 2), wanted(second, 3)]), path = `/admin/shop-orders/${order.order.id}`;
+    const stocks = () => [first, second].map(item => local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(item.id).stock);
+    await paid(session, order);
+    expect((await send(`${path}/shipment`, { method: 'PUT', admin: true, body: { status: 'processing', version: 1 } })).status).toBe(200);
+    const body = { amount: order.order.amount, reason: '합성 묶음 전액 취소', idempotencyKey: crypto.randomUUID() };
+    const refund = () => send(`${path}/refund`, { method: 'POST', admin: true, body });
+    loseCancel = true;
+    expect((await refund()).status).toBe(200);
+    expect(local.sqlite.prepare('SELECT state FROM site_shop_refunds').get().state).toBe('unknown');
+    expect(dbOrder(order)).toMatchObject({ status: 'paid', stock_state: 'committed', shipping_status: 'processing' });
+    expect(stocks()).toEqual([3, 2]);
+    const notify = () => callback(order, { apprState: 'C' }), read = () => send(path, { admin: true });
+    const results = await Promise.all([read(), read(), notify(), notify()]);
+    expect(results.map(result => result.status)).toEqual([200, 200, 200, 200]);
+    expect(dbOrder(order)).toMatchObject({ status: 'refunded', stock_state: 'released', shipping_status: 'cancelled' });
+    expect(stocks()).toEqual([5, 5]);
+    expect(local.sqlite.prepare('SELECT state FROM site_shop_refunds').get().state).toBe('completed');
+    expect((await (await read()).json()).reconciliationStatus).toBe('confirmed');
+    expect((await refund()).status).toBe(200);
+    expect(stocks()).toEqual([5, 5]);
+    expect(count('/partner/bill/cancel')).toBe(1);
   });
   it('restores every reserved physical line once for an unpaid expired basket', async () => {
     const session = await member(), { first, second } = await selections(), order = await created(session, [wanted(first, 2), wanted(second, 3)]);
@@ -871,7 +896,8 @@ describe('server-authoritative product coupons', () => {
     expect((await send(`/admin/shop-orders/${order.order.id}/refund`, { method: 'POST', admin: true, body: { ...refund, amount: 93000 } })).status).toBe(400);
     const response = await send(`/admin/shop-orders/${order.order.id}/refund`, { method: 'POST', admin: true, body: refund });
     expect(response.status).toBe(200); expect((await response.json()).order).toMatchObject({ amount: 83000, refundedAmount: 83000, itemAmount: 90000, discountAmount: 10000 });
-    expect(redemption(order).state).toBe('used'); expect(local.sqlite.prepare('SELECT stock FROM site_shop_products').get().stock).toBe(3);
+    expect(redemption(order).state).toBe('used'); expect(local.sqlite.prepare('SELECT stock FROM site_shop_products').get().stock).toBe(6);
+    expect(dbOrder(order)).toMatchObject({ stock_state: 'released', shipping_status: 'cancelled' });
     const current = (await (await send(`/admin/coupons/${discount.id}`, { admin: true })).json()).coupon;
     expect(current).toMatchObject({ usedCount: 1, reservedCount: 0 });
   });
@@ -1062,7 +1088,7 @@ describe('Payssam product purchase lifecycle', () => {
     bills.get(dbOrder(order).payssam_bill_id).state='D'; await reconcileSiteShopPayments(env); await reconcileSiteShopPayments(env);
     expect(dbOrder(order)).toMatchObject({status:'expired',stock_state:'released'}); expect(local.sqlite.prepare('SELECT stock FROM site_shop_products').get().stock).toBe(4);
   });
-  it('keeps physical quantity snapshots and committed stock after whole-bill refunds and rejects per-unit refunds', async () => {
+  it('keeps physical quantity snapshots, restores all unshipped units after whole-bill refunds and rejects per-unit refunds', async () => {
     const session=await member(), selected=await product({productType:'physical',stock:4,shippingFee:3000}), order=await started(session,selected,{quantity:2});
     await paid(session,order);
     const body={amount:63000,reason:'수량 포함 합성 주문 전체 환불',idempotencyKey:crypto.randomUUID()};
@@ -1070,7 +1096,8 @@ describe('Payssam product purchase lifecycle', () => {
     expect(count('/partner/bill/cancel')).toBe(0);
     const refunded=await send(`/admin/shop-orders/${order.order.id}/refund`,{method:'POST',admin:true,body}); expect(refunded.status).toBe(200);
     expect((await refunded.json()).order).toMatchObject({quantity:2,unitPrice:30000,itemAmount:60000,shippingFee:3000,amount:63000,refundedAmount:63000,status:'refunded'});
-    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products').get().stock).toBe(2); expect(dbOrder(order).stock_state).toBe('committed'); expect(count('/partner/bill/cancel')).toBe(1);
+    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products').get().stock).toBe(4);
+    expect(dbOrder(order)).toMatchObject({ stock_state: 'released', shipping_status: 'cancelled' }); expect(count('/partner/bill/cancel')).toBe(1);
   });
   it('keeps sales preparing unless contract, merchant, private files and callback pins are ready', async () => {
     const session = await member(); env.SITE_PAYSSAM_CONTRACT_VERIFIED = 'false';
@@ -1379,6 +1406,8 @@ describe('Payssam product purchase lifecycle', () => {
     expect((await send(`/admin/shop-orders/${order.order.id}/shipment`, { method: 'PUT', admin: true, body: shipment })).status).toBe(200);
     expect((await send(`/admin/shop-orders/${order.order.id}/shipment`, { method: 'PUT', admin: true, body: { ...shipment, trackingNumber: 'OTHER' } })).status).toBe(409);
     await send(`/admin/shop-orders/${order.order.id}/refund`, { method: 'POST', admin: true, body: { amount: 30000, reason: '합성 환불 승인', idempotencyKey: crypto.randomUUID() } });
+    expect(dbOrder(order)).toMatchObject({ status: 'refunded', stock_state: 'committed', shipping_status: 'shipped' });
+    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(selected.id).stock).toBe(0);
     const events = local.sqlite.prepare('SELECT actor,action,target,outcome,created_at FROM site_admin_audit').all();
     expect(events.some(event => event.action === 'order.shipment' && event.outcome === 'success')).toBe(true); expect(events.some(event => event.action === 'order.refund')).toBe(true);
     const text = JSON.stringify(events); expect(text).not.toContain('010-'); expect(text).not.toContain('검수로'); expect(text).not.toContain('SYNTHETIC-TRACK'); expect(text).not.toContain(env.SITE_PAYSSAM_API_KEY);

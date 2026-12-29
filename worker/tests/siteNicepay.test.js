@@ -213,6 +213,35 @@ describe('NICEPAY fixed-host Basic API and uncertain results', () => {
     expect(second.pathname).toBe(`/v1/payments/find/${orderId}`); expect(second.searchParams.get('orderDate')).toBe('20261011');
     expect(mockFetch.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true);
   });
+  it('omits the partial amount for a full reversal, using the original TID and a distinct operation ID', async () => {
+    const refundId = 'refund_' + 'a'.repeat(32);
+    mockFetch.mockResolvedValueOnce(Response.json({ resultCode: '0000', status: 'cancelled' }));
+    await cancelNicepay(env, tid, { amount, fullCancel: true, orderId: refundId, reason: '출고 전 전액 환불' });
+    expect(mockFetch).toHaveBeenCalledOnce();
+    const [url, options] = mockFetch.mock.calls[0], body = JSON.parse(options.body);
+    expect(url).toBe(`https://sandbox-api.nicepay.co.kr/v1/payments/${tid}/cancel`);
+    expect(options.method).toBe('POST');
+    expect(body).toEqual({ reason: '출고 전 전액 환불', orderId: refundId, ediDate: expect.any(String),
+      signData: digest(tid + body.ediDate + env.SITE_NICEPAY_SECRET_KEY), returnCharSet: 'utf-8' });
+    await expect(cancelNicepay(env, tid, { amount, fullCancel: 'true', orderId: refundId, reason: '형식 오류' }))
+      .rejects.toMatchObject({ code: 'nicepay_invalid_input' });
+    expect(mockFetch).toHaveBeenCalledOnce();
+  });
+  it.each(['2001', '2211'])('allows cancellation code %s to proceed to transaction lookup only', async resultCode => {
+    mockFetch.mockResolvedValueOnce(Response.json({ resultCode }));
+    await expect(cancelNicepay(env, tid, { amount, fullCancel: true, orderId, reason: '취소' })).resolves.toEqual({ resultCode });
+    expect(mockFetch).toHaveBeenCalledOnce();
+  });
+  it.each([['2033',200,true], ['2028',400,true], ['2017',200,true], ['2013',200,false], ['2015',200,false],
+    ['2033',500,false], ['2023',429,false], ['2001',400,false], ['private',400,false]])
+    ('separates cancellation refusal from ambiguous results for %s HTTP %s', async (resultCode, status, definitive) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      mockFetch.mockResolvedValueOnce(Response.json({ resultCode, resultMsg: 'private refund details' }, { status }));
+      await expect(cancelNicepay(env, tid, { amount, fullCancel: true, orderId, reason: '결제 취소' }))
+        .rejects.toMatchObject({ definitive, unknown: !definitive });
+      expect(warn).toHaveBeenCalledWith('[site-shop] NICEPAY cancellation response', status, resultCode === 'private' ? null : resultCode);
+      expect(mockFetch).toHaveBeenCalledOnce();
+    });
   it('uses explicit refund amount/operation reference and documented netcancel URI; no automatic retries', async () => {
     mockFetch.mockImplementation(() => Response.json(payment()));
     const refundId = `refund_${'f'.repeat(32)}`;

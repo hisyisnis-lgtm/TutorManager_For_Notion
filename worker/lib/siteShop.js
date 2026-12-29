@@ -884,6 +884,41 @@ async function recordEvidence(env, row, data) {
   return applyNicepayProof(env, row, proof);
 }
 
+// Both providers reach this point only with verified, cumulative payment evidence.
+// D1 serializes the payment update, inventory credit and refund receipt in one batch.
+async function savePaymentProof(db, row, proof, at, payment) {
+  const statements = [payment];
+  const restore = proof.refundedAmount === row.amount && row.product_type === 'physical'
+    && row.status !== 'refunded' && ['pending', 'processing'].includes(row.shipping_status) && !row.shipped_at;
+  if (restore) {
+    // Check the current order inside the transaction as well: a shipment or a
+    // second delivery of the same evidence may have won the race. The bundle
+    // header is not a line item, even when its slug matches the first book.
+    const bundle = JSON.parse(row.snapshot).purchaseType === 'bundle';
+    const lines = bundle
+      ? "SELECT product_slug,quantity FROM site_shop_order_items WHERE order_id=?1 AND product_type='physical'"
+      : `SELECT product_slug,CASE WHEN json_type(snapshot,'$.quantity')='integer' AND json_extract(snapshot,'$.quantity') BETWEEN 1 AND 99
+          THEN json_extract(snapshot,'$.quantity') ELSE 1 END AS quantity FROM site_shop_orders WHERE id=?1`;
+    statements.push(
+      db.prepare(`UPDATE site_shop_products AS p SET stock=COALESCE(p.stock,0)+i.quantity,version=p.version+1,updated_at=?2
+        FROM (${lines}) AS i WHERE changes()=1 AND p.slug=i.product_slug AND p.product_type='physical'
+          AND EXISTS (SELECT 1 FROM site_shop_orders WHERE id=?1 AND status='refunded' AND approved_at IS NOT NULL
+            AND refunded_amount=amount AND stock_state='committed' AND shipping_status='cancelled' AND shipped_at IS NULL)`)
+        .bind(row.id, at),
+      db.prepare(`UPDATE site_shop_orders SET stock_state='released',admin_version=admin_version+1
+        WHERE id=?1 AND changes()>0 AND stock_state='committed' RETURNING *`).bind(row.id));
+  }
+  statements.push(db.prepare(`UPDATE site_shop_refunds SET state='completed',version=version+1,approved_at=COALESCE(approved_at,?2),
+    lease_token=NULL,lease_until=NULL,updated_at=?2 WHERE order_id=?1 AND state IN ('approving','unknown') AND expected_refunded_amount=?3
+    AND EXISTS(SELECT 1 FROM site_shop_orders WHERE id=?1 AND approved_at IS NOT NULL AND refunded_amount=?3)`)
+    .bind(row.id, at, proof.refundedAmount));
+  const results = await db.batch(statements);
+  const saved = (restore && results[2].results[0]) || results[0].results[0];
+  if (!saved) throw new Error(row.payment_provider === 'payssam' ? 'shop_payssam_evidence_regression' : 'shop_evidence_regression');
+  await markCouponUsed(db, saved.id, at);
+  return saved;
+}
+
 async function applyNicepayProof(env, row, proof) {
   const db = env.GAME_DB, at = now();
   if (!['paid', 'partially_refunded', 'refunded'].includes(proof.status)) {
@@ -895,18 +930,13 @@ async function applyNicepayProof(env, row, proof) {
   }
   if (!proof.approvedAt || !Number.isFinite(Date.parse(proof.approvedAt))) throw new Error('shop_approval_date_missing');
   const evidenceHash = await hash(env, 'payment-evidence', JSON.stringify(proof));
-  const saved = await db.prepare(`UPDATE site_shop_orders SET status=CASE WHEN ?3=amount THEN 'refunded' WHEN ?3>0 THEN 'partially_refunded' ELSE 'paid' END,
+  const payment = db.prepare(`UPDATE site_shop_orders SET status=CASE WHEN ?3=amount THEN 'refunded' WHEN ?3>0 THEN 'partially_refunded' ELSE 'paid' END,
     tid=COALESCE(tid,?2),approved_at=COALESCE(approved_at,?4),refunded_amount=?3,payment_method=?5,last_evidence_hash=?6,
     stock_state=CASE WHEN stock_state='reserved' THEN 'committed' ELSE stock_state END,
     shipping_status=CASE WHEN ?3=amount AND shipping_status IN ('pending','processing') THEN 'cancelled' ELSE shipping_status END,
     lease_token=NULL,lease_until=NULL,updated_at=?7 WHERE id=?1 AND refunded_amount<=?3 AND (tid IS NULL OR tid=?2) RETURNING *`)
-    .bind(row.id, proof.tid, proof.refundedAmount, new Date(proof.approvedAt).toISOString(), proof.method || 'card', evidenceHash, at).first();
-  if (!saved) throw new Error('shop_evidence_regression');
-  await markCouponUsed(db, saved.id, at);
-  await db.prepare(`UPDATE site_shop_refunds SET state='completed',version=version+1,approved_at=COALESCE(approved_at,?2),lease_token=NULL,lease_until=NULL,updated_at=?2
-    WHERE order_id=?1 AND state IN ('approving','unknown') AND expected_refunded_amount=?3`)
-    .bind(row.id, at, proof.refundedAmount).run();
-  return saved;
+    .bind(row.id, proof.tid, proof.refundedAmount, new Date(proof.approvedAt).toISOString(), proof.method || 'card', evidenceHash, at);
+  return savePaymentProof(db, row, proof, at, payment);
 }
 
 async function reconcileOrder(env, row) {
@@ -944,18 +974,15 @@ async function recordPayssamEvidence(env, row, data) {
     throw new Error('shop_payssam_approval_unproven');
   }
   const evidenceHash = await hash(env, 'payssam-evidence', JSON.stringify(proof));
-  const saved = await db.prepare(`UPDATE site_shop_orders SET status=CASE WHEN ?2=amount THEN 'refunded' ELSE 'paid' END,
+  const payment = db.prepare(`UPDATE site_shop_orders SET status=CASE WHEN ?2=amount THEN 'refunded' ELSE 'paid' END,
     approved_at=COALESCE(approved_at,?3),refunded_amount=?2,payment_method=?4,last_evidence_hash=?5,
     stock_state=CASE WHEN stock_state='reserved' THEN 'committed' ELSE stock_state END,
     shipping_status=CASE WHEN ?2=amount AND shipping_status IN ('pending','processing') THEN 'cancelled' ELSE shipping_status END,
     payssam_payment_url=NULL,payssam_approval_number=COALESCE(payssam_approval_number,?7),lease_token=NULL,lease_until=NULL,updated_at=?6
-    WHERE id=?1 AND refunded_amount<=?2 AND stock_state!='released' RETURNING *`)
-    .bind(row.id, proof.refundedAmount, new Date(proof.approvedAt).toISOString(), proof.method || null, evidenceHash, at, proof.approvalNumber).first();
-  if (!saved) throw new Error('shop_payssam_evidence_regression');
-  await markCouponUsed(db, saved.id, at);
-  await db.prepare(`UPDATE site_shop_refunds SET state='completed',version=version+1,approved_at=COALESCE(approved_at,?2),lease_token=NULL,lease_until=NULL,updated_at=?2
-    WHERE order_id=?1 AND state IN ('approving','unknown') AND expected_refunded_amount=?3`).bind(row.id, at, proof.refundedAmount).run();
-  return saved;
+    WHERE id=?1 AND refunded_amount<=?2
+      AND (stock_state!='released' OR (status='refunded' AND refunded_amount=amount AND ?2=amount)) RETURNING *`)
+    .bind(row.id, proof.refundedAmount, new Date(proof.approvedAt).toISOString(), proof.method || null, evidenceHash, at, proof.approvalNumber);
+  return savePaymentProof(db, row, proof, at, payment);
 }
 
 async function reconcilePayssamOrder(env, row) {
@@ -1235,14 +1262,17 @@ async function adminRefund(request, env, id) {
   const lease = crypto.randomUUID();
   const claim = await db.prepare(`UPDATE site_shop_refunds SET state='approving',version=version+1,approved_amount=?2,approved_reason=?3,
     expected_refunded_amount=?4,lease_token=?5,lease_until=?6,updated_at=?7,admin_idempotency_hash=COALESCE(admin_idempotency_hash,?8)
-    WHERE id=?1 AND state='pending' RETURNING *`)
+    WHERE id=?1 AND state='pending'
+      AND EXISTS(SELECT 1 FROM site_shop_orders o WHERE o.id=site_shop_refunds.order_id AND o.approved_at IS NOT NULL
+        AND o.status IN ('paid','partially_refunded') AND o.refunded_amount=?4-?2 AND o.amount>=?4) RETURNING *`)
     .bind(refund.id, input.amount, input.reason, row.refunded_amount + input.amount, lease, unix() + 30, now(), retryHash).first();
   if (!claim) return fail(409, '환불 결과를 확인 중입니다.');
   let cancelAccepted = false;
   try {
     if (isPayssam) await payssam.cancelPayssamBill(env, row.payssam_bill_id,
       { amount: claim.approved_amount, originalAmount: row.amount, reason: claim.approved_reason.slice(0, 20) });
-    else await nicepay.cancelNicepay(env, row.tid, { amount: claim.approved_amount, reason: claim.approved_reason, orderId: claim.cancel_order_id });
+    else await nicepay.cancelNicepay(env, row.tid, { amount: claim.approved_amount, reason: claim.approved_reason,
+      orderId: claim.cancel_order_id, fullCancel: row.refunded_amount === 0 && claim.approved_amount === row.amount });
     cancelAccepted = true;
     row = await reconcileOrder(env, row);
     if (row.refunded_amount !== claim.expected_refunded_amount) throw new Error('shop_refund_result_unknown');

@@ -594,7 +594,7 @@ describe('server-selected new NICEPAY product purchases', () => {
     expect(pg.calls.filter(call => call.action === 'cancel')).toHaveLength(1);
     expect(stored(order)).toMatchObject({ status: 'partially_refunded', refunded_amount: 4000 });
   });
-  it('creates and pays an immutable mixed bundle through the same NICE checkout with one stock reservation', async () => {
+  it('keeps mixed bundle stock committed on partial cancellation and restores only physical lines once on full cancellation', async () => {
     env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; const owner = await member();
     const digital = await product(), physical = await product({ slug: 'nice-physical-bundle', productType: 'physical', price: 7000, shippingFee: 3000, stock: 3 });
     const items = [{ productId: digital.id, quantity: 1 }, { productId: physical.id, quantity: 2 }];
@@ -614,6 +614,77 @@ describe('server-selected new NICEPAY product purchases', () => {
     expect(local.sqlite.prepare('SELECT COUNT(*) AS n FROM site_shop_order_items WHERE order_id=?').get(row.id).n).toBe(2);
     const approved = await paid(owner, order); expect(approved.order.status).toBe('paid');
     expect(pg.calls.filter(call => call.action === 'approve')).toHaveLength(1);
+    const partial = await send(`/admin/shop-orders/${row.id}/refund`, { method: 'POST', admin: true,
+      body: { amount: 4000, reason: '합성 묶음 일부 환불', idempotencyKey: crypto.randomUUID() } });
+    expect(partial.status).toBe(200);
+    expect(pg.calls.find(call => call.action === 'cancel')).toMatchObject({ amount: 4000, fullCancel: false });
+    expect(stored(order)).toMatchObject({ status: 'partially_refunded', stock_state: 'committed', shipping_status: 'pending' });
+    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(physical.id).stock).toBe(1);
+    const tid = approved.fields.tid, previous = pg.payments.get(tid);
+    const final = { tid: 'synthetic-bundle-cancel', amount: row.amount - 4000, cancelledAt: '2026-10-11T03:00:00.000Z' };
+    pg.payments.set(tid, { ...previous, status: 'refunded', refundedAmount: row.amount, cancellations: [...previous.cancellations, final] });
+    const notify = () => send('/webhooks/nicepay', { method: 'POST',
+      body: { orderId: row.pg_order_id, tid, status: 'cancelled', cancelledTid: final.tid } });
+    expect((await notify()).status).toBe(200);
+    expect(stored(order)).toMatchObject({ status: 'refunded', stock_state: 'released', shipping_status: 'cancelled' });
+    expect((await notify()).status).toBe(200);
+    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(physical.id).stock).toBe(3);
+  });
+  it.each([[0], [4000]])('restores a notebook only after the full balance is verified with %i already refunded', async prior => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const owner = await member(), selected = await product({ productType: 'physical', price: 7000, shippingFee: 3000, stock: 30 });
+    const order = await fresh(owner, selected), { fields } = await paid(owner, order);
+    const stock = () => local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(selected.id).stock;
+    const refund = amount => send(`/admin/shop-orders/${order.order.id}/refund`, { method: 'POST', admin: true,
+      body: { amount, reason: '합성 예문노트 환불', idempotencyKey: crypto.randomUUID() } });
+    if (prior) expect((await refund(prior)).status).toBe(200);
+    expect(stock()).toBe(29);
+    const response = await refund(10000 - prior);
+    expect(response.status).toBe(200);
+    expect((await response.json()).order).toMatchObject({ status: 'refunded', refundedAmount: 10000, shipping: { status: 'cancelled' } });
+    expect(pg.calls.filter(c => c.action === 'cancel').at(-1)).toMatchObject({ tid: fields.tid, amount: 10000 - prior, fullCancel: !prior });
+    expect(pg.calls.at(-1)).toMatchObject({ action: 'get', tid: fields.tid });
+    expect(stored(order).stock_state).toBe('released');
+    expect(stock()).toBe(30);
+  });
+  it('does not send a cancellation if the confirmed balance changed before the refund claim', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const owner = await member(), order = await fresh(owner, await product());
+    await paid(owner, order);
+    local.sqlite.exec(`CREATE TRIGGER competing_refund AFTER INSERT ON site_shop_refunds BEGIN
+      UPDATE site_shop_orders SET status='partially_refunded',refunded_amount=1000 WHERE id=NEW.order_id;
+    END`);
+    const response = await send(`/admin/shop-orders/${order.order.id}/refund`, { method: 'POST', admin: true,
+      body: { amount: order.order.amount, reason: '동시 환불 검수', idempotencyKey: crypto.randomUUID() } });
+    expect(response.status).toBe(409);
+    expect(pg.calls.some(c => c.action === 'cancel')).toBe(false);
+  });
+  it('restores the exact unshipped quantity once after a lost full cancellation response and concurrent evidence reads', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const owner = await member(), selected = await product({ productType: 'physical', price: 7000, shippingFee: 3000, stock: 5 });
+    const order = await fresh(owner, selected, { quantity: 2 }), approved = await paid(owner, order);
+    const path = `/admin/shop-orders/${order.order.id}`, stock = () => local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(selected.id).stock;
+    expect((await send(`${path}/shipment`, { method: 'PUT', admin: true, body: { status: 'processing', version: 1 } })).status).toBe(200);
+    const body = { amount: 17000, reason: '합성 출고 전 전액 취소', idempotencyKey: crypto.randomUUID() };
+    const refund = () => send(`${path}/refund`, { method: 'POST', admin: true, body });
+    pg.loseCancel = true;
+    expect((await refund()).status).toBe(200);
+    expect(pg.calls.find(call => call.action === 'cancel')).toMatchObject({ amount: 17000, fullCancel: true });
+    expect(local.sqlite.prepare('SELECT state FROM site_shop_refunds').get().state).toBe('unknown');
+    expect(stored(order)).toMatchObject({ status: 'paid', stock_state: 'committed', shipping_status: 'processing' });
+    expect(stock()).toBe(3);
+    const notify = () => send('/webhooks/nicepay', { method: 'POST',
+      body: { orderId: order.checkout.orderId, tid: approved.fields.tid, status: 'cancelled' } });
+    const read = () => send(path, { admin: true });
+    const results = await Promise.all([read(), read(), notify(), notify()]);
+    expect(results.map(result => result.status)).toEqual([200, 200, 200, 200]);
+    expect(stored(order)).toMatchObject({ status: 'refunded', refunded_amount: 17000, stock_state: 'released', shipping_status: 'cancelled' });
+    expect(local.sqlite.prepare('SELECT state FROM site_shop_refunds').get().state).toBe('completed');
+    expect(stock()).toBe(5);
+    expect((await (await read()).json()).reconciliationStatus).toBe('confirmed');
+    expect((await refund()).status).toBe(200);
+    expect(stock()).toBe(5);
+    expect(pg.calls.filter(call => call.action === 'cancel')).toHaveLength(1);
   });
   it('withholds proofs after environment changes or pending authentication and releases expired physical stock', async () => {
     env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; const owner = await member();
@@ -953,6 +1024,12 @@ describe('independent product shop', () => {
     expect((await send(`/admin/shop-orders/${order.order.id}/shipment`, { method: 'PUT', admin: true, body: { status: 'pending', version: 2 } })).status).toBe(409);
     const detail = await (await send(`/shop-orders/${order.order.id}`, { session })).json(); expect(detail.order.shippingAddress.recipientName).toBe('합성 수령인');
     expect((await (await send('/shop-orders', { session })).json()).orders[0]).not.toHaveProperty('shippingAddress');
+    const refund = await send(`/admin/shop-orders/${order.order.id}/refund`, { method: 'POST', admin: true,
+      body: { amount: order.order.amount, reason: '합성 출고 후 환불', idempotencyKey: crypto.randomUUID() } });
+    expect(refund.status).toBe(200);
+    expect(local.sqlite.prepare('SELECT status,stock_state,shipping_status FROM site_shop_orders').get())
+      .toMatchObject({ status: 'refunded', stock_state: 'committed', shipping_status: 'shipped' });
+    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products').get().stock).toBe(0);
   });
   it('keeps paid purchase history available after sales are disabled and leaves unrelated routes alone', async () => {
     const session = await member(), order = await started(session, await product()); await paid(session, order);

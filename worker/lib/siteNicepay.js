@@ -150,6 +150,10 @@ const REJECTED = new Set(['A101','A113','A114','A115','A116','A117','A122','A123
   'U100','U104','U105','U108','U109','U110','U119','U120','U123','U124','U125','U127','U128',
   'U129','U130','U131','U132','U304','U308','U311','U312','U313','U315','U316','U318',
   '3011','3021','3022','3023','3024','3041','3091','3095','1534']);
+// These codes explicitly reject a cancellation. Already-cancelled or duplicate
+// requests (2013/2015) still need a signed lookup, never another cancellation.
+const CANCEL_REJECTED = new Set(['2010','2011','2014','2016','2017','2018','2019','2023','2024','2025',
+  '2026','2027','2028','2029','2030','2031','2032','2033','2052']);
 async function requestNicepay(env, method, path, body) {
   const config = configured(env);
   try {
@@ -162,9 +166,14 @@ async function requestNicepay(env, method, path, body) {
       await response.body?.cancel(); throw new NicepayError('nicepay_redirect_blocked');
     }
     const data = await boundedJson(response);
-    if (!response.ok || data.resultCode !== '0000') {
+    const cancel = method === 'POST' && path.endsWith('/cancel');
+    // Even a provider success here only allows the caller to query the original TID.
+    const accepted = data.resultCode === '0000' || (cancel && ['2001','2211'].includes(data.resultCode));
+    if (!response.ok || !accepted) {
+      const code = typeof data.resultCode === 'string' && /^[A-Z0-9]{4}$/.test(data.resultCode) ? data.resultCode : null;
+      if (cancel) console.warn('[site-shop] NICEPAY cancellation response', response.status, code);
       const definitive = response.status < 500 && ![408,409,429].includes(response.status)
-        && typeof data.resultCode === 'string' && REJECTED.has(data.resultCode);
+        && (REJECTED.has(code) || (cancel && CANCEL_REJECTED.has(code)));
       throw new NicepayError('nicepay_request_failed', { definitive, status: definitive ? 400 : 503 });
     }
     return data;
@@ -193,10 +202,12 @@ export async function getNicepayPaymentByOrder(env, orderId, orderDate) {
       .toISOString().slice(0,10).replace(/-/g, '') !== orderDate) throw invalid();
   return requestNicepay(env, 'GET', `/v1/payments/find/${orderId}?${new URLSearchParams({ orderDate })}`);
 }
-export async function cancelNicepay(env, tid, { amount, orderId, reason }) {
+export async function cancelNicepay(env, tid, { amount, orderId, reason, fullCancel = false }) {
   configured(env); checkedId(tid, TID); checkedId(orderId); checkedAmount(amount);
+  if (typeof fullCancel !== 'boolean') throw invalid();
+  // NICEPAY defines cancelAmt as a partial cancellation. Omit it for an original full reversal.
   const ediDate = new Date().toISOString();
-  return requestNicepay(env, 'POST', `/v1/payments/${tid}/cancel`, { cancelAmt: amount,
+  return requestNicepay(env, 'POST', `/v1/payments/${tid}/cancel`, { ...(fullCancel ? {} : { cancelAmt: amount }),
     orderId, reason: limitedText(reason, 100), ediDate,
     signData: await sha256(`${tid}${ediDate}${env.SITE_NICEPAY_SECRET_KEY}`), returnCharSet: 'utf-8' });
 }
