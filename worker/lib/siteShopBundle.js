@@ -118,7 +118,7 @@ export async function createBundleOrder(env, member, input, helpers) {
     discountAmount: result.quote.discountAmount, shippingBreakdown: result.shipping, items: privateItems,
     customerName: input.customerName, customerPhone: input.customerPhone, shipping: input.shipping || null,
     termsAcceptedAt: at, termsVersion: 'bundle-v1', refundPolicy: '상품별 구매 당시 환불 정책을 적용합니다.', deliveryPolicy: '상품별 구매 당시 제공·배송 정책을 적용합니다.',
-    ...(payment.provider === 'nicepay' ? { nicepayCheckoutVersion: 1 } : {}) };
+    ...(payment.provider === 'nicepay' ? { nicepayCheckoutVersion: 2 } : {}) };
   const guard = privateItems.map(item => ({ productId: item.productId, productType: item.productType, version: item.productVersion, quantity: item.quantity,
     couponId: item.coupon?.id || null, couponVersion: item.couponVersion }));
   const guardJson = JSON.stringify(guard), itemsJson = JSON.stringify(privateItems);

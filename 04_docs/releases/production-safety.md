@@ -6,6 +6,8 @@
 
 Wrangler 4.172.1의 dry-run 번들, 당시 보관한 번들, Cloudflare가 제공한 실제 운영 버전의 주 모듈이 모두 일치했다. SHA-256은 `bba9dfcb44b7eb99cff6932781a86665709500e644e750af365f32aed0aaf76d`이다. 이 근거로 `02_devtools/worker-release-baselines.json`에 해당 버전과 공급자 ETag를 등록했다. 실제 Worker 코드, 데이터, 스케줄, 바인딩은 전환하지 않았다.
 
+2026년 12월 29일 NICEPAY 결제 접근 범위를 조정한 운영 버전 `bcb3022b-d69e-46c3-99af-4e04c3509935`의 소스를 `18cdf63c601f89b34cbb897db7b9b94ddec456c8`에 복원했다. 직전 main에서 결제 접근 제어 두 파일과 통합 테스트만 변경했다. Wrangler 4.172.1 dry-run 출력의 로컬 의존성 경로 주석을 운영 빌드와 같은 경로로 맞춘 뒤 보관본 및 Cloudflare 주 모듈과 대조했다. 세 파일의 SHA-256은 모두 `8d4da262d2b6d3ee8f50111f97495c1f13508367dded49d1a3696c9e641bbf48`였다. 운영 바인딩 64개와 비로그인 구매 제한을 확인했다.
+
 ## 검사와 실패 알림
 
 - `ci-pwa-build.yml`은 전체 앱 테스트와 린트·감사 후 강사·학생 빌드 결과를 별도 Chrome 프로필로 검사한다. 실제 배포 경로도 각자의 조립본으로 다시 확인한다. 루트에서 `npm ci --prefix .github/browser --ignore-scripts --no-bin-links` 후 `node 02_devtools/app-preview.mjs pwa` 또는 `node 02_devtools/app-preview.mjs student`를 실행한다. pwa/dist 또는 pwa/dist-student 및 Chrome이 필요하다. `--evidence`를 추가하면 로컬 검수 화면을 남긴다. 원격 요청·서비스 워커 실행을 막은 격리된 시험이다.

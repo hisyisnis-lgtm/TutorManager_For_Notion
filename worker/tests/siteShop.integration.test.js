@@ -15,7 +15,7 @@ vi.mock('../lib/siteNicepay.js', () => ({
   nicepayReady: env => ['test', 'live'].includes(env.SITE_NICEPAY_MODE) && !!env.SITE_NICEPAY_CLIENT_ID && !!env.SITE_NICEPAY_SECRET_KEY,
   nicepayCheckout: (env, fields) => ({ clientId: env.SITE_NICEPAY_CLIENT_ID, method: 'card', ...fields, sdkUrl: 'https://pay.nicepay.co.kr/v1/js/' }),
   verifyNicepayAuth: async (env, fields, expected) => {
-    if (fields.signature !== 'synthetic-verified-signature' || fields.clientId !== env.SITE_NICEPAY_CLIENT_ID
+    if (fields.authResultCode !== '0000' || fields.signature !== 'synthetic-verified-signature' || fields.clientId !== env.SITE_NICEPAY_CLIENT_ID
       || fields.orderId !== expected.orderId || Number(fields.amount) !== expected.amount || fields.mallReserved !== expected.mallReserved) throw new Error('auth_mismatch');
     return { tid: fields.tid, orderId: fields.orderId, amount: Number(fields.amount), mallReserved: fields.mallReserved };
   },
@@ -121,7 +121,7 @@ function authFields(order, overrides = {}) {
   if (!pg.payments.has(tid)) pg.payments.set(tid, { tid, orderId: order.checkout.orderId, amount: order.order.amount, refundedAmount: 0,
     currency: 'KRW', mode: env.SITE_NICEPAY_MODE, status: 'pending', method: 'card', approvedAt: null, cancellations: [] });
   return { authResultCode: '0000', clientId: env.SITE_NICEPAY_CLIENT_ID, tid, orderId: order.checkout.orderId,
-    amount: String(order.order.amount), authToken: 'synthetic-auth-only', signature: 'synthetic-verified-signature',
+    amount: String(order.order.amount), authToken: `test_${order.order.id.replace(/-/g, '')}`, signature: 'synthetic-verified-signature',
     mallReserved: order.checkout.mallReserved, ...overrides };
 }
 async function callback(fields) {
@@ -438,7 +438,7 @@ describe('server-selected new NICEPAY product purchases', () => {
     const order = await fresh(owner, selected), row = stored(order);
     expect(row).toMatchObject({ payment_provider: 'nicepay', pg_environment: 'test', pg_client_id: env.SITE_NICEPAY_CLIENT_ID,
       payssam_bill_id: null, payssam_account_hash: null });
-    expect(JSON.parse(row.snapshot).nicepayCheckoutVersion).toBe(1);
+    expect(JSON.parse(row.snapshot).nicepayCheckoutVersion).toBe(2);
     expect(order.order).toMatchObject({ paymentProvider: 'nicepay', providerOrderId: row.pg_order_id, canResume: true });
     expect(order.checkout).toMatchObject({ provider: 'nicepay', status: 'ready', orderId: row.pg_order_id, amount: row.amount,
       method: 'card', clientId: row.pg_client_id, mallReserved: row.callback_nonce,
@@ -478,11 +478,106 @@ describe('server-selected new NICEPAY product purchases', () => {
     expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(unknown.id).stock).toBe(1);
     expect(local.sqlite.prepare('SELECT COUNT(*) AS n FROM site_shop_orders').get().n).toBe(0);
   });
+  it('captures a new card order once without a pre-approval lookup and commits its reserved stock before redirect', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const owner = await member(), selected = await product({ productType: 'physical', price: 7000, shippingFee: 3000, stock: 2 });
+    const order = await fresh(owner, selected), fields = authFields(order, { isBill: 'N' }), originalKey = stored(order).approval_key;
+    pg.unavailable = true;
+    const result = await callback(fields);
+    expect(result.status).toBe(303);
+    expect(result.headers.get('Location')).toBe(`${ORIGIN}/checkout/?order=${order.order.id}`);
+    expect(pg.calls).toEqual([{ action: 'approve', tid: fields.tid, amount: 10000 }]);
+    const row = stored(order);
+    expect(row).toMatchObject({ status: 'paid', tid: fields.tid, stock_state: 'committed', approved_at: expect.any(String) });
+    expect(row.approval_key).not.toBe(originalKey);
+    expect(row.approval_key).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(row)).not.toContain(fields.authToken);
+    expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(selected.id).stock).toBe(1);
+  });
+  it('keeps the pre-approval lookup for a previously issued v1 checkout', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const owner = await member(), order = await fresh(owner, await product()), fields = authFields(order);
+    local.sqlite.prepare("UPDATE site_shop_orders SET snapshot=json_set(snapshot,'$.nicepayCheckoutVersion',1) WHERE id=?").run(order.order.id);
+    expect((await (await payment(owner, order)).json()).checkout.status).toBe('ready');
+    pg.unavailable = true;
+    expect((await callback(fields)).status).toBe(303);
+    expect(pg.calls).toEqual([{ action: 'get', tid: fields.tid }]);
+    expect(stored(order)).toMatchObject({ status: 'confirming', auth_tid: fields.tid, tid: null });
+    pg.unavailable = false;
+    expect((await callback(fields)).status).toBe(303);
+    expect(pg.calls.some(call => call.action === 'approve')).toBe(false);
+  });
+  it('refuses a previously claimed transaction or authentication token on another new order', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const owner = await member(), selected = await product();
+    const first = await fresh(owner, selected), other = await fresh(owner, selected);
+    const claimed = authFields(first), next = authFields(other);
+    expect((await callback(claimed)).status).toBe(303);
+    expect(stored(first).status).toBe('paid');
+    for (const replay of [{ tid: claimed.tid }, { authToken: claimed.authToken }]) {
+      expect((await callback({ ...next, ...replay })).status).toBe(303);
+      expect(stored(other)).toMatchObject({ status: 'pending', tid: null, auth_tid: null });
+    }
+    expect(pg.calls).toEqual([{ action: 'approve', tid: claimed.tid, amount: first.order.amount }]);
+    expect((await callback(next)).status).toBe(303);
+    expect(stored(other).status).toBe('paid');
+  });
+  it('atomically accepts a shared authentication token on at most one of two simultaneous orders', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const owner = await member(), selected = await product(), a = await fresh(owner, selected), b = await fresh(owner, selected);
+    const first = authFields(a), second = authFields(b, { authToken: first.authToken });
+    const results = await Promise.all([callback(first), callback(second)]);
+    expect(results.map(result => result.status)).toEqual([303, 303]);
+    expect([stored(a).status, stored(b).status].sort()).toEqual(['paid', 'pending']);
+    expect(pg.calls.map(call => call.action)).toEqual(['approve']);
+  });
+  it('keeps transaction IDs from legacy payments and expired authentications unavailable for a new checkout', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const owner = await member(), selected = await product(), previous = await started(owner, selected), order = await fresh(owner, selected);
+    const { tid } = authFields(previous);
+    local.sqlite.prepare("UPDATE site_shop_orders SET status='expired',auth_tid=?,expires_at='2000-01-01T00:00:00.000Z' WHERE id=?")
+      .run(tid, previous.order.id);
+    expect((await callback(authFields(order, { tid }))).status).toBe(303);
+    expect(stored(order)).toMatchObject({ status: 'pending', tid: null, auth_tid: null });
+    const older = await started(owner, selected), paidTid = authFields(older).tid;
+    local.sqlite.prepare("UPDATE site_shop_orders SET status='paid',tid=?,approved_at=? WHERE id=?")
+      .run(paidTid, new Date().toISOString(), older.order.id);
+    expect((await callback(authFields(order, { tid: paidTid }))).status).toBe(303);
+    expect(stored(order)).toMatchObject({ status: 'pending', tid: null, auth_tid: null });
+    expect(pg.calls).toEqual([]);
+  });
+  it('never captures an expired, failed, or previously authenticated v2 order', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const owner = await member(), selected = await product(), expired = await fresh(owner, selected), failed = await fresh(owner, selected);
+    const existing = await fresh(owner, selected), fields = authFields(existing);
+    local.sqlite.prepare("UPDATE site_shop_orders SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=?").run(expired.order.id);
+    local.sqlite.prepare("UPDATE site_shop_orders SET status='failed' WHERE id=?").run(failed.order.id);
+    local.sqlite.prepare("UPDATE site_shop_orders SET status='confirming',auth_tid=? WHERE id=?").run(fields.tid, existing.order.id);
+    for (const order of [expired, failed, existing]) expect((await callback(authFields(order))).status).toBe(303);
+    expect(stored(expired).status).toBe('expired');
+    expect(stored(failed).status).toBe('failed');
+    expect(stored(existing)).toMatchObject({ status: 'confirming', tid: null, auth_tid: fields.tid });
+    expect(pg.calls.filter(call => call.action === 'approve')).toHaveLength(0);
+  });
+  it('does not mark payment complete when approval evidence belongs to a different order', async () => {
+    env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay';
+    const owner = await member(), order = await fresh(owner, await product({ productType: 'physical', stock: 1, shippingFee: 3000 })), fields = authFields(order);
+    pg.payments.get(fields.tid).orderId = 'shop_another_synthetic_order';
+    expect((await callback(fields)).status).toBe(303);
+    expect(stored(order)).toMatchObject({ status: 'confirming', tid: fields.tid, approved_at: null, stock_state: 'reserved' });
+    const detail = await (await send(`/shop-orders/${order.order.id}`, { session: owner })).json();
+    expect(detail.order).toMatchObject({ status: 'confirming', canResume: false, canDownload: false });
+    expect(pg.calls.map(call => call.action)).toEqual(['approve', 'get']);
+  });
   it('validates the new order callback before one approval and preserves webhook and partial-refund idempotency', async () => {
     env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; const owner = await member(), order = await fresh(owner, await product());
     const fields = authFields(order);
     expect((await callback({ ...fields, amount: '1' })).status).toBe(400);
     expect((await callback({ ...fields, mallReserved: 'x'.repeat(43) })).status).toBe(400);
+    expect((await callback({ ...fields, isBill: 'Y' })).status).toBe(400);
+    expect((await callback({ ...fields, authResultCode: 'I002' })).status).toBe(400);
+    expect((await callback({ ...fields, signature: 'forged' })).status).toBe(400);
+    expect(stored(order)).toMatchObject({ status: 'pending', tid: null, auth_tid: null, approved_at: null });
     expect(pg.calls).toHaveLength(0);
     const callbacks = await Promise.all([callback(fields), callback(fields)]);
     expect(callbacks.every(response => response.status === 303)).toBe(true);
@@ -512,7 +607,7 @@ describe('server-selected new NICEPAY product purchases', () => {
     const order = { input, ...(await response.json()) }, row = stored(order);
     expect(order.order).toMatchObject({ paymentProvider: 'nicepay', purchaseType: 'bundle', providerOrderId: row.pg_order_id, amount: 29000 });
     expect(order.checkout).toMatchObject({ provider: 'nicepay', status: 'ready', amount: 29000 });
-    expect(JSON.parse(row.snapshot)).toMatchObject({ nicepayCheckoutVersion: 1, purchaseType: 'bundle' });
+    expect(JSON.parse(row.snapshot)).toMatchObject({ nicepayCheckoutVersion: 2, purchaseType: 'bundle' });
     expect(row.payssam_bill_id).toBeNull();
     const retry = await send('/shop-orders', { method: 'POST', session: owner, body: input }); expect(retry.status).toBe(200);
     expect(local.sqlite.prepare('SELECT stock FROM site_shop_products WHERE slug=?').get(physical.id).stock).toBe(1);
@@ -559,7 +654,7 @@ describe('server-selected new NICEPAY product purchases', () => {
     expect(couponResponse.status).toBe(201); const coupon = (await couponResponse.json()).coupon;
     const order = await fresh(owner, selected, { couponId: coupon.id });
     expect(order.checkout.amount).toBe(10000); expect(stored(order).amount).toBe(10000);
-    expect(JSON.parse(stored(order).snapshot)).toMatchObject({ nicepayCheckoutVersion: 1, discountAmount: 2000 });
+    expect(JSON.parse(stored(order).snapshot)).toMatchObject({ nicepayCheckoutVersion: 2, discountAmount: 2000 });
     const approved = await paid(owner, order); await callback(approved.fields);
     expect(local.sqlite.prepare('SELECT state FROM site_shop_coupon_redemptions WHERE order_id=?').get(order.order.id).state).toBe('used');
     expect(pg.calls.filter(call => call.action === 'approve')).toHaveLength(1);
@@ -568,6 +663,7 @@ describe('server-selected new NICEPAY product purchases', () => {
     env.SITE_SHOP_PAYMENT_PROVIDER = 'nicepay'; const owner = await member(), order = await fresh(owner, await product());
     const fields = authFields(order); pg.loseApprove = true;
     expect((await callback(fields)).status).toBe(303);
+    expect(pg.calls.map(call => call.action)).toEqual(['approve']);
     expect(stored(order)).toMatchObject({ status: 'confirming', tid: fields.tid });
     const resumed = await (await payment(owner, order)).json();
     expect(resumed.checkout).toEqual({ provider: 'nicepay', status: 'confirming' });
@@ -575,6 +671,7 @@ describe('server-selected new NICEPAY product purchases', () => {
     const recovered = await (await send(`/shop-orders/${order.order.id}`, { session: owner })).json();
     expect(recovered.order).toMatchObject({ status: 'paid', canDownload: true });
     expect(recovered.checkout).toEqual({ provider: 'nicepay', status: 'paid' });
+    expect(pg.calls.map(call => call.action)).toEqual(['approve', 'get']);
     expect(pg.calls.filter(call => call.action === 'approve')).toHaveLength(1);
   });
 });

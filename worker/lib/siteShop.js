@@ -234,7 +234,7 @@ async function orderDto(env, row, { detail = false, admin = false } = {}) {
   const canDownload = row.product_type === 'digital' && !!row.approved_at && ['paid', 'partially_refunded'].includes(row.status)
     && row.refunded_amount < row.amount && !uncertainRefund && hasFiles(env);
   const value = { id: row.id, kind: 'shop', paymentProvider: row.payment_provider, productId: row.product_slug, productType: row.product_type, orderName: snapshot.name,
-    ...(row.payment_provider === 'nicepay' && snapshot.nicepayCheckoutVersion === 1 ? { providerOrderId: row.pg_order_id } : {}),
+    ...(row.payment_provider === 'nicepay' && hasNicepayCheckout(snapshot) ? { providerOrderId: row.pg_order_id } : {}),
     amount: row.amount, shippingFee: row.shipping_fee, quantity, unitPrice, itemAmount, discountAmount, coupon: snapshot.coupon || null,
     remoteShippingNote: row.product_type === 'physical' && typeof snapshot.remoteShippingNote === 'string' ? snapshot.remoteShippingNote : '',
     shippingBreakdown: orderShippingBreakdown(snapshot, row),
@@ -267,6 +267,9 @@ async function orderDto(env, row, { detail = false, admin = false } = {}) {
     shippingAddress: snapshot.shipping || null, termsVersion: snapshot.termsVersion, refundPolicy: snapshot.refundPolicy,
     deliveryPolicy: snapshot.deliveryPolicy, ...(admin ? { memberId: row.member_id, downloadCount: value.purchaseType === 'bundle' ? value.items.reduce((sum,item) => sum + item.downloadCount,0) : row.download_count, version: row.admin_version } : {}) } : value;
 }
+function hasNicepayCheckout(snapshot) {
+  return snapshot.nicepayCheckoutVersion === 1 || snapshot.nicepayCheckoutVersion === 2;
+}
 async function checkoutDto(env, row) {
   if (row.status === 'pending' && !shopLaunchOrderAllowed(env, row)) return {
     provider: row.payment_provider, status: 'unavailable',
@@ -276,7 +279,7 @@ async function checkoutDto(env, row) {
     // Legacy NICEPAY orders stay reconciliation-only. Only an order created by
     // this server's new checkout flow can expose its callback proof to its owner.
     const snapshot = JSON.parse(row.snapshot);
-    if (snapshot.nicepayCheckoutVersion !== 1) return null;
+    if (!hasNicepayCheckout(snapshot)) return null;
     if (siteShopSalesMode(env) !== 'direct') return { provider: 'nicepay', status: 'unavailable' };
     if (row.status !== 'pending') return { provider: 'nicepay', status: row.status };
     if (row.expires_at <= now() || row.approved_at || row.tid || row.auth_tid || row.lease_token
@@ -703,7 +706,7 @@ async function createOrder(request, env, member) {
     customerName: input.customerName, customerPhone: input.customerPhone, shipping: input.shipping || null,
     fileKey: product.file_key, fileName: product.file_name, fileContentType: product.file_content_type, termsAcceptedAt: at,
     ...(chosenCoupon ? { coupon: couponDto(chosenCoupon), discountAmount } : {}),
-    ...(payment.provider === 'nicepay' ? { nicepayCheckoutVersion: 1 } : {}) };
+    ...(payment.provider === 'nicepay' ? { nicepayCheckoutVersion: 2 } : {}) };
   const createDenied = await recheckLaunchRequest(request, env, member); if (createDenied) return createDenied;
   await db.batch([
     db.prepare(`INSERT INTO site_shop_orders(id,member_id,product_slug,product_type,idempotency_hash,payload_hash,snapshot,amount,shipping_fee,
@@ -868,6 +871,7 @@ function paymentExpected(row) {
 async function verifiedEvidence(env, row, data) {
   if (!matchesEnvironment(env, row)) throw new Error('shop_payment_environment_mismatch');
   const proof = await nicepay.verifyNicepayPayment(env, data, paymentExpected(row));
+  if (data.mallReserved && data.mallReserved !== row.callback_nonce) throw new Error('shop_payment_nonce_mismatch');
   if (!proof || proof.orderId !== row.pg_order_id || proof.amount !== row.amount || proof.currency !== 'KRW' || !proof.tid
     || (row.tid && proof.tid !== row.tid) || !Number.isInteger(proof.refundedAmount)
     || proof.refundedAmount < row.refunded_amount || proof.refundedAmount > row.amount) throw new Error('shop_evidence_mismatch');
@@ -990,7 +994,7 @@ async function createPayment(request, env, member, id) {
   if (!row) return fail(404, '본인의 상품 주문을 찾을 수 없습니다.');
   if (!shopLaunchOrderAllowed(env, row)) return shopLaunchDenied();
   if (row.payment_provider === 'nicepay') {
-    if (JSON.parse(row.snapshot).nicepayCheckoutVersion !== 1) return fail(409, '기존 결제 내역에서 처리 결과를 확인해주세요.', 'legacy_payment');
+    if (!hasNicepayCheckout(JSON.parse(row.snapshot))) return fail(409, '기존 결제 내역에서 처리 결과를 확인해주세요.', 'legacy_payment');
     if (!directProviderReady(env, 'nicepay') || !matchesEnvironment(env, row)) return preparing();
     await expireReadyOrders(env, row.id);
     row = await orderById(env.GAME_DB, row.id, member.id);
@@ -1087,11 +1091,36 @@ function checkoutRedirect(env, row) {
   return new Response(null, { status: 303, headers: { Location: `${siteOrigin(env)}/checkout/?order=${encodeURIComponent(row.id)}`,
     'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' } });
 }
+// Server approval v2: a signed authentication authorizes one attempt. A payment
+// lookup can only reconcile the result; it need not exist before the POST.
+async function approveNewCheckout(env, row, tid, authToken) {
+  // The signature covers the token, client and amount. Consume the token once
+  // across orders without storing it, and pin the TID before sending any money request.
+  const key = await hash(env, 'nicepay-auth', row.pg_client_id + '/' + authToken);
+  const bound = await env.GAME_DB.prepare(`UPDATE site_shop_orders
+    SET status='confirming',auth_tid=?2,tid=?2,approval_key=?3,updated_at=?4
+    WHERE id=?1 AND status='pending' AND expires_at>?4 AND approved_at IS NULL
+      AND tid IS NULL AND auth_tid IS NULL AND lease_token IS NULL
+      AND stock_state IN ('reserved','none') AND shipping_status!='cancelled'
+      AND EXISTS (SELECT 1 FROM site_members m WHERE m.id=site_shop_orders.member_id AND m.status='active')
+      AND NOT EXISTS (SELECT 1 FROM site_shop_orders WHERE tid=?2 OR auth_tid=?2 OR approval_key=?3)
+    RETURNING *`).bind(row.id, tid, key, now()).first();
+  if (!bound) return checkoutRedirect(env, row);
+  try {
+    const evidence = await nicepay.approveNicepay(env, bound.tid, bound.amount);
+    await recordEvidence(env, bound, evidence);
+  } catch {
+    // Keep the TID and reservation. The redirected order GET and recovery jobs
+    // can verify a delayed result, but must never repeat the approval.
+  }
+  return checkoutRedirect(env, bound);
+}
+
 async function paymentReturn(request, env) {
   if (!nicepay.nicepayReady(env)) return preparing();
   if (!(request.headers.get('Content-Type') || '').startsWith('application/x-www-form-urlencoded')) return fail(400, '결제 결과 형식을 확인해주세요.');
   const fields = await callbackFields(request);
-  if (!fields || typeof fields.orderId !== 'string') return fail(400, '결제 결과 형식을 확인해주세요.');
+  if (!fields || fields.isBill === 'Y' || typeof fields.orderId !== 'string') return fail(400, '결제 결과 형식을 확인해주세요.');
   let row = await env.GAME_DB.prepare('SELECT * FROM site_shop_orders WHERE pg_order_id=?1').bind(fields.orderId).first();
   if (!row || !matchesEnvironment(env, row)) return fail(400, '연결된 상품 주문을 확인해주세요.');
   if (shopLaunchRestricted(env) && ['pending', 'confirming'].includes(row.status)) {
@@ -1112,6 +1141,12 @@ async function paymentReturn(request, env) {
     try { row = await reconcileOrder(env, row); } catch { /* Durable uncertainty remains visible on the member's order. */ }
     return checkoutRedirect(env, row);
   }
+  const snapshot = JSON.parse(row.snapshot);
+  if (hasNicepayCheckout(snapshot) && row.auth_tid) return checkoutRedirect(env, row);
+  if (snapshot.nicepayCheckoutVersion === 2) {
+    return approveNewCheckout(env, row, authentication.tid, fields.authToken);
+  }
+  // Preserve the original preflight for checkouts issued before v2.
   const lease = crypto.randomUUID();
   const claim = await env.GAME_DB.prepare(`UPDATE site_shop_orders SET status='confirming',auth_tid=?2,lease_token=?3,lease_until=?4,updated_at=?5
     WHERE id=?1 AND status IN ('pending','confirming') AND tid IS NULL AND expires_at>?5
