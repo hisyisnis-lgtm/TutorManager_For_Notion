@@ -1,5 +1,5 @@
 import { authorizeSiteMember, siteJson } from './siteAuth.js';
-import { shopLaunchConfigured, shopLaunchMember, shopLaunchRestricted } from './siteShopLaunchPolicy.js';
+import { shopLaunchMemberIdAllowed, shopLaunchMember, shopLaunchRestricted } from './siteShopLaunchPolicy.js';
 export { shopLaunchMember, shopLaunchRestricted } from './siteShopLaunchPolicy.js';
 
 export function shopLaunchProductsAllowed(env, member, productIds) {
@@ -26,7 +26,7 @@ export function scopedShopEnvironment(env, member) {
 }
 export function shopLaunchOrderAllowed(env, row) {
   if (!shopLaunchRestricted(env)) return true;
-  if (!shopLaunchConfigured(env) || row.member_id !== env.SITE_NICEPAY_REVIEW_MEMBER_ID
+  if (!shopLaunchMemberIdAllowed(env, row.member_id)
     || row.product_slug !== env.SITE_NICEPAY_REVIEW_PRODUCT_SLUG || row.payment_provider !== 'nicepay') return false;
   try {
     const snapshot = JSON.parse(row.snapshot);

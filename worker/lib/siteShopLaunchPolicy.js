@@ -6,7 +6,15 @@ export function shopLaunchConfigured(env) {
     && typeof env.SITE_NICEPAY_REVIEW_PRODUCT_SLUG === 'string' && env.SITE_NICEPAY_REVIEW_PRODUCT_SLUG.length <= 80
     && SLUG.test(env.SITE_NICEPAY_REVIEW_PRODUCT_SLUG);
 }
+export function shopLaunchMemberIdAllowed(env, id) {
+  const tester = env.SITE_NICEPAY_TEST_MEMBER_ID;
+  return shopLaunchConfigured(env) && (id === env.SITE_NICEPAY_REVIEW_MEMBER_ID
+    || typeof tester === 'string' && UUID.test(tester) && id === tester);
+}
 export function shopLaunchMember(env, member) {
-  return shopLaunchRestricted(env) && shopLaunchConfigured(env) && member?.status === 'active'
-    && member.id === env.SITE_NICEPAY_REVIEW_MEMBER_ID;
+  if (!shopLaunchRestricted(env) || member?.status !== 'active' || !shopLaunchMemberIdAllowed(env, member.id)) return false;
+  // Only the dedicated reviewer can check out without a completed profile.
+  // /session passes a database row, while shop routes pass the member DTO.
+  const complete = member.profileComplete ?? !!(member.name && member.terms_accepted_at && member.privacy_accepted_at);
+  return member.id === env.SITE_NICEPAY_REVIEW_MEMBER_ID || complete === true;
 }

@@ -212,6 +212,54 @@ describe('account-restricted normal NICEPAY launch', () => {
     expect(pg.calls).toEqual([]);
   });
 
+  it('allows one additional complete member to pay for the configured product without opening public sales', async () => {
+    const { owner, other, selected } = await setup();
+    const capability = async session => (await (await send('/session', { session })).json()).capabilities.restrictedShopCheckout;
+    expect(await capability(other)).toBe(false);
+    env.SITE_NICEPAY_TEST_MEMBER_ID = other.member.id;
+    expect(await capability(owner)).toBe(true);
+    expect(await capability(other)).toBe(true);
+    expect(await capability()).toBe(false);
+    expect((await send(`/checkout-context?product=${selected.id}`, { session: owner })).status).toBe(200);
+    expect((await send(`/checkout-context?product=${selected.id}`, { session: other })).status).toBe(200);
+    expect((await send('/checkout-context?product=another-product', { session: other })).status).toBe(403);
+    expect((await (await send(`/products/${selected.id}`)).json()).purchaseReady).toBe(false);
+    const order = await create(other, selected);
+    expect(order.response.status).toBe(201);
+    expect(order.checkout).toMatchObject({ provider: 'nicepay', status: 'ready', amount: 10000 });
+    const payment = `/shop-orders/${order.order.id}/payment`;
+    expect((await send(payment, { method: 'POST', body: {}, session: owner })).status).toBe(404);
+    expect((await send(payment, { method: 'POST', body: {}, session: other })).status).toBe(200);
+    env.SITE_NICEPAY_TEST_MEMBER_ID = crypto.randomUUID();
+    expect(await capability(other)).toBe(false);
+    expect((await send(payment, { method: 'POST', body: {}, session: other })).status).toBe(403);
+    expect((await callback(authFields(order))).status).toBe(403);
+    expect(pg.calls).toEqual([]);
+    env.SITE_NICEPAY_TEST_MEMBER_ID = other.member.id;
+    expect((await paid(other, order)).order.status).toBe('paid');
+    expect(pg.calls.filter(call => call.action === 'approve')).toHaveLength(1);
+    expect(env.SITE_SHOP_ENABLED).toBe('false');
+  });
+
+  it('rejects malformed or unrelated test IDs and never gives an incomplete tester the review profile exception', async () => {
+    const { owner, other, selected } = await setup();
+    for (const id of [undefined, '', crypto.randomUUID(), [other.member.id], `${other.member.id},${owner.member.id}`]) {
+      env.SITE_NICEPAY_TEST_MEMBER_ID = id;
+      expect((await send(`/checkout-context?product=${selected.id}`, { session: owner })).status).toBe(200);
+      expect((await create(other, selected)).response.status).toBe(403);
+    }
+    env.SITE_NICEPAY_TEST_MEMBER_ID = other.member.id;
+    env.SITE_NICEPAY_REVIEW_MEMBER_ID = 'invalid';
+    expect((await create(other, selected)).response.status).toBe(403);
+    env.SITE_NICEPAY_REVIEW_MEMBER_ID = owner.member.id;
+    local.sqlite.prepare('UPDATE site_members SET privacy_accepted_at=NULL WHERE id=?').run(other.member.id);
+    const session = await (await send('/session', { session: other })).json();
+    expect(session.capabilities.restrictedShopCheckout).toBe(false);
+    expect((await create(other, selected)).code).toBe('profile_incomplete');
+    expect(storedStock(selected)).toBe(30);
+    expect(pg.calls).toEqual([]);
+  });
+
   it('uses the existing quote, order reservation, normal SDK and approval transaction without a review-only branch', async () => {
     const { owner, selected } = await setup();
     const quoted = await send('/shipping-quote', { session: owner, method: 'POST', body: quoteInput(selected) });
